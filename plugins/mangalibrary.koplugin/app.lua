@@ -812,6 +812,43 @@ function App:online(fn)
     NetworkMgr:runWhenOnline(fn)
 end
 
+-- Send logs -----------------------------------------------------------------------
+-- Uploads the end of crash.log and device facts (secrets removed, see
+-- logreport.lua) and shows the code the server returns. Wi-Fi only when asked.
+function App:sendLogs()
+    local LR = dofile(HERE .. "logreport.lua")
+    self:confirm("Send logs to the developer?\n\n" ..
+        "Sends the end of KOReader's crash.log (up to " .. math.floor(LR.MAX_LOG / 1024) .. " KB), the app and " ..
+        "KOReader versions, the device model, free memory and storage, and recent download errors.\n\n" ..
+        "API keys, tokens, passwords and cookies are removed first. Only the developer can read the log; " ..
+        "it is deleted after " .. LR.KEEP_DAYS .. " days.", "Send", function()
+        self:online(function()
+            self:toast("Sending logs…")
+            -- Collect, redact and upload in the child: the log never sits in
+            -- the UI process's memory.
+            self:job(function(http)
+                return LR.upload(http, LR.collect(self))
+            end, function(res)
+                self.settings:saveSetting("last_log_code", { code = res.code, time = os.time() })
+                self:saveSettings()
+                self:message("Logs sent.\n\nCode: " .. res.code .. "\n\nSend this code to the developer " ..
+                    "with a few words about what went wrong. It stays under Settings → Send logs.")
+                local top = self:top()
+                if top and not top.closed and top.refresh then top:refresh() end
+            end, function(err)
+                self:message("Could not send the logs.\n\n" .. tostring(err):sub(1, 300))
+            end)
+        end)
+    end)
+end
+
+--- "KH-7Q4M · 29 Nov" for the last upload, or nil.
+function App:lastLogCode()
+    local last = self.settings:readSetting("last_log_code")
+    if type(last) ~= "table" or not last.code then return nil end
+    return last.code .. (last.time and (" · sent " .. os.date("%d %b %H:%M", last.time)) or "")
+end
+
 -- SyncYomi ------------------------------------------------------------------------
 function App:syncConfigured()
     local cfg = self.settings:readSetting("syncyomi")

@@ -25,6 +25,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `backup.lua`, `protobuf.lua`, `gzip.lua` | Mihon `.tachibk` format, library mapping, Mihon source ids. |
 | `sync.lua` | SyncYomi v1/v2 client and merge rules. |
 | `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
+| `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
 | `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. |
 
 UI (`ui/`): `kit.lua` is the immediate-mode UI kit; every other file is one
@@ -75,7 +76,8 @@ Environment variables the plugin reads:
 
 Live tests are not part of `run.py` and need network or servers. Read each
 file's header first: `sync_live.lua`, `suwayomi_live.lua`, `live_smoke.lua`,
-`live_catalog.lua`, `trackers_live.lua`.
+`live_catalog.lua`, `trackers_live.lua`, `logreport_live.lua` (uploads one
+test log to the real log server).
 
 After changing a catalog source, bump its version and regenerate the index:
 `./luajit -lsetupkoenv tools/manga-tests/gen_catalog_index.lua <repo>` (from

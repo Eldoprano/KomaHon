@@ -89,6 +89,12 @@ Placeholder covers and pages; captured headlessly at 758x1024 and scaled down.
   servers and preferences, from a JSON file (template:
   `tools/config-template.json`) or a `.tachibk`. Shows what will change
   before applying; secrets are never displayed.
+- **Send logs** (Settings → Send logs): uploads the end of KOReader's
+  `crash.log` with the app and KOReader versions, device model, free memory
+  and storage and recent download errors, and shows a short code
+  (`KH-7Q4M`) to pass on to the developer. API keys, tokens, passwords and
+  cookies are removed on the device first; only the developer can read the
+  log, and it is deleted after 30 days. Asks for Wi-Fi only then.
 - **Sources without a server**: MangaDex, WeebCentral and 34 bundled
   catalog sources (Lua ports of Keiyoushi extensions).
 - **Self-hosted extension server**: a static folder of Lua sources with

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,17 +13,34 @@ OFFICIAL = OUT / "koreader-kobo-v2026.07.1.zip"
 NICKEL = OUT / "KoboRoot.tgz"
 
 
+def revision():
+    """What git archive would write into revision.txt (export-subst), plus a dirty mark."""
+    rev = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h %cs"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", str(PLUGIN)],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    return rev + (" +changes" if dirty else "") + "\n"
+
+
+def write_plugin_file(dst, file, name, rev):
+    if file == PLUGIN / "revision.txt":
+        dst.writestr(name, rev)
+    else:
+        dst.write(file, name)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     assert OFFICIAL.is_file() and NICKEL.is_file(), "Download official releases first"
     plugin_files = sorted(p for p in PLUGIN.rglob("*") if p.is_file())
+    rev = revision()
     with zipfile.ZipFile(OUT / "mangalibrary-plugin.zip", "w", zipfile.ZIP_DEFLATED) as dst:
         for file in plugin_files:
-            dst.write(file, "mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix())
+            write_plugin_file(dst, file, "mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix(), rev)
     print(f"[1/3] Packaged {len(plugin_files)} plugin files", flush=True)
     with zipfile.ZipFile(OUT / "kobo-manga-update.zip.part", "w", zipfile.ZIP_DEFLATED) as dst:
         for file in plugin_files:
-            dst.write(file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix())
+            write_plugin_file(dst, file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix(), rev)
         dst.write(PLUGIN / "kobo" / "nickelmenu", ".adds/nm/manga-library")
     (OUT / "kobo-manga-update.zip.part").replace(OUT / "kobo-manga-update.zip")
     bundle = OUT / "kobo-glo-manga-install.zip"
@@ -42,7 +60,7 @@ def main():
             if i % 500 == 0 or i == len(entries):
                 print(f"[2/3] Official KOReader files {i}/{len(entries)}", flush=True)
         for file in plugin_files:
-            dst.write(file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix())
+            write_plugin_file(dst, file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix(), rev)
         dst.write(PLUGIN / "kobo" / "nickelmenu", ".adds/nm/manga-library")
         dst.write(NICKEL, ".kobo/KoboRoot.tgz")
         dst.writestr(".adds/nm/koreader",
