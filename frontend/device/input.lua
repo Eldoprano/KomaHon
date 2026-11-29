@@ -16,6 +16,7 @@ local _ = require("gettext")
 -- We're going to need a few <linux/input.h> constants...
 local ffi = require("ffi")
 local C = ffi.C
+local ffiUtil = require("ffi/util")
 require("ffi/posix_h")
 require("ffi/linux_input_h")
 
@@ -1632,6 +1633,7 @@ function Input:waitEvent(now, deadline)
         -- Handle errors
         if ok then
             -- We're good, process the event and go back to UIManager.
+            self.poll_error_count = nil
             break
         elseif ok == false then
             if ev == C.ETIME then
@@ -1640,9 +1642,26 @@ function Input:waitEvent(now, deadline)
                 break
             elseif ev == C.EINTR then  -- luacheck: ignore
                 -- Retry on EINTR
+            elseif ev == C.EPIPE and Input.opened_devices["fake_events"] then
+                -- The fake event generator (a forked child that turns USB
+                -- uevents into input events) died, e.g. killed when memory
+                -- ran out. Its pipe now reports EPIPE on every poll, which
+                -- spins the CPU and floods the log while taps are starved.
+                -- Drop the pipe: we only lose USB plug/charge events.
+                logger.warn("Input: the fake event generator is gone (EPIPE); closing its pipe")
+                self:close("fake_events")
+                ev = nil
+                break
             else
-                -- Warn, report, and go back to UIManager
-                logger.warn("Polling for input events returned an error:", ev, "->", ffi.string(C.strerror(ev)))
+                -- Warn, report, and go back to UIManager. A persistent error
+                -- would otherwise spin: back off a little and log only every
+                -- 100th repeat.
+                self.poll_error_count = (self.poll_error_count or 0) + 1
+                if self.poll_error_count <= 3 or self.poll_error_count % 100 == 0 then
+                    logger.warn("Polling for input events returned an error:", ev, "->", ffi.string(C.strerror(ev)),
+                        self.poll_error_count > 1 and ("(" .. self.poll_error_count .. " times)") or "")
+                end
+                if self.poll_error_count > 3 then ffiUtil.usleep(50000) end
                 break
             end
         elseif ok == nil then

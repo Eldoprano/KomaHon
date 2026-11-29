@@ -583,7 +583,10 @@ function Screensaver:show()
 
         local message_container = G_reader_settings:readSetting(self.prefix .. "screensaver_message_container")
             or G_reader_settings:readSetting("screensaver_message_container")
+        -- "Powered off"/"Rebooting" sit near the bottom edge by default so
+        -- they don't cover the page left on the e-ink screen.
         local vertical_percentage = G_reader_settings:readSetting(self.prefix .. "screensaver_message_vertical_position")
+            or (self.prefix ~= "" and screensaver_message == self.event_message and 3)
             or G_reader_settings:readSetting("screensaver_message_vertical_position", 50)
         local alpha_value = G_reader_settings:readSetting(self.prefix .. "screensaver_message_alpha")
             or G_reader_settings:readSetting("screensaver_message_alpha", 100)
