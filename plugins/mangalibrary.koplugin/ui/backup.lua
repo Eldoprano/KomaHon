@@ -55,6 +55,7 @@ function BackupScreen:build()
     local y = self:topBar{ title = titles[self.mode] or "Backup", subtitle = self.status, back = function() app:pop() end }
     if self.mode == "import_file" and not self.started then return self:buildImportFiles(y) end
     if self.pending then return self:buildConfirm(y) end
+    if self.repo_prompt then return self:buildRepoPrompt(y) end
     if self.mode == "restore" and not self.busy and not self.done then
         local files = self:files()
         local phone = self:phoneAvailable()
@@ -162,8 +163,17 @@ function BackupScreen:restore(path)
     app:job(function()
         local Backup = dofile(app.HERE .. "backup.lua")
         local backup = Backup.read(path)
-        return Backup.toLibrary(backup, { resolve_source = resolve, keep_unresolved = true,
+        -- Mihon's extension repos (offered to the Suwayomi server afterwards).
+        local stores = {}
+        for _, st in ipairs(Backup.preferences(backup).extension_stores or {}) do
+            if type(st.indexUrl) == "string" and st.indexUrl ~= "" then
+                stores[#stores + 1] = { url = st.indexUrl, name = st.name }
+            end
+        end
+        local result = Backup.toLibrary(backup, { resolve_source = resolve, keep_unresolved = true,
             suwayomi_fallback = app.settings:readSetting("suwayomi") ~= nil })
+        result.extension_stores = stores
+        return result
     end, function(result)
         local added, updated = self:merge(result)
         local unknown = result.unknown_sources or {}
@@ -183,13 +193,127 @@ function BackupScreen:restore(path)
                 " or pages yet. Install a matching source in Browse → Extensions (or connect Suwayomi)," ..
                 " or move them to another source in Browse → Migrate.")
         end
-        self.busy, self.done, self.status = false, true, nil
-        if not self.closed then self:refresh() end
+        self:offerRepos(result.extension_stores or {})
     end, function(err)
         self:say("Restore failed:\n" .. tostring(err))
         self.busy, self.done, self.status = false, true, nil
         if not self.closed then self:refresh() end
     end, { timeout = 300 })
+end
+
+-- Extension repos from the restored Mihon backup ---------------------------
+-- With a Suwayomi server connected (and already online: a restore from a
+-- file never brings Wi-Fi up), the repos the server lacks (compared by
+-- Suwayomi.repoBase) are offered; Add appends them, nothing is removed.
+-- Failures are reported; the library restore already happened.
+local function repo_label(r)
+    local where = r.base or r.url
+    return "• " .. (r.name and (r.name .. " (" .. where .. ")") or where)
+end
+
+function BackupScreen:finishRestore()
+    self.busy, self.done, self.status, self.repo_prompt = false, true, nil, nil
+    if not self.closed then self:refresh() end
+end
+
+function BackupScreen:offerRepos(stores)
+    local app = self.app
+    local n = #stores
+    if n == 0 then return self:finishRestore() end
+    local plural = n == 1 and " extension repo" or " extension repos"
+    local cfg = app.settings:readSetting("suwayomi")
+    if not (cfg and cfg.url) then
+        self:say("\nThe backup lists " .. n .. plural .. ". They are used through a Suwayomi server" ..
+            " (Browse → Extensions → Suwayomi server); restore again after connecting one to add them.")
+        return self:finishRestore()
+    end
+    if not app:isOnline() then
+        self:say("\nThe backup lists " .. n .. plural .. ". Connect to Wi-Fi and restore it again to add the" ..
+            " ones your Suwayomi server is missing.")
+        return self:finishRestore()
+    end
+    self.status = "Checking Suwayomi extension repos…"
+    if not self.closed then self:refresh() end
+    app:job(function(http)
+        local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
+        local client = Suwayomi.new(http, cfg)
+        local missing, skipped = Suwayomi.missingRepos((client:repos(http)), stores)
+        return { missing = missing, skipped = skipped }
+    end, function(r)
+        self.status = nil
+        if r.skipped and #r.skipped > 0 then
+            local lines = {}
+            for _, s in ipairs(r.skipped) do lines[#lines + 1] = repo_label(s) end
+            self:say("\nNot offered (Suwayomi needs https:// repos):\n" .. table.concat(lines, "\n"))
+        end
+        if not r.missing or #r.missing == 0 then
+            if not r.skipped or #r.skipped == 0 then self:say("\nYour Suwayomi server already has the backup's extension repos.") end
+            return self:finishRestore()
+        end
+        self.repo_prompt = { missing = r.missing, cfg = cfg }
+        if not self.closed then self:refresh() end
+    end, function(err)
+        self:say("\nCould not check your Suwayomi server's extension repos:\n" .. tostring(err))
+        self:finishRestore()
+    end, { timeout = 60 })
+end
+
+function BackupScreen:buildRepoPrompt(y)
+    local m = self.m
+    local missing = self.repo_prompt.missing
+    local lines = {}
+    for _, r in ipairs(missing) do lines[#lines + 1] = repo_label(r) end
+    local text = table.concat(self.log, "\n") .. "\n\nAdd " .. #missing ..
+        (#missing == 1 and " extension repo" or " extension repos") ..
+        " from the backup to your Suwayomi server?\n" .. table.concat(lines, "\n")
+    self:textbox(text, m.pad, y + m.pad, m.w - 2 * m.pad, m.h - y - 2 * m.pad - S(60), { size = 14 })
+    local bw = math.floor((m.w - 2 * m.edge - m.pad) / 2)
+    self:button("Skip", m.edge, m.h - S(64), bw, S(44), function() self:skipRepos() end)
+    self:button("Add", m.w - m.edge - bw, m.h - S(64), bw, S(44), function() self:addRepos() end, "filled")
+end
+
+function BackupScreen:skipRepos()
+    if not self.repo_prompt then return end
+    self.repo_prompt = nil
+    self:say("\nExtension repos not added.")
+    self:finishRestore()
+end
+
+function BackupScreen:addRepos()
+    local app = self.app
+    local prompt = self.repo_prompt
+    if not prompt then return end
+    self.repo_prompt = nil
+    self.status = "Adding extension repos…"
+    if not self.closed then self:refresh() end
+    app:job(function(http)
+        local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
+        return Suwayomi.new(http, prompt.cfg):addMissingRepos(prompt.missing, http)
+    end, function(r)
+        if r.ext then app.extensions:storeSuwayomiExtensions(r.ext) end
+        if r.src then app.settings:saveSetting("suwayomi_sources", r.src) end
+        if r.ext or r.src then
+            app:saveSettings()
+            app:loadSources()
+            app.extensions:invalidate()
+        end
+        local added, failed = r.added or {}, r.failed or {}
+        if #added > 0 then
+            self:say("\nAdded " .. #added .. (#added == 1 and " extension repo" or " extension repos") ..
+                " to your Suwayomi server. Their extensions are in Browse → Extensions.")
+        elseif #failed == 0 then
+            self:say("\nYour Suwayomi server already has these extension repos.")
+        end
+        if #failed > 0 then
+            local lines = {}
+            for _, f in ipairs(failed) do lines[#lines + 1] = repo_label(f) .. ": " .. tostring(f.error) end
+            self:say("\nCould not add:\n" .. table.concat(lines, "\n"))
+        end
+        self:finishRestore()
+    end, function(err)
+        self:say("\nCould not add the extension repos to your Suwayomi server:\n" .. tostring(err))
+        self:finishRestore()
+    end, { timeout = 180 })
 end
 
 function BackupScreen:create()

@@ -43,6 +43,7 @@ function Browse:build()
     y = y + self:tabStrip({ { label = "Sources" }, { label = "Extensions" }, { label = "Migrate" } }, self.tab, y,
         function(i)
             self.tab, self.page = i, 1
+            self.nsfw_hint = nil -- opening a tab is a new visit (nsfwHintRow)
             self:refresh()
         end, { fill = true })
     local nav_y = m.h - m.nav_h
@@ -120,6 +121,45 @@ function Browse:goPage(p)
     self:refresh("partial")
 end
 
+-- "N more hidden (18+)" row: lists that drop 18+ entries say so, so a
+-- source flagged 18+ (e.g. by Keiyoushi) does not look missing. Shown only on
+-- the first NSFW_HINT_VISITS visits of each list (pref nsfw_hint_seen =
+-- { [list] = visits }), never again after that. `visit` is the screen; the
+-- first call per visit counts it, redraws and page flips reuse the answer.
+-- Visits where nothing is hidden do not count.
+Browse.NSFW_HINT_VISITS = 3
+function Browse.nsfwHintAllowed(app, visit, list)
+    visit.nsfw_hint = visit.nsfw_hint or {}
+    local allowed = visit.nsfw_hint[list]
+    if allowed == nil then
+        local seen = app:pref("nsfw_hint_seen") or {}
+        local n = tonumber(seen[list]) or 0
+        allowed = n < Browse.NSFW_HINT_VISITS
+        if allowed then
+            local copy = {}
+            for k, v in pairs(seen) do copy[k] = v end
+            copy[list] = n + 1
+            app:setPref("nsfw_hint_seen", copy)
+        end
+        visit.nsfw_hint[list] = allowed
+    end
+    return allowed
+end
+
+-- Row for buildRows, or nil. on_show runs after show_nsfw is turned on
+-- (default: refresh the list).
+function Browse:nsfwHintRow(list, hidden, what, on_show)
+    local app = self.app
+    if hidden <= 0 or app:pref("show_nsfw") or not Browse.nsfwHintAllowed(app, self, list) then return nil end
+    local function show()
+        app:setPref("show_nsfw", true)
+        if on_show then on_show() elseif not self.closed then self:refresh() end
+    end
+    return { title = hidden .. " more hidden (18+)", icon = "info",
+        subtitle = what .. " marked 18+ (also a setting in Settings)",
+        button = { label = "Show", cb = show }, cb = show, nsfw_hint = hidden }
+end
+
 -- Sources -----------------------------------------------------------------
 function Browse:langEnabled(lang)
     local langs = self.app:pref("browse_langs") or {}
@@ -155,15 +195,21 @@ function Browse:sourceRows()
     end
     local current_lang
     local show_nsfw = app:pref("show_nsfw")
+    local hidden = 0
     for _, source in ipairs(app:sourceList()) do
-        if self:langEnabled(source.lang) and (show_nsfw or not source.nsfw) then
-            if source.lang ~= current_lang then
-                current_lang = source.lang
-                rows[#rows + 1] = { header = LANG[current_lang] or current_lang or "Other" }
+        if self:langEnabled(source.lang) then
+            if show_nsfw or not source.nsfw then
+                if source.lang ~= current_lang then
+                    current_lang = source.lang
+                    rows[#rows + 1] = { header = LANG[current_lang] or current_lang or "Other" }
+                end
+                rows[#rows + 1] = row(source)
+            else
+                hidden = hidden + 1
             end
-            rows[#rows + 1] = row(source)
         end
     end
+    rows[#rows + 1] = self:nsfwHintRow("sources", hidden, "Installed sources")
     self.empty_text = "No sources for the selected languages.\nInstall some in the Extensions tab."
     if #app.source_errors > 0 then
         rows[#rows + 1] = { header = "Problems" }
@@ -213,10 +259,13 @@ function Browse:extensionRows()
     local list = app.extensions:list()
     local updates, installed, available = {}, {}, {}
     local show_nsfw = app:pref("show_nsfw")
+    local hidden = 0
     for _, ext in ipairs(list) do
         if ext.has_update then updates[#updates + 1] = ext
         elseif ext.installed then installed[#installed + 1] = ext
-        elseif self:langEnabled(ext.lang) and (show_nsfw or not ext.nsfw) then available[#available + 1] = ext end
+        elseif self:langEnabled(ext.lang) then
+            if show_nsfw or not ext.nsfw then available[#available + 1] = ext else hidden = hidden + 1 end
+        end
     end
     local function ext_row(ext)
         local sub = (LANG[ext.lang] or ext.lang or "") .. "  v" .. tostring(ext.version or "?")
@@ -273,6 +322,7 @@ function Browse:extensionRows()
         end
         rows[#rows + 1] = ext_row(e)
     end
+    rows[#rows + 1] = self:nsfwHintRow("extensions", hidden, "Extensions")
     if not app.settings:readSetting("suwayomi") then
         rows[#rows + 1] = { header = "More extensions" }
         rows[#rows + 1] = { title = "Connect a Suwayomi server", icon = "sync",

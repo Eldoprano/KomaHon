@@ -1168,6 +1168,94 @@ function Suwayomi:setRepos(list, http)
     return (self:repos(http))
 end
 
+-- The same repository is written in several forms: Mihon keeps legacy
+-- repos as `<base>/repo.json` (older Mihon: `<base>/index.min.json` or just
+-- `<base>`), modern stores as `<base>/index.pb`; legacy Suwayomi keeps
+-- `<base>/index.min.json`, modern Suwayomi its canonical index URL; GitHub
+-- `tree/<branch>` links name the same files on raw.githubusercontent.com.
+-- Returns a comparable key (no scheme, lower-case host, no index file name,
+-- no trailing slash), or nil for something that is not a URL.
+local INDEX_FILES = { ["repo.json"] = true, ["index.min.json"] = true, ["index.json"] = true, ["index.pb"] = true }
+function Suwayomi.repoBase(url)
+    if type(url) ~= "string" then return nil end
+    url = url:gsub("^%s+", ""):gsub("%s+$", ""):gsub("[?#].*$", "")
+    local host, path = url:match("^[Hh][Tt][Tt][Pp][Ss]?://([^/]+)(.*)$")
+    if not host or host == "" then return nil end
+    host = host:lower():gsub("^www%.", "")
+    path = path:gsub("/+$", "")
+    if host == "github.com" then
+        local owner, repo, branch, rest = path:match("^/([^/]+)/([^/]+)/tree/([^/]+)(.*)$")
+        if owner then host, path = "raw.githubusercontent.com", "/" .. owner .. "/" .. repo .. "/" .. branch .. rest end
+    end
+    local dir, file = path:match("^(.*)/([^/]+)$")
+    if file and INDEX_FILES[file:lower()] then path = dir end
+    return host .. path:gsub("/+$", "")
+end
+
+-- Repositories of `wanted` ({ {url=, name=}... }) that are not in `urls`
+-- (the server's list), compared by repoBase; duplicates inside `wanted`
+-- (the same repo in two forms) count once. Non-https URLs are skipped (the
+-- server would reject them): returned as the second list.
+function Suwayomi.missingRepos(urls, wanted)
+    local have = {}
+    for _, u in ipairs(urls or {}) do
+        local b = Suwayomi.repoBase(u)
+        if b then have[b] = true end
+    end
+    local missing, skipped = {}, {}
+    for _, w in ipairs(wanted or {}) do
+        local url = type(w) == "table" and w.url or w
+        local b = Suwayomi.repoBase(url)
+        if b and not have[b] then
+            have[b] = true
+            if valid_repo(url) then
+                missing[#missing + 1] = { url = url, name = type(w) == "table" and nonempty(w.name) or nil, base = b }
+            else
+                skipped[#skipped + 1] = { url = url, name = type(w) == "table" and nonempty(w.name) or nil, base = b }
+            end
+        end
+    end
+    return missing, skipped
+end
+
+-- Add the repositories of `wanted` the server does not have yet; existing
+-- ones are never removed or reordered. Legacy servers get one setSettings
+-- with their list plus the new `<base>/index.min.json` URLs (the format they
+-- read); modern servers get addExtensionStore per repo (the backup's URL,
+-- then `<base>/index.min.json` if the server refuses that form). Then
+-- fetchExtensions, so the new extensions show up. Returns
+-- { added = { {url=, name=} }, failed = { {url=, name=, error=} },
+--   ext = extensions, src = sources }.
+function Suwayomi:addMissingRepos(wanted, http)
+    local missing = Suwayomi.missingRepos((self:repos(http)), wanted)
+    local added, failed = {}, {}
+    if #missing > 0 then
+        if self:schema(http).stores then
+            for _, r in ipairs(missing) do
+                local ok, err = pcall(self.addRepo, self, r.url, http)
+                local fallback = "https://" .. r.base .. "/index.min.json"
+                if not ok and fallback ~= r.url then ok, err = pcall(self.addRepo, self, fallback, http) end
+                if ok then added[#added + 1] = { url = r.url, name = r.name }
+                else failed[#failed + 1] = { url = r.url, name = r.name, error = tostring(err) } end
+            end
+        else
+            local list = {}
+            for _, u in ipairs((self:repos(http))) do list[#list + 1] = u end
+            for _, r in ipairs(missing) do
+                list[#list + 1] = "https://" .. r.base .. "/index.min.json"
+                added[#added + 1] = { url = r.url, name = r.name }
+            end
+            self:_set_legacy_repos(list, http)
+        end
+    end
+    local out = { added = added, failed = failed }
+    if #added > 0 then
+        out.ext = self:extensions(nil, http) -- fetchExtensions: reads the new repos
+        out.src = self:sources(nil, http)
+    end
+    return out
+end
+
 ---------------------------------------------------------------------------
 -- Library import
 ---------------------------------------------------------------------------

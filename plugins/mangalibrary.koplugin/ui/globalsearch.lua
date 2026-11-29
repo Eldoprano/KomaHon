@@ -14,16 +14,37 @@ function Global:setup()
     self.order = {}
     local Browse = dofile(HERE .. "browse.lua")
     local langs = self.app:pref("browse_langs") or {}
+    self.hidden_nsfw = {} -- 18+ sources left out (see showHidden)
     for _, source in ipairs(self.app:sourceList()) do
         local lang_ok = next(langs) == nil or langs[source.lang or "en"]
-        if (lang_ok or self.all_langs) and (self.app:pref("show_nsfw") or not source.nsfw)
-            and source.id ~= self.exclude_source then
-            self.order[#self.order + 1] = source
-            self.results[source.id] = { state = "waiting" }
+        if (lang_ok or self.all_langs) and source.id ~= self.exclude_source then
+            if self.app:pref("show_nsfw") or not source.nsfw then
+                self.order[#self.order + 1] = source
+                self.results[source.id] = { state = "waiting" }
+            else
+                self.hidden_nsfw[#self.hidden_nsfw + 1] = source
+            end
         end
     end
     self.Browse = Browse
     self.jobs = {}
+    -- Opening the screen is one visit of the "N more hidden (18+)" hint.
+    self.show_nsfw_hint = #self.hidden_nsfw > 0 and Browse.nsfwHintAllowed(self.app, self, "globalsearch")
+end
+
+-- "Show" on the 18+ hint: turn 18+ sources on (same as the menu toggle) and
+-- search the ones left out too; results so far stay.
+function Global:showHidden()
+    self.app:setPref("show_nsfw", true)
+    for _, source in ipairs(self.hidden_nsfw or {}) do
+        if not self.results[source.id] then
+            self.order[#self.order + 1] = source
+            self.results[source.id] = { state = "waiting" }
+        end
+    end
+    self.hidden_nsfw, self.show_nsfw_hint = {}, false
+    if not self.closed then self:refresh() end
+    if self.started then self:pump() end
 end
 
 function Global:onShown()
@@ -111,6 +132,9 @@ function Global:build()
             if not (r.state == "done" and r.items and #r.items > 0) then rows[#rows + 1] = { source = source, r = r, h = compact_h } end
         end
     end
+    if self.show_nsfw_hint and not app:pref("show_nsfw") and #self.hidden_nsfw > 0 then
+        rows[#rows + 1] = { hint = #self.hidden_nsfw, h = compact_h }
+    end
     local pages, cur, used = {}, {}, 0
     for _, row in ipairs(rows) do
         if used + row.h > bottom - y and #cur > 0 then pages[#pages + 1] = cur; cur, used = {}, 0 end
@@ -124,8 +148,13 @@ function Global:build()
     local visible = {}
     for _, row in ipairs(pages[self.page] or {}) do
         local source, r = row.source, row.r
-        local lang = self.Browse.LANG[source.lang] or source.lang or ""
-        if row.h == compact_h then
+        local lang = source and (self.Browse.LANG[source.lang] or source.lang or "")
+        if row.hint then
+            local bw = math.max(S(84), self:measure("Show", 14, true) + S(24))
+            self:text(row.hint .. " more hidden (18+)", m.pad, ry + S(4), m.w - 3 * m.pad - bw, { size = 14, bold = true })
+            self:text("18+ sources were not searched", m.pad, ry + S(24), m.w - 3 * m.pad - bw, { size = 11, color = Kit.DARK })
+            self:button("Show", m.w - m.pad - bw, ry + S(6), bw, compact_h - S(12), function() self:showHidden() end)
+        elseif row.h == compact_h then
             local state = r.state == "loading" and "Searching…" or r.state == "waiting" and "Waiting" or
                 r.state == "error" and ("Error: " .. tostring(r.error)) or "No results"
             self:text(source.name, m.pad, ry + S(4), m.w * 0.5, { size = 14, bold = true })
