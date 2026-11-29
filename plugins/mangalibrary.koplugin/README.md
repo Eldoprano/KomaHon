@@ -1,130 +1,129 @@
 # Manga Library for KOReader
 
-A Mihon/Tachiyomi-style manga app that runs inside KOReader, built for e-ink:
-Kobo (tested on the Glo N613 layout, 758×1024), and any other KOReader device
-(Kindle, PocketBook, reMarkable, Android, Linux). Downloaded chapters are CBZ
-files read with KOReader's reader (double-tap to zoom, right-to-left, webtoon).
-
-## What you get
-
-| Mihon screen | Here |
-| --- | --- |
-| **Library** | Cover grid or list, category tabs with counts, unread and downloaded badges, search, filter (downloaded, unread, started, bookmarked, completed), sort (A–Z, last read, last update, unread, total chapters, latest chapter, date added), 2–4 columns, long-press selection (change category, mark read/unread, download, delete downloads, remove), *Update library* with progress, random manga |
-| **Updates** | New chapters grouped by day, download/read/mark read, selection |
-| **History** | Recently read chapters, resume, remove, search, clear, incognito |
-| **Browse → Sources** | Sources grouped by language, Popular / Latest / Search, filters, pinned and last used, global search across all sources, long-press a cover to add it to the library |
-| **Browse → Extensions** | Install / update / uninstall sources: bundled native sources, Lua repositories, and real Mihon extensions through a Suwayomi server |
-| **Browse → Migrate** | Move a manga to another source, keeping read chapters (by number), categories and trackers |
-| **Manga page** | Cover, author, status, description, genres, *Add to library*, tracking, categories, per-manga reading mode, chapter list with read/bookmark/download state and dates, Start/Resume button, chapter filter/sort, selection (bookmark, mark read, mark previous as read, download, delete), download next 1/5/10/custom/unread/all |
-| **Reader** | KOReader's reader with tap zones (left/right/centre menu), double-tap zoom, RTL, vertical, webtoon; last page marks the chapter read, chapter-end dialog with *Read next chapter*; a **Manga** menu (next/previous chapter, back to manga, mark read, bookmark, mode); gesture actions *Manga: next chapter* etc. |
-| **Download queue** | Progress per chapter, pause/resume, move to top/bottom, cancel, cancel all, retry, retry all failed, clear |
-| **Tracking** | AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori, Bangumi: bind, status, chapters, score; automatic progress update after reading (only goes up, sets reading/completed like Mihon) |
-| **Backup / sync** | Create and restore Mihon-compatible `.tachibk` backups; SyncYomi sync (the self-hosted server Mihon forks use) |
-| **More** | Downloaded only, incognito, download queue, categories, statistics, data and storage, settings, about, KOReader file browser, exit |
-
-It opens on start: KOReader shows Manga Library when it starts
-(Settings → *Open Manga Library when KOReader starts*). On Kobo the NickelMenu
-entry **Manga Library** starts KOReader straight into it. Closing a chapter
-returns to its manga page.
+A Mihon/Tachiyomi-style manga app that runs inside KOReader. You browse
+sources, keep a library with categories, download chapters as CBZ files and
+read them in KOReader's own reader. It shares progress with Mihon forks
+through SyncYomi or backup files, and it can use any Mihon extension through a
+self-hosted Suwayomi server. It was built for a Kobo Glo (N613, 758x1024,
+e-ink) and should run on any device that runs KOReader, but only the Kobo Glo
+has been tested.
 
 ## Install
 
-Copy `mangalibrary.koplugin` into KOReader's `plugins/` folder (on Kobo:
-`.adds/koreader/plugins/`) and restart KOReader. For a first Kobo install
-(KOReader + NickelMenu + this plugin), see `dist/kobo-manga/INSTALL-KOBO.md`.
+**Kobo with KOReader already installed.** Copy this folder to
+`.adds/koreader/plugins/mangalibrary.koplugin/` on the Kobo. For a home-screen
+entry, also copy [`kobo/nickelmenu`](kobo/nickelmenu) to `.adds/nm/manga-library`
+(needs [NickelMenu](https://github.com/pgaskin/NickelMenu)). The entry
+**Manga Library** starts KOReader straight into the app. The NickelMenu button
+is labelled *Manga*.
 
-## Sources and extensions
+**Kobo, first install.** `tools/package_manga.py` builds ready-to-extract
+archives in `dist/kobo-manga/`: the plugin alone, an update archive
+(plugin + NickelMenu entry), and a first-install bundle (official KOReader
+release + NickelMenu + plugin). Place the official KOReader Kobo zip and
+NickelMenu's `KoboRoot.tgz` in `dist/kobo-manga/` first; the script checks for
+them. The script targets the Kobo Glo (firmware 4.x).
 
-Mihon extensions are Android APKs; KOReader cannot run them. There are two ways
-to get sources:
+**Any other KOReader device.** Copy `mangalibrary.koplugin` into KOReader's
+`plugins/` folder and restart KOReader. Open it from KOReader's top menu
+(search tab → *Manga Library*), or bind the *Manga Library* gesture action.
+By default it opens when KOReader starts (More → Settings).
 
-1. **Native sources** (no server needed). MangaDex and WeebCentral are built in;
-   more are in Browse → Extensions (*Install*). They are Lua ports of the
-   Keiyoushi extensions. A source may stop working when its website changes or
-   blocks automated clients (Cloudflare); the extension list marks known cases.
-2. **Suwayomi server** (all Mihon extensions). Run
-   [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) on a PC, NAS
-   or VPS (see [SUWAYOMI.md](SUWAYOMI.md)), then Browse → Extensions → ⋮ →
-   *Suwayomi server*. Install any Mihon extension from the Extensions tab; its
-   sources appear in Browse, and downloads come through the server.
+Downloads go to `/mnt/onboard/Manga` (Kobo), `/mnt/us/manga` (Kindle),
+`/mnt/ext1/Manga` (PocketBook), or KOReader's data folder; change it in
+Settings.
 
-Lua repositories: Browse → Extensions → ⋮ → *Extension repositories* accepts an
-`index.json` of `{id, name, lang, version, file, sha256}` entries; files are
-checked against their SHA-256 before installing. Source format:
-[CONTRACT.md](CONTRACT.md).
+## Tested on
 
-## Tracking, backup and sync
+- Kobo Glo N613 (real device).
+- KOReader desktop emulator (SDL, 758x1024), with the automated suite in
+  `tools/manga-tests/`.
+- Live against a SyncYomi server and Suwayomi-Server v2.4.2373.
+- Mihon/Komikku round trip (backup and SyncYomi) checked with Komikku running
+  in Waydroid.
 
-* Tracking setup per service: [TRACKING.md](TRACKING.md) (AniList and
-  MyAnimeList need you to create a free API client once; Kitsu and
-  MangaUpdates use your login).
-* Backup and SyncYomi: [SYNC.md](SYNC.md). Put Mihon backups in `Mihon/` (or the
-  download folder's `backups/`) on the device and choose *Restore backup*.
-  Manga from sources not installed here are kept and can be migrated later.
+Not tested: other e-readers (Kindle, PocketBook, other Kobo models,
+reMarkable) and KOReader on Android. The layout scales with the screen, but
+nobody has looked at it there yet.
 
-## Moving your settings to the e-reader
+## Screenshots
 
-Typing a SyncYomi API key or tracker tokens on an e-ink keyboard is painful.
-Instead, put them in a file and give the e-reader a short link, or copy the
-file over USB. In *More → Data and storage → Move settings to this device*:
+Placeholder covers and pages; captured headlessly at 758x1024 and scaled down.
 
-* **Import settings from a link…** downloads the file (Wi-Fi is turned on,
-  20 MB limit, `https://` only, plain `http://` only on your home network).
-  The link can point to the file itself, or to a text file that holds just
-  the link to it (followed once). Use the *raw* link: GitHub `blob` and
-  Pastebin links are converted automatically.
-* **Import from a file on this device** lists `mangalibrary-config*.json`,
-  `mangalibrary-config*.txt` (a link) and `.tachibk` files in the backup
-  folders and at `/mnt/onboard/mangalibrary-config.json`.
-* **Export settings** writes `mangalibrary-config_<date>.json` to the
-  download folder's `backups/`, to move settings between e-readers.
+| | | | |
+|---|---|---|---|
+| ![Library](docs/screenshots/01-library.png) | ![Manga page](docs/screenshots/02-manga.png) | ![Updates](docs/screenshots/03-updates.png) | ![Extensions](docs/screenshots/04-browse-ext.png) |
+| Library | Manga page | Updates | Browse → Extensions |
+| ![Download queue](docs/screenshots/05-downloads.png) | ![Reader menu](docs/screenshots/06-reader-menu.png) | ![Chapter transition](docs/screenshots/07-reader-transition.png) | ![Settings](docs/screenshots/08-settings.png) |
+| Download queue | Reader menu | Chapter transition | Settings |
 
-Before anything changes you see a list such as *SyncYomi:
-https://host (API key ••••)*, *AniList: logged in*, *Library: 12 manga, 3
-categories*, *Enable sources: Asura Scans*. Nothing is applied until you tap
-*Apply*. Secrets are never shown.
+## What it can do
 
-Two kinds of file work:
+- **Library**: cover grid or list, categories as tabs, unread and download
+  badges, filter, sort, search, multi-select, *Update library*.
+- **Continue reading**: a play button on each cover opens the next chapter.
+- **Updates** (new chapters by day) and **History** (resume, remove,
+  incognito mode).
+- **Browse**: sources by language with Popular / Latest / Search and filters;
+  **global search** across sources; **Extensions** to install sources;
+  **Migrate** a manga to another source, keeping read chapters, categories
+  and trackers.
+- **Downloads**: queue with progress, pause/resume, reorder, cancel, retry;
+  download ahead while reading; optional delete after reading. Partial
+  downloads resume after a restart.
+- **Reader**: KOReader's reader with left-to-right, right-to-left, vertical
+  and webtoon modes per manga, double-tap zoom, a compact Mihon-style menu
+  on centre tap, and a **chapter transition page** (tap for the next chapter).
+- **Trackers**: AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori,
+  Bangumi; progress is updated after reading. Setup: [TRACKING.md](TRACKING.md).
+- **Mihon backups**: import and export `.tachibk` (Mihon, TachiyomiSY,
+  Komikku).
+- **SyncYomi sync**: automatic, on open, after reading, when Wi-Fi connects.
+  Details: [SYNC.md](SYNC.md).
+- **Settings import from a link or file**: SyncYomi key, tracker logins,
+  servers and preferences, from a JSON file (template:
+  `tools/config-template.json`) or a `.tachibk`. Shows what will change
+  before applying; secrets are never displayed.
+- **Sources without a server**: MangaDex, WeebCentral and 34 bundled
+  catalog sources (Lua ports of Keiyoushi extensions).
+- **Self-hosted extension server**: a static folder of Lua sources with
+  update notices. See [EXTENSION-SERVER.md](EXTENSION-SERVER.md).
+- **Any Mihon extension through Suwayomi**: connect a Suwayomi server and its
+  sources show up like local ones. A synced manga whose extension the server
+  lacks installs that extension on demand. AVIF-only sources work through an
+  optional AVIF-to-JPEG converter. See [SUWAYOMI.md](SUWAYOMI.md).
+- **Offline-first**: Wi-Fi is only requested when something needs it;
+  downloaded chapters open without a network; the queue waits for Wi-Fi.
+- **Kobo**: NickelMenu entry and home button; *Kobo volume* merges chapters
+  into one CBZ for Kobo's own reader.
 
-1. **Our settings file** (template: `tools/config-template.json`):
-   `{"mangalibrary_config": 1, "syncyomi": {"url", "api_key"}, "trackers":
-   {"anilist": {"token"}, "mal": {...}, ...}, "extension_repos": [...],
-   "suwayomi": {"url", "username", "password", "auth_mode"},
-   "enabled_sources": ["asurascans", ...], "prefs": {"reader_mode": "rtl", ...}}`.
-   Every part is optional. Unknown keys and invalid values are skipped and
-   listed. A tracker may be just a token string (`"bangumi": "<token>"`).
-2. **A Mihon / TachiyomiSY / Komikku backup** (`.tachibk`). The library,
-   categories and read progress are restored like *Restore backup*, and the
-   bundled sources those manga come from are enabled. With the backup option
-   **App settings** the SyncYomi host and API key come along (TachiyomiSY and
-   Komikku). With **Include private settings** also the tracker logins
-   (AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori, Bangumi). Mihon's
-   MyAnimeList and Shikimori tokens cannot be refreshed here, so log in again
-   on the e-reader when they expire (the list shows the date).
+## Not yet / ideas
 
-Both files contain secrets. Upload them only somewhere private (an
-unguessable path on your own site), and delete them after importing.
+- Komikku's built-in E-Hentai/ExHentai sources (ids 6901/6902) and
+  TachiyomiSY merged entries have no extension, so they cannot be opened
+  here. They are kept and synced back unchanged.
+- The Kobo still boots into its own home screen; opening the app takes one
+  tap on the NickelMenu entry.
+- No live feedback while dragging a zoomed page; the view moves after the
+  finger lifts.
+- Covers are cached as files but decoded again on each visit; no disk cache
+  of decoded bitmaps.
+- Native Lua sources break when a site changes its markup or adds Cloudflare.
+  The Suwayomi route is more robust.
+- Untested on devices other than the Kobo Glo.
 
-## Kobo notes
+## More documentation
 
-* Downloads go to `/mnt/onboard/Manga` (Kobo), `/mnt/us/manga` (Kindle),
-  `/mnt/ext1/Manga` (PocketBook); change it in Settings.
-* *Kobo volume* (manga page → download menu) still combines chapters into one
-  CBZ for Kobo's own reader; use the NickelMenu entry **Import manga** afterwards.
-* Wi-Fi is turned on when needed (KOReader asks). Downloads pause when KOReader
-  exits and resume next time, keeping finished pages.
-
-## Development
-
-Deterministic tests use the official KOReader Linux runtime:
-
-```sh
-python3 tools/manga-tests/run.py /path/to/koreader-linux-x86_64/lib/koreader
-```
-
-Screenshots of every screen (headless): `tools/manga-tests/shot.lua` with a
-scenario (e.g. `scenario_screens.lua`, `scenario_live.lua` for a live MangaDex
-browse → download → read run, `scenario_reader.lua` for the reader loop).
+- [SYNC.md](SYNC.md): Mihon backups and SyncYomi.
+- [SUWAYOMI.md](SUWAYOMI.md): running Suwayomi-Server for Mihon extensions.
+- [EXTENSION-SERVER.md](EXTENSION-SERVER.md): hosting your own Lua
+  extension server.
+- [docs/EXTENSION-API.md](docs/EXTENSION-API.md): using the same server
+  setup from other apps.
+- [TRACKING.md](TRACKING.md): tracker setup.
+- [CONTRACT.md](CONTRACT.md): source adapter and library data contracts.
+- [AGENTS.md](AGENTS.md): notes for people and coding agents working on the
+  code (layout, tests, packaging, gotchas).
 
 ## Licence and provenance
 

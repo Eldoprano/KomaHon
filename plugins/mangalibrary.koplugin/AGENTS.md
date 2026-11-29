@@ -1,0 +1,225 @@
+# Notes for coding agents
+
+Practical notes for working on `mangalibrary.koplugin`. Read
+[README.md](README.md) for what the plugin does and
+[CONTRACT.md](CONTRACT.md) for the data and source contracts. Paths below are
+relative to the repository root unless they start with a module name.
+
+## Layout
+
+Core (no UI widgets in these, so they load in plain LuaJIT tests):
+
+| module | owns |
+|---|---|
+| `main.lua` | Thin KOReader plugin: menu entry, gesture actions, start-up hook. Re-created for every FileManager/ReaderUI. |
+| `app.lua` | The `App` singleton for the whole KOReader process: library, categories, prefs, sources, queue, covers, jobs, screen stack, storage, sync triggers. |
+| `async.lua` | Background jobs in forked subprocesses (`Async.run`). |
+| `http.lua` | Bounded HTTPS transport with certificate and hostname checks (`cacert.pem`). See CONTRACT.md for the API. |
+| `queue.lua`, `download.lua`, `zip.lua` | Persistent download queue (one worker fork), page checkpoints, atomic CBZ writing. |
+| `volume.lua`, `libraryfile.lua` | *Kobo volume* CBZs and stable file paths for Kobo's own library. |
+| `covercache.lua` | Async cover downloads into `cache/mangalibrary-covers`. |
+| `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom). |
+| `extensions.lua` | Extension manager: bundled sources, catalog sources, Lua extension servers, Suwayomi. |
+| `sources/`, `catalog/` | Native Lua source adapters (MangaDex, WeebCentral, 34 catalog sources). Shared code in `sources/lib/` (Madara, MangaThemesia, Mangabox, Fox, HTML helpers, Mihon id mapping). `catalog/index.lua` holds versions. |
+| `suwayomi.lua` | Suwayomi-Server GraphQL client and source adapter. |
+| `backup.lua`, `protobuf.lua`, `gzip.lua` | Mihon `.tachibk` format, library mapping, Mihon source ids. |
+| `sync.lua` | SyncYomi v1/v2 client and merge rules. |
+| `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
+| `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. |
+
+UI (`ui/`): `kit.lua` is the immediate-mode UI kit; every other file is one
+screen (`library`, `updates`, `history`, `browse`, `source`, `globalsearch`,
+`migrate`, `manga`, `downloads`, `more`, `options` (settings pages),
+`categories`, `stats`, `backup`, `tracking`, `tracker_login`, `transition`,
+`readermenu`). Screens are opened with `app:open(name, args)` and
+`app:showTab(id)`.
+
+Other places: `kobo/` (NickelMenu entry and icon), `launcher.sh` (sets
+`MANGA_LIBRARY_START=1`), `tools/manga-tests/` (tests and screenshot
+scenarios), `tools/build_extension_repo.py` (static extension server),
+`tools/suwayomi-vps/` (server units and scripts), `tools/package_manga.py`
+(Kobo archives).
+
+## Running the tests
+
+The suite runs against an extracted official KOReader Linux runtime. On the
+author's machine that is `~/Projects/koreader-refs/runtime/lib/koreader`.
+
+```sh
+python3 tools/manga-tests/run.py ~/Projects/koreader-refs/runtime/lib/koreader
+```
+
+`run.py` runs each `tools/manga-tests/<name>.lua` in its own process (45 s
+limit each), with `SDL_VIDEODRIVER=dummy` and `MANGA_REPO` set, plus Python
+cross-checks (`backup_check.py` decodes exported backups independently,
+`download_zip.py` checks CBZs). It prints `[tests] <name>` before each test.
+
+One test:
+
+```sh
+REPO=~/Projects/koreader
+cd ~/Projects/koreader-refs/runtime/lib/koreader
+MANGA_REPO=$REPO SDL_VIDEODRIVER=dummy ./luajit -lsetupkoenv $REPO/tools/manga-tests/ui.lua $REPO
+```
+
+The `launch` test also needs `MANGA_LIBRARY_START=1`.
+
+Environment variables the plugin reads:
+
+- `MANGA_LIBRARY_SYNC_JOBS=1`: `Async.run` runs jobs inline instead of
+  forking. Use it in tests that need job results synchronously.
+- `MANGA_LIBRARY_OFFLINE_OK=1`: `App:isOnline()` returns true, so nothing
+  asks for Wi-Fi.
+- `MANGA_LIBRARY_START=1`: open the Library tab on start (set by the
+  NickelMenu launcher).
+
+Live tests are not part of `run.py` and need network or servers. Read each
+file's header first: `sync_live.lua`, `suwayomi_live.lua`, `live_smoke.lua`,
+`live_catalog.lua`, `trackers_live.lua`.
+
+After changing a catalog source, bump its version and regenerate the index:
+`./luajit -lsetupkoenv tools/manga-tests/gen_catalog_index.lua <repo>` (from
+the runtime directory). `run.py` fails if the index is stale.
+
+## Headless screenshots
+
+```sh
+cd ~/Projects/koreader-refs/runtime/lib/koreader
+EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
+  ./luajit -lsetupkoenv $REPO/tools/manga-tests/shot.lua $REPO $REPO/tools/manga-tests/scenario_screens.lua
+```
+
+- `shot.lua` loads the plugin, runs the scenario, and the scenario calls
+  `shot(name)`. PNGs go to `tools/manga-tests/shots/` (untracked).
+- Scenarios: `scenario_screens.lua` (all main screens, synthetic library),
+  `scenario_reader.lua` (reader loop, transition page, reader menu),
+  `scenario_backup.lua`, `scenario_ext.lua`, `scenario_tracking.lua`,
+  `scenario_live.lua` (live MangaDex browse, download, read).
+- `shot.lua` clears `settings/mangalibrary.lua`,
+  `settings/mangalibrary-chapters/` and `settings/mangalibrary-library/` in
+  the runtime directory and uses `/tmp/mangalibrary-shot`. If another agent
+  may be using the same runtime, copy the runtime directory and run there.
+- Look at the PNGs; a scenario that "passes" can still render a wrong page.
+- Screenshots for docs: SFW titles and placeholder covers only, no real
+  server names, no file paths with user names (set `download_dir` first).
+
+## Packaging and installing on a Kobo
+
+Back up the device first. The plugin's state lives in
+`.adds/koreader/settings/`: `mangalibrary.lua` (prefs, queue, sync state,
+tracker logins), `mangalibrary-library/` (one file per manga),
+`mangalibrary-chapters/`, `mangalibrary-extensions/`, and
+`mangalibrary-sync-foreign.lua` (synced manga from sources this device cannot
+open). Copy the whole `settings/` folder.
+
+```sh
+KOBO=/media/$USER/KOBOeReader            # the mounted Kobo
+cp -a "$KOBO/.adds/koreader/settings" ~/kobo-settings-$(date +%F-%H%M)
+
+tmp=$(mktemp -d)
+git archive HEAD plugins/mangalibrary.koplugin | tar -x -C "$tmp"
+rsync -rt --modify-window=1 --delete \
+  "$tmp/plugins/mangalibrary.koplugin/" "$KOBO/.adds/koreader/plugins/mangalibrary.koplugin/"
+cp plugins/mangalibrary.koplugin/kobo/nickelmenu "$KOBO/.adds/nm/manga-library"
+sync
+```
+
+- `git archive HEAD` ships only committed files. Commit first (or ask), or
+  you install an older version than the one you tested.
+- `-rt` instead of `-a`: the Kobo drive is FAT, which has no owners or
+  permissions.
+- KOReader must be closed while files change (eject, then start it again).
+- `tools/package_manga.py` builds the zip archives in `dist/kobo-manga/`
+  (needs the official KOReader Kobo zip and NickelMenu's `KoboRoot.tgz`
+  there). It zips every file in the plugin folder, untracked ones too.
+- `tools/install_kobo_manga.py` and `tools/update_kobo_manga.py` were
+  written for one specific device and an older layout (fixed SD card name,
+  old backup folders). Read them before running anything.
+
+## Design rules and gotchas
+
+**Background jobs fork.** `Async.run(fn, on_done, on_error)` runs `fn` in a
+child process (`ffiutil.runInSubProcess`); the result comes back through
+`string.buffer` serialization. So:
+
+- Changes the child makes to tables (library entries, settings, caches) do
+  not reach the parent. Return data and apply it in `on_done`.
+- Return plain data: no functions, cdata, userdata or metatables.
+- Inside a job use `app.http_direct`. `app.http` forks again per request
+  (Trapper) and is for code on the UI thread.
+- At most `Async.MAX_RUNNING` (3) children at once; each fork copies a large
+  process, and a 256 MB Kobo runs out of memory with more.
+
+**The library table is shared.** `app.library` is the same table the
+download queue (`Queue.new{ library = ... }`) and open screens hold. Never
+assign a new table to `app.library`; change entries in place.
+`App:applySynced` shows the pattern: merge synced data into the existing
+entry objects.
+
+**Storage** (`app.lua`; check the current code, it was being reworked when
+this was written): one file per manga in `settings/mangalibrary-library/`
+(named by md5 of the key), chapter lists in `settings/mangalibrary-chapters/`,
+everything else in `settings/mangalibrary.lua`. Writes are coalesced
+(2 s) and forced on KOReader's FlushSettings and when leaving the reader.
+
+- `app:save(entry)`: that manga changed (progress, read marks).
+- `app:saveSettings()`: prefs, queue, sync state and other settings.
+- `app:save()` with no entry: unknown change; every manga is re-serialised,
+  only changed files are written. Slow on a Kobo with a big library; prefer
+  `save(entry)`.
+- A chapter list is rewritten when `entry.chapters` is a different table
+  from the last saved one (identity check). Assign a new list rather than
+  editing the old one in place.
+
+**Kit UI is immediate mode.** A screen's `build()` appends draw ops and hit
+rectangles; `refresh()` rebuilds everything. Hit-testing walks the list
+backwards, so a hit added later wins over an earlier one that overlaps.
+Add overlays (buttons on covers, dialogs) after what they cover.
+
+**E-ink refresh costs.** `Kit.Screen:refresh()` uses `"ui"` (fast partial).
+Screen changes flash only every `App.FLASH_EVERY` (6) navigations; the
+transition page and reader menu use `"flashui"`. Do not add full refreshes or
+repaint the whole screen for small changes (a badge, a progress line).
+
+**Ids.** Source ids, manga ids and chapter ids are strings. Mihon source ids
+are 64-bit: keep them as decimal strings, never `tonumber` them. Suwayomi
+entries use the extension's own manga/chapter URLs as ids; the numeric
+Suwayomi ids are cached as `suwayomi_id` only.
+
+**Module boundaries.** Non-UI modules must not require UI widgets (see
+CONTRACT.md), so tests can load them directly. Sources never fetch or run
+remote Lua.
+
+**Offline-first.** Ask for Wi-Fi only when the user asked for something that
+needs it (`app:online(fn)`). Background checks (extension updates, auto
+sync) run only when already online.
+
+## Secrets and user data
+
+- Never print, log or put in screenshots: the SyncYomi API key, tracker
+  tokens and client secrets, the Suwayomi password, or the contents of a
+  settings export. `configimport.lua` shows them masked; keep it that way.
+- Never write to a user's real SyncYomi data from tests. `sync_live.lua`
+  overwrites the data for the API key it gets: use a throwaway server or key.
+- `suwayomi_live.lua` installs extensions on the server it is pointed at.
+  Use a test server, or ask before touching a shared one.
+- Never commit real backups (`.tachibk`), settings files or credentials.
+  `MANGA_REAL_TACHIBK=/path/file.tachibk` lets `tools/manga-tests/backup.lua`
+  test a real backup without committing it.
+- Refer to servers generically in docs and commit messages ("your SyncYomi
+  server").
+
+## Mihon round trips
+
+Backup and sync compatibility was checked against Komikku running in
+Waydroid: export or sync from the plugin, restore or sync in Komikku, and
+compare. `tools/manga-tests/backup_check.py` is the offline equivalent: a
+pure-Python decoder with Mihon's field numbers.
+
+## Long-running scripts
+
+Anything that loops over many items (catalog checks, live runs, packaging,
+device installs) must print progress with flush (`[12/400] ...`), checkpoint
+partial results to disk so a crash keeps what was done, and have a time
+limit. `run.py`, `package_manga.py` and the live tests already do this;
+keep it that way when adding new ones.
