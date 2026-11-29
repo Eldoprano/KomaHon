@@ -105,7 +105,18 @@ function App:init()
         self:save()
         if q.on_change then q.on_change(q.items) end
     end
+    self.queue.is_online = function() return self:isOnline() end
     self.queue:start()
+end
+
+function App:isOnline()
+    return NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1"
+end
+
+-- Downloads need Wi-Fi: ask for it only when the user queued something.
+function App:wantNetworkForQueue()
+    if self:isOnline() then return self.queue:start() end
+    self:online(function() self.queue:start() end)
 end
 
 -- Enqueue without ever raising into a tap handler (queue full, bad data).
@@ -742,14 +753,9 @@ function App:autoSync(reason)
             local changed = stats and ((tonumber(stats.updated) or 0) + (tonumber(stats.added) or 0)
                 + (tonumber(stats.chapters) or 0))
             if changed and changed > 0 then self:toast("Synced with SyncYomi") end
-        end, { silent = reason ~= "open" })
+        end, { silent = true })
     end
-    if reason == "open" and not NetworkMgr:isOnline() then
-        -- Opening the app is the moment the newest progress matters: bring
-        -- Wi-Fi up (KOReader asks or connects, per its Wi-Fi setting).
-        NetworkMgr:runWhenOnline(go)
-        return
-    end
+    -- Offline use is normal: never ask for Wi-Fi just to sync.
     go()
 end
 
@@ -908,7 +914,10 @@ function App:downloadChapters(entry, chapters)
             if is_new then added = added + 1 end
         end
     end
-    if added > 0 then self:toast(added .. " chapter(s) queued") end
+    if added > 0 then
+        self:toast(added .. " chapter(s) queued")
+        self:wantNetworkForQueue()
+    end
     return added
 end
 
@@ -997,6 +1006,7 @@ function App:openChapter(entry, chapter)
     if not source then return self:message("Source not installed: " .. tostring(entry.source)) end
     local job = self:enqueue(source, entry.manga, chapter)
     if not job then return end
+    self:wantNetworkForQueue()
     if self.queue.prioritize then self.queue:prioritize(job.id) end
     if self.queue:isPaused() then
         self:confirm("Downloads are paused. Resume downloads to read this chapter?", "Resume", function()

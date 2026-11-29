@@ -75,6 +75,9 @@ function Reader.configure(ui, page, opts)
         "KOReader reader is not ready")
     opts = opts or {}
     ui.disable_double_tap = opts.double_tap_zoom == false
+    -- UIManager applied the reader's flag when it was shown; apply ours now.
+    local Device = require("device")
+    if Device.input then Device.input.disable_double_tap = ui.disable_double_tap end
     if not opts.scroll then
         ui.zooming:onSetZoomMode(opts.fit or "page") -- whole page (or width), fitted to screen
     end
@@ -104,7 +107,10 @@ function Reader.configure(ui, page, opts)
             screen_zone = { ratio_x = 0.32, ratio_y = 0, ratio_w = 0.36, ratio_h = 1 },
             overrides = { "tap_forward", "tap_backward", "readermenu_tap",
                 "readermenu_ext_tap" },
-            handler = function(gesture) return ui.menu:onTapShowMenu(gesture) end,
+            handler = function(gesture)
+                if opts.on_menu then opts.on_menu(gesture); return true end
+                return ui.menu:onTapShowMenu(gesture)
+            end,
         },
     }
     if not ui.disable_double_tap then zones[#zones + 1] = {

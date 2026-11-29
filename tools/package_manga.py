@@ -23,7 +23,7 @@ def main():
     with zipfile.ZipFile(OUT / "kobo-manga-update.zip.part", "w", zipfile.ZIP_DEFLATED) as dst:
         for file in plugin_files:
             dst.write(file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix())
-        dst.write(OUT / "manga-library.nickelmenu", ".adds/nm/manga-library")
+        dst.write(PLUGIN / "kobo" / "nickelmenu", ".adds/nm/manga-library")
     (OUT / "kobo-manga-update.zip.part").replace(OUT / "kobo-manga-update.zip")
     bundle = OUT / "kobo-glo-manga-install.zip"
     with zipfile.ZipFile(OFFICIAL) as src, zipfile.ZipFile(
@@ -43,7 +43,7 @@ def main():
                 print(f"[2/3] Official KOReader files {i}/{len(entries)}", flush=True)
         for file in plugin_files:
             dst.write(file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix())
-        dst.write(OUT / "manga-library.nickelmenu", ".adds/nm/manga-library")
+        dst.write(PLUGIN / "kobo" / "nickelmenu", ".adds/nm/manga-library")
         dst.write(NICKEL, ".kobo/KoboRoot.tgz")
         dst.writestr(".adds/nm/koreader",
             "menu_item:main:KOReader:cmd_spawn:quiet:exec /mnt/onboard/.adds/koreader/koreader.sh\n")

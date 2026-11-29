@@ -84,7 +84,10 @@ end
 -- SyncYomi: pick up progress made on other devices when Wi-Fi connects or
 -- the device wakes (only when the manga UI is not in the middle of a chapter).
 function Manga:onNetworkConnected()
-    if self.app then UIManager:scheduleIn(2, function() self.app:autoSync("network") end) end
+    if self.app then
+        if self.app.queue and self.app.queue.waiting_network then self.app.queue:start() end
+        UIManager:scheduleIn(2, function() self.app:autoSync("network") end)
+    end
 end
 function Manga:onResume()
     if self.app then UIManager:scheduleIn(5, function() self.app:autoSync("resume") end) end

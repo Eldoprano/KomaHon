@@ -22,7 +22,12 @@ function MangaScreen:onShown()
     local entry = self.app.library[self.key] or self.entry
     self.entry = entry
     local stale = not entry.favorite and os.time() - (entry.last_update or 0) > 3600
-    if (entry.chapters == nil or stale) and not self.loading then self:fetch() end
+    -- Offline: show what is stored; only ask for Wi-Fi when there is nothing
+    -- to show at all (a manga opened from Browse without a chapter list).
+    local nothing = entry.chapters == nil and not (entry.downloads and next(entry.downloads))
+    if not self.loading and ((entry.chapters == nil or stale) and self.app:isOnline() or nothing) then
+        self:fetch()
+    end
     local cover = { cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers }
     self.cover_item = cover
     self.app.covers:start({ cover })
@@ -56,7 +61,16 @@ function MangaScreen:onAppChanged() self:refresh() end
 
 function MangaScreen:chapters()
     local app, entry = self.app, self.entry
-    local list = app.sortChapters(entry.chapters or {}, app:pref("chapter_sort_desc"))
+    local source = entry.chapters
+    if not source and entry.downloads and next(entry.downloads) then
+        -- Never fetched (offline, or an older library): list what is on disk.
+        source = {}
+        for id, record in pairs(entry.downloads) do
+            source[#source + 1] = { id = id, number = tonumber(record.number) or tonumber(record.volume_member and record.volume_member:match("(%d+)")),
+                title = record.title or record.volume_member or (record.path or ""):match("([^/]+)%.%w+$") or tostring(id) }
+        end
+    end
+    local list = app.sortChapters(source or {}, app:pref("chapter_sort_desc"))
     local filter = app:pref("chapter_filter") or {}
     if not next(filter) then return list end
     local out = {}
@@ -107,6 +121,34 @@ function MangaScreen:build()
     local chapters = self:chapters()
     self.list = chapters
     local row_h = S(62)
+    -- Open the list where the reader is (Mihon users scroll there anyway):
+    -- once per visit, when this manga has reading progress.
+    if not self.positioned and #chapters > 0 and not self.loading then
+        self.positioned = true
+        local target = app:nextToRead(entry)
+        local started = entry.history or (entry.read and next(entry.read))
+        local index
+        for i, c in ipairs(chapters) do
+            if target and tostring(c.id) == tostring(target.id) then index = i end
+        end
+        if started and index then
+            if not self.header_h then
+                local ops, hits, widgets = self.ops, self.hits, self.widgets
+                self.ops, self.hits, self.widgets = {}, {}, {}
+                self.header_h = self:buildHeader(y)
+                for _, w in ipairs(self.widgets) do pcall(w.free, w, true) end
+                self.ops, self.hits, self.widgets = ops, hits, widgets
+            end
+            local fy = y + self.header_h + S(34)
+            local frows = math.max(1, math.floor((list_bottom - fy) / row_h))
+            local orows = math.max(1, math.floor((list_bottom - y) / row_h))
+            if index > frows then
+                -- Show the target near the top, with the previous chapter above it.
+                local i = math.max(frows + 1, index - 1)
+                self.page = 2 + math.floor((i - frows - 1) / orows)
+            end
+        end
+    end
     local header_h = 0
     if self.page == 1 then
         header_h = self:buildHeader(y)
@@ -144,6 +186,10 @@ function MangaScreen:build()
     for i = first, math.min(#chapters, first + count - 1) do
         self:chapterRow(chapters[i], list_y + (i - first) * row_h, row_h)
     end
+    if entry.chapters == nil and #chapters > 0 and not self.loading then
+        self:text("Downloaded chapters only. Tap refresh to load the full list.", m.pad, list_bottom - S(60),
+            m.w - 2 * m.pad, { size = 11, color = Kit.DARK })
+    end
     if #chapters == 0 and not self.loading and entry.chapters then
         self:centerMessage("No chapters" .. (next(app:pref("chapter_filter") or {}) and " match the filter." or "."),
             list_y, list_bottom - list_y)
@@ -177,6 +223,15 @@ function MangaScreen:buildHeader(y)
         self:icon("book", m.pad + math.floor((cover_w - S(40)) / 2), cy + math.floor((cover_h - S(40)) / 2), S(40))
     end
     self:border(m.pad, cy, cover_w, cover_h, 1, Kit.GRAY)
+    -- Tap the cover to see it full screen.
+    local cover_path = app.covers:path(manga.cover_url)
+    if cover_path then
+        self:hit(m.pad, cy, cover_w, cover_h, function()
+            local ImageViewer = require("ui/widget/imageviewer")
+            require("ui/uimanager"):show(ImageViewer:new{ file = cover_path, fullscreen = true,
+                with_title_bar = false, image_disposable = true })
+        end)
+    end
     local tx = m.pad * 2 + cover_w
     local tw = m.w - tx - m.pad
     local th = self:textbox(manga.title or "Untitled", tx, cy, tw, S(84), { size = 19, bold = true, line_height = 0.1 })

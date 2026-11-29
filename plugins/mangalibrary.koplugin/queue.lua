@@ -508,6 +508,12 @@ end
 
 function Queue:_next()
     if self.worker or self.paused then return end
+    -- Offline: wait (the app restarts the queue when Wi-Fi connects).
+    if self.is_online and not self.is_online() then
+        self.waiting_network = true
+        return
+    end
+    self.waiting_network = false
     for _, item in ipairs(self.items) do
         if item.status == "queued" then
             if item.kind == "volume" then

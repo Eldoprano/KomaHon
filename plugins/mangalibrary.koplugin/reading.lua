@@ -71,14 +71,64 @@ end
 function Reading.configure(app, ui, page)
     local _, entry = current(app, ui)
     local mode = Reading.applyMode(app, ui, entry)
-    Reader.configure(ui, page, Reading.readerOpts(app, mode))
+    Reader.configure(ui, page, Reading.readerOpts(app, mode, ui))
     Reading.hook(app, ui)
 end
 
-function Reading.readerOpts(app, mode)
-    return { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom"),
+function Reading.readerOpts(app, mode, ui)
+    return { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom") ~= false,
         scroll = mode == "webtoon" or mode == "vertical",
-        fit = (mode == "webtoon" or app:pref("reader_fit") == "width") and "pagewidth" or "page" }
+        fit = (mode == "webtoon" or app:pref("reader_fit") == "width") and "pagewidth" or "page",
+        on_menu = ui and function() Reading.showMenu(app, ui) end or nil }
+end
+
+local MODE_LABELS = { ltr = "Left to right", rtl = "Right to left", vertical = "Vertical", webtoon = "Webtoon" }
+
+-- Reapply the reader configuration after a mode or fit change.
+local function reconfigure(app, ui, entry)
+    local mode = Reading.applyMode(app, ui, entry)
+    Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui))
+end
+
+-- The compact Mihon-style menu (centre tap) instead of KOReader's menus.
+function Reading.showMenu(app, ui)
+    local reading, entry = current(app, ui)
+    if not reading then return ui.menu:onTapShowMenu() end
+    local chapter = app:chapterById(entry, reading.chapter_id) or {}
+    local okc, total = pcall(ui.document.getPageCount, ui.document)
+    local mode = entry.viewer or app:pref("reader_mode") or "ltr"
+    local ReaderMenu = dofile(HERE .. "ui/readermenu.lua")
+    ReaderMenu.show{
+        title = entry.manga.title, subtitle = chapter.title or "",
+        page = reading.page or (ui.paging and ui.paging.current_page) or 1,
+        total = okc and total or 1,
+        bookmarked = entry.bookmarks and entry.bookmarks[reading.chapter_id] and true or false,
+        mode_label = MODE_LABELS[mode] or "Mode",
+        fit_label = app:pref("reader_fit") == "width" and "Fit width" or "Fit page",
+        on_back = function() Reading.backToManga(app, ui) end,
+        on_prev = function() Reading.gotoChapter(app, ui, -1) end,
+        on_next = function() Reading.gotoChapter(app, ui, 1) end,
+        on_page = function(n) ui:handleEvent(Event:new("GotoPage", n)) end,
+        on_bookmark = function()
+            app:toggleBookmark(entry, { reading.chapter_id }, not (entry.bookmarks and entry.bookmarks[reading.chapter_id]))
+        end,
+        on_mode = function()
+            local items = {}
+            for _, key in ipairs({ "ltr", "rtl", "vertical", "webtoon" }) do
+                items[#items + 1] = { text = (key == mode and "✓ " or "") .. MODE_LABELS[key], callback = function()
+                    entry.viewer = key; app:save()
+                    reconfigure(app, ui, entry)
+                end }
+            end
+            app:menu("Reading mode for this manga", items)
+        end,
+        on_fit = function()
+            app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width")
+            reconfigure(app, ui, entry)
+        end,
+        on_rotate = function() ReaderMenu.rotate() end,
+        on_more = function() ui.menu:onShowMenu() end,
+    }
 end
 
 -- Installs end-of-chapter + close hooks on this ReaderUI instance.
@@ -211,7 +261,7 @@ function Reading.menuItems(app, ui)
                 entry.viewer = mode; app:save()
                 Reading.applyMode(app, ui, entry)
                 local Reader2 = dofile(HERE .. "reader.lua")
-                Reader2.configure(ui, nil, Reading.readerOpts(app, mode))
+                Reader2.configure(ui, nil, Reading.readerOpts(app, mode, ui))
             end }
     end
     return {
@@ -251,7 +301,7 @@ function Reading.onReaderReady(app, ui)
     -- After a seamless switchDocument the after_open callback does not run.
     if not ui._mangalibrary_hooked then
         local mode = Reading.applyMode(app, ui, entry)
-        Reader.configure(ui, nil, Reading.readerOpts(app, mode))
+        Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui))
         Reading.hook(app, ui)
     end
 end
