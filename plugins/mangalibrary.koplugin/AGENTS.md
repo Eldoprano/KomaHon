@@ -106,8 +106,8 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
   may be using the same runtime, copy the runtime directory and run there.
 - Look at the PNGs; a scenario that "passes" can still render a wrong page.
 - Screenshots for docs: SFW titles only, no real server names, no file
-  paths with user names (set `download_dir` first). `docs/screenshots/01`,
-  `02` and `06` come from `scenario_readme.lua`, which uses real MangaDex
+  paths with user names (set `download_dir` first). All of
+  `docs/screenshots/` comes from `scenario_readme.lua`, which uses real MangaDex
   covers and one real page: run `python3 tools/manga-tests/readme_assets.py`
   first. The artwork stays in `~/.cache/komahon-readme/`, never in the repo;
   only the rendered (grayscale) screenshots are committed.
