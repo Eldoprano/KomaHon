@@ -1,103 +1,106 @@
--- Official Linux KOReader runtime: SDL_VIDEODRIVER=dummy ./luajit -lsetupkoenv /repo/tools/manga-tests/ui.lua /repo
--- Real widgets and real fork/pipe/coroutine; HTTP response is stubbed, no network/account needed.
+-- New UI smoke + logic checks with real KOReader widgets (SDL dummy display).
 local root = assert(arg[1], "Pass repository root")
-G_reader_settings = require("luasettings"):open("/tmp/mangalibrary-smoke-settings.lua")
+os.execute("rm -rf /tmp/mangalibrary-ui-test && mkdir -p /tmp/mangalibrary-ui-test")
+G_reader_settings = require("luasettings"):open("/tmp/mangalibrary-ui-test/settings.lua")
 G_defaults = require("luadefaults"):open()
 require("document/canvascontext"):init(require("device"))
 require("ui/bidi").setup("en")
 local UIManager = require("ui/uimanager")
-local NetworkMgr = require("ui/network/manager")
-local Trapper = require("ui/trapper")
+local DataStorage = require("datastorage")
+os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua"); os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua.old")
 local Manga = dofile(root .. "/plugins/mangalibrary.koplugin/main.lua")
 local registered
-local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function(_, value) registered = value end } } }
-assert(registered == plugin and plugin.sources.weebcentral and plugin.sources.mangadex, "Plugin/source initialization")
-plugin:home()
-UIManager:forceRePaint()
-print("UI smoke: plugin initialized and real home menu rendered")
-io.stdout:flush()
-assert(plugin.active_grid.header_action == "Menu", "Library exposes its menu")
-local captured, native_tab, original_menu = nil, nil, plugin.menu
-plugin.menu = function(_, title, entries)
-    assert(title == "Manga Library")
-    captured = entries
+local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function(_, v) registered = v end } } }
+local app = plugin.app
+local checks = 0
+local function check(cond, msg) assert(cond, msg); checks = checks + 1 end
+check(registered == plugin, "registered to main menu")
+check(app.sources.mangadex and app.sources.weebcentral, "builtin sources loaded")
+check(#app.source_errors == 0, "no source load errors: " .. table.concat(app.source_errors, ", "))
+-- Chapter ordering
+local App = app
+local sorted = App.sortChapters({ { id = "b", number = 2 }, { id = "a", number = 1 }, { id = "x" }, { id = "c", number = 1.5 } }, false)
+check(sorted[1].id == "a" and sorted[2].id == "c" and sorted[3].id == "b" and sorted[4].id == "x", "ascending chapter sort")
+local desc = App.sortChapters({ { id = "b", number = 2 }, { id = "a", number = 1 } }, true)
+check(desc[1].id == "b", "descending chapter sort")
+-- Entry lifecycle
+local entry = app:entry("mangadex", { id = "m1", title = "Test Manga", cover_url = "https://example.org/c.jpg" })
+check(entry and not entry.favorite, "browsed entry is not in library")
+app:mergeFetched(entry, { description = "D", status = "ongoing" }, {
+    { id = "1", number = 1, title = "Ch 1" }, { id = "2", number = 2, title = "Ch 2" }, { id = "3", number = 3, title = "Ch 3" } })
+check(entry.manga.description == "D" and #entry.chapters == 3, "details merged")
+app:setFavorite(entry, true)
+check(entry.favorite and #app:favorites() == 1, "added to library")
+check(#app:updatesFeed() == 0, "initial chapters are not updates")
+local new = app:mergeFetched(entry, nil, { { id = "1", number = 1 }, { id = "2", number = 2 }, { id = "3", number = 3 }, { id = "4", number = 4, title = "Ch 4" } })
+check(#new == 1 and #app:updatesFeed() == 1 and app:updatesFeed()[1].chapter.id == "4", "new chapter appears in updates")
+check(app:unreadCount(entry) == 4, "unread count")
+app:markRead(entry, { "1", "2" }, true)
+check(app:unreadCount(entry) == 2 and app:readCount(entry) == 2, "mark read")
+local nxt = app:nextToRead(entry)
+check(nxt and nxt.id == "3", "next to read is chapter 3")
+app:recordHistory(entry, "3", 7)
+local resume, resuming = app:nextToRead(entry)
+check(resume.id == "3" and resuming and entry.last_page["3"] == 7, "resume from history")
+check(app:nextChapter(entry, { id = "3" }).id == "4", "next chapter")
+app:setPref("incognito", true); app:recordHistory(entry, "4", 2)
+check(entry.history.chapter_id == "3", "incognito skips history"); app:setPref("incognito", false)
+-- Categories and library filters
+app.categories[#app.categories + 1] = "Reading"
+entry.categories = { "Reading" }
+check(#app:favorites("Reading") == 1 and #app:favorites("") == 0, "category membership")
+-- Every screen builds without error
+local function screen(fn, name)
+    local ok, err = pcall(fn)
+    check(ok, name .. ": " .. tostring(err))
+    UIManager:forceRePaint()
 end
-plugin.ui.menu.onShowMenu = function(_, tab) native_tab = tab end
-plugin:headerMenu()
-local settings_action, ssh_action
-for _, entry in ipairs(captured) do
-    if entry.text == "KOReader settings" then settings_action = entry.callback end
-    if entry.text == "SSH server unavailable" then ssh_action = entry.callback end
+app.covers.start = function() end
+app.queue._schedule = function() end
+for _, tab in ipairs({ "library", "updates", "history", "browse", "more" }) do
+    screen(function() app:showTab(tab) end, "tab " .. tab)
+    check(app:top() and app:top().closed == false, "tab visible " .. tab)
 end
-assert(settings_action and ssh_action, "Menu exposes native settings and SSH status")
-settings_action()
-assert(native_tab == 2, "Settings entry opens KOReader settings tab")
-plugin.menu = original_menu
-local original_items, original_save = plugin.queue.items, plugin.queue._save
-plugin.queue.items = {
-    { id = "failed", status = "failed", kind = "chapter",
-        manga = { title = "Example Manga" }, chapter = { title = "Chapter 18" },
-        error = "Page 18: HTTPS connection or timeout failed" },
-    { id = "done", status = "done", kind = "chapter",
-        manga = { title = "Example Manga" }, chapter = { title = "Chapter 17" } },
-    { id = "cancelled", status = "cancelled", kind = "chapter",
-        manga = { title = "Example Manga" }, chapter = { title = "Chapter 16" } },
-}
-plugin.queue._save = function() end -- do not write synthetic jobs to settings
-plugin:showDownloads()
-local grid = plugin.active_grid
-assert(grid.layout_info.layout_mode == "list" and grid.header_action == "Clear",
-    "Downloads list and clear action are visible")
-local shown, original_show = nil, UIManager.show
-UIManager.show = function(_, widget) shown = widget end
-grid.on_select(grid.items[1])
-UIManager.show = original_show
-assert(shown and shown.text:find("Page 18", 1, true)
-    and shown.ok_text == "Retry download", "Tapping a failed row shows its actual reason")
-plugin.message = function() end
-grid.on_header()
-assert(#plugin.queue.items == 1 and plugin.queue.items[1].status == "failed",
-    "Clear removes done/cancelled and preserves failed jobs")
-plugin.queue.items, plugin.queue._save = original_items, original_save
-local saved_online, saved_entry, saved_refresh = plugin.online, plugin.entry, plugin.refreshReadStatus
-local saved_jobs = plugin.queue.items
-plugin.queue.items = {}
-plugin.online = function(_, work) work() end
-plugin.entry = function() return { downloads = {}, read = {} } end
-plugin.refreshReadStatus = function() end
-local preview
-UIManager.show = function(_, widget) preview = widget end
-plugin:queueVolume({ id = "preview", chapters = function()
-    return { { id = "e1", title = "Egg 1", number = 1 },
-        { id = "e2", title = "Egg 2", number = 2 },
-        { id = "e4", title = "Egg 4", number = 4 } }
-end }, { id = "series", title = "Mitsudomoe" }, 5)
-UIManager.show = original_show
-assert(preview and preview.text:find("Egg 1 to Egg 4", 1, true)
-    and preview.text:find("number(s) 3", 1, true)
-    and preview.ok_text == "Queue chapters", "Volume preview reveals first/last and gaps before download")
-plugin.online, plugin.entry, plugin.refreshReadStatus = saved_online, saved_entry, saved_refresh
-plugin.queue.items = saved_jobs
-plugin:home()
-NetworkMgr.isOnline = function() return true end
-require("socket.http").request = function(request)
-    assert(request.sink("subprocess response"))
-    return 1, 200, {}
+screen(function() local s = app:top(); s.tab = 2; s:refresh(); s.tab = 3; s:refresh() end, "browse extensions/migrate")
+screen(function() app:open("manga", { entry = entry }) end, "manga screen")
+local ms = app:top()
+check(ms.name == "mangalibrary_manga", "manga screen on top")
+ms:toggle("1"); check(next(ms.selected), "chapter selection"); ms:markSelected(false)
+check(not entry.read["1"], "selection mark unread")
+for _, kind in ipairs({ "settings", "library_display", "chapters", "languages", "repos", "suwayomi", "trackers", "data" }) do
+    screen(function() app:open("options", { kind = kind }) end, "options " .. kind)
+    -- Evaluate every check/radio getter.
+    for _, row in ipairs(app:top().rows or {}) do
+        if row.check then row.check() end
+        if row.radio then row.radio() end
+    end
+    app:pop()
 end
-local finished, failure
--- Capture errors surfaced by the plugin, including serialization/return shape.
-plugin.message = function(_, message) failure = message end
-plugin:online(function()
-    assert(plugin.http:get("https://example.org") == "subprocess response", "HTTP child result survives fork and serialization")
-    plugin.http.MAX_ATTEMPTS = 1 -- this case checks propagation, not retry timing
-    require("socket.http").request = function() return nil, "deliberate connection failure" end
-    local ok, err = pcall(plugin.http.get, plugin.http, "https://example.org")
-    assert(not ok and err:find("HTTPS connection or timeout failed"), "HTTP child failure propagates through Trapper")
-    Trapper:reset()
-    finished = true
-    UIManager:nextTick(function() UIManager:quit() end)
-end)
-UIManager:scheduleIn(8, function() failure = failure or "Subprocess smoke timed out"; UIManager:quit() end)
-UIManager:run()
-assert(finished and not failure, failure or "UI callback did not complete")
-print("UI smoke passed: real menu, HTTP subprocess success, HTTP subprocess error, coroutine continuation")
+for _, name in ipairs({ "downloads", "categories", "stats" }) do
+    screen(function() app:open(name, {}) end, name)
+    app:pop()
+end
+screen(function() app:open("categories", { assign = { entry } }) end, "assign categories")
+app:top():apply()
+check(#entry.categories == 1, "assign keeps checked category")
+screen(function() app:open("tracking", { entry = entry }) end, "tracking")
+app:pop()
+-- Library filter: downloaded only hides entries without files
+app:showTab("library")
+local lib = app:top()
+check(#lib:entries(nil) == 1, "library lists entry")
+app:setPref("downloaded_only", true)
+check(#lib:entries(nil) == 0, "downloaded-only filter")
+app:setPref("downloaded_only", false)
+lib.query = "nothing"; check(#lib:entries(nil) == 0, "library search"); lib.query = nil
+-- Queue controls
+local source = app.sources.mangadex
+local job = app.queue:enqueue(source, entry.manga, entry.chapters[3])
+local job2 = app.queue:enqueue(source, entry.manga, entry.chapters[4])
+app.queue:prioritize(job2.id)
+check(app.queue:list()[1].id == job2.id, "prioritize moves job to front")
+app.queue:pause(); check(app.queue:isPaused(), "pause"); app.queue:resume(); check(not app.queue:isPaused(), "resume")
+check(app.queue:cancelAll() == 2, "cancel all")
+check(app:jobFor(entry, "3").status == "cancelled", "job lookup")
+print("UI tests passed: " .. checks .. " checks")
+os.exit(0)
