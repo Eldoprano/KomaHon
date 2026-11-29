@@ -18,6 +18,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Async = dofile(HERE .. "async.lua")
 local CoverCache = dofile(HERE .. "covercache.lua")
+local Stream = dofile(HERE .. "stream.lua")
 local Queue = dofile(HERE .. "queue.lua")
 local LibraryFile = dofile(HERE .. "libraryfile.lua")
 local Extensions = dofile(HERE .. "extensions.lua")
@@ -89,6 +90,7 @@ function App:init()
     self:loadChapterFiles()
     self:loadSources()
     self:migrate()
+    pcall(self.pruneTemporary, self)
     self.covers = CoverCache.new(DataStorage:getDataDir() .. "/cache/mangalibrary-covers", function()
         local top = self:top()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
@@ -124,8 +126,8 @@ function App:wantNetworkForQueue()
 end
 
 -- Enqueue without ever raising into a tap handler (queue full, bad data).
-function App:enqueue(source, manga, chapter)
-    local ok, job, added = pcall(self.queue.enqueue, self.queue, source, manga, chapter)
+function App:enqueue(source, manga, chapter, opts)
+    local ok, job, added = pcall(self.queue.enqueue, self.queue, source, manga, chapter, opts)
     if ok then return job, added end
     if not self.queue_full_warned then
         self.queue_full_warned = true
@@ -518,12 +520,44 @@ function App:missingCovers(limit)
     return out
 end
 
+-- Kept downloads only: chapters read online (record.temporary) don't count.
 function App:downloadedCount(entry)
     local count = 0
-    for id in pairs(entry.downloads or {}) do
-        if self:isDownloaded(entry, id) then count = count + 1 end
+    for id, record in pairs(entry.downloads or {}) do
+        if not record.temporary and self:isDownloaded(entry, id) then count = count + 1 end
     end
     return count
+end
+
+function App:isKept(entry, chapter_id)
+    local record = self:isDownloaded(entry, chapter_id)
+    return record and not record.temporary and record or nil
+end
+
+-- A chapter read online becomes a normal download.
+function App:keepDownload(entry, chapter_id)
+    local record = self:isDownloaded(entry, chapter_id)
+    if not (record and record.temporary) then return false end
+    record.temporary, record.expires = nil, nil
+    self:save(entry)
+    return true
+end
+
+-- Remove chapters read online whose day is over (never the open one).
+function App:pruneTemporary()
+    local t = os.time()
+    for key, entry in pairs(self.library) do
+        local changed = false
+        for id, record in pairs(entry.downloads or {}) do
+            if type(record) == "table" and record.temporary and (tonumber(record.expires) or 0) < t
+                and not (self.reading and self.reading.key == key and self.reading.chapter_id == id) then
+                if record.path then os.remove(record.path) end
+                entry.downloads[id] = nil
+                changed = true
+            end
+        end
+        if changed then self:save(entry) end
+    end
 end
 function App:readCount(entry)
     local count = 0
@@ -1180,18 +1214,23 @@ end
 function App:downloadChapters(entry, chapters)
     local source = self.sources[entry.source]
     if not source then return self:toast("Source not installed") end
-    local added = 0
+    local added, kept = 0, 0
     for _, chapter in ipairs(App.sortChapters(chapters, false)) do
-        if not self:isDownloaded(entry, chapter.id) then
+        if self:keepDownload(entry, chapter.id) then
+            kept = kept + 1
+        elseif not self:isDownloaded(entry, chapter.id) then
             local _, is_new = self:enqueue(source, entry.manga, chapter)
             if is_new then added = added + 1 end
         end
+    end
+    if kept > 0 and added == 0 then
+        self:toast(kept == 1 and "Chapter kept for offline reading" or (kept .. " chapters kept for offline reading"))
     end
     if added > 0 then
         self:toast(added .. " chapter(s) queued")
         self:wantNetworkForQueue()
     end
-    return added
+    return added + kept
 end
 
 function App:jobFor(entry, chapter_id)
@@ -1217,6 +1256,19 @@ function App:onQueueChange(items)
             if p.dialog then p.dialog:update("Opening…", 1); p.dialog:dismiss() end
             local chapter = self:chapterById(entry, p.chapter_id) or { id = p.chapter_id }
             UIManager:nextTick(function() self:openChapter(entry, chapter) end)
+        elseif job and Stream.ready(job) and not p.stream_failed then
+            -- Enough pages to start reading; the rest arrive while reading.
+            self.pending_open = nil
+            if p.dialog then p.dialog:update("Opening…", 1); p.dialog:dismiss() end
+            local chapter = self:chapterById(entry, p.chapter_id) or { id = p.chapter_id }
+            UIManager:nextTick(function()
+                if not Stream.open(self, entry, chapter, job) then
+                    -- Could not build the preview: open when the download is done.
+                    p.stream_failed = true
+                    self.pending_open = p
+                    p.dialog = nil
+                end
+            end)
         elseif job and job.status == "failed" then
             self.pending_open = nil
             if p.dialog then p.dialog:dismiss() end
@@ -1229,6 +1281,20 @@ function App:onQueueChange(items)
                 p.dialog:update(string.format("Page %d of %d", done, total), done / total)
             elseif job.status == "queued" then
                 p.dialog:update(job.message or "Waiting for other downloads", 0)
+            end
+        end
+    end
+    -- Reading a chapter that is still downloading.
+    local reading = self.reading
+    if reading and reading.stream then
+        for _, job in ipairs(items or {}) do
+            if job.id == reading.stream.job_id then
+                local ReaderUI = require("apps/reader/readerui")
+                if ReaderUI.instance then
+                    local ok, err = pcall(reading.stream.onJob, reading.stream, ReaderUI.instance, job)
+                    if not ok then logger.warn("mangalibrary stream:", err) end
+                end
+                break
             end
         end
     end
@@ -1284,7 +1350,8 @@ function App:openChapter(entry, chapter)
     -- Not downloaded: download now (priority) and open when finished.
     local source = self.sources[entry.source]
     if not source then return self:message("Source not installed: " .. tostring(entry.source)) end
-    local job = self:enqueue(source, entry.manga, chapter)
+    -- Read online: a temporary download that opens once its first pages are in.
+    local job = self:enqueue(source, entry.manga, chapter, { temporary = true })
     if not job then return end
     self:wantNetworkForQueue()
     if self.queue.prioritize then self.queue:prioritize(job.id) end
@@ -1297,7 +1364,7 @@ function App:openChapter(entry, chapter)
     local pending = { key = self:entryKey(entry), chapter_id = tostring(chapter.id) }
     pending.dialog = Popup.show{
         title = "Downloading " .. (chapter.title or "chapter"),
-        detail = "Starting… it opens when ready",
+        detail = "Starting… it opens with the first pages",
         -- Dismissing means "not now": never jump into the reader later.
         on_dismiss = function() if self.pending_open == pending then self.pending_open = nil end end,
     }

@@ -75,14 +75,9 @@ local function signal(callback, done, total, message)
     io.stdout:flush()
     if callback and callback(done, total, message) == false then error("Download cancelled; completed pages are saved", 0) end
 end
-function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
-    local started = os.time()
-    local function guard()
-        assert(os.time() - started < Download.MAX_SECONDS,
-            "Download reached the 30-minute limit; completed pages are saved")
-    end
-    assert(type(pages) == "table" and #pages > 0, "The chapter has no pages")
-    assert(#pages <= Download.MAX_PAGES, "Chapter exceeds the 1000-page limit")
+-- Where a chapter's CBZ goes and where its pages are checkpointed while it
+-- downloads (pages are files 0001, 0002, ... each with a .ok checkpoint).
+function Download.paths(root, source_id, manga, chapter)
     assert(manga.id and chapter.id and source_id, "Source, manga and chapter identifiers are required")
     root = (root or "/mnt/onboard/Manga"):gsub("/+$", "")
     assert(root ~= "", "Choose a dedicated manga folder")
@@ -93,16 +88,27 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
     local legacy_basename = component(chapter.title or ("Chapter " .. tostring(chapter.number or chapter.id)), chapter_key)
     local legacy_final = legacy_folder .. "/" .. legacy_basename .. ".cbz"
     local legacy_working = legacy_folder .. "/." .. legacy_basename .. ".pages"
-    if lfs.attributes(legacy_final, "mode") == "file" then return legacy_final end
-    local final, folder
-    if lfs.attributes(legacy_working, "mode") == "directory" then
-        final, folder = legacy_final, legacy_folder
-    else
-        final, folder = LibraryFile.plan(root, source_id, manga, chapter)
+    if lfs.attributes(legacy_final, "mode") == "file"
+        or lfs.attributes(legacy_working, "mode") == "directory" then
+        return legacy_final, legacy_folder, legacy_working
     end
-    if lfs.attributes(final, "mode") == "file" then return final end
+    local final, folder = LibraryFile.plan(root, source_id, manga, chapter)
     local basename = final:match("/([^/]+)%.cbz$")
-    local working = folder .. "/." .. basename .. ".pages"
+    return final, folder, folder .. "/." .. basename .. ".pages"
+end
+
+Download.image_type = image_type
+
+function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
+    local started = os.time()
+    local function guard()
+        assert(os.time() - started < Download.MAX_SECONDS,
+            "Download reached the 30-minute limit; completed pages are saved")
+    end
+    assert(type(pages) == "table" and #pages > 0, "The chapter has no pages")
+    assert(#pages <= Download.MAX_PAGES, "Chapter exceeds the 1000-page limit")
+    local final, _, working = Download.paths(root, source_id, manga, chapter)
+    if lfs.attributes(final, "mode") == "file" then return final end
     mkdirs(working)
     local entries, total_bytes = {}, 0
     for i, page in ipairs(pages) do

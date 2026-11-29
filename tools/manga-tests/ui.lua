@@ -271,5 +271,35 @@ do
     app.settings:delSetting("suwayomi"); app.settings:delSetting("suwayomi_extensions")
     package.loaded["mangalibrary.suwayomi_extensions_all"] = nil
 end
+-- Read online: temporary downloads don't count as downloaded, an explicit
+-- download keeps them, and expired ones are removed.
+do
+    local e = app:entry("mangadex", { id = "tmp1", title = "Temp" }, true)
+    local dir = "/tmp/mangalibrary-ui-temp"
+    os.execute("rm -rf " .. dir .. " && mkdir -p " .. dir)
+    local function file(name) local p = dir .. "/" .. name; local f = io.open(p, "w"); f:write("x"); f:close(); return p end
+    e.chapters = { { id = "a", number = 1 }, { id = "b", number = 2 }, { id = "c", number = 3 } }
+    e.downloads = {
+        a = { path = file("a.cbz"), temporary = true, expires = os.time() - 10 },
+        b = { path = file("b.cbz"), temporary = true, expires = os.time() + 3600 },
+        c = { path = file("c.cbz") },
+    }
+    check(app:downloadedCount(e) == 1, "read-online chapters are not counted as downloaded")
+    check(app:isDownloaded(e, "b") and not app:isKept(e, "b"), "read-online chapter opens but is not kept")
+    app:pruneTemporary()
+    check(e.downloads.a == nil and io.open(dir .. "/a.cbz") == nil, "expired read-online chapter removed")
+    check(e.downloads.b and e.downloads.c, "others stay")
+    check(app:keepDownload(e, "b") and app:isKept(e, "b") and app:downloadedCount(e) == 2, "download button keeps it")
+    -- The queue: an explicit download clears the temporary flag of a queued read.
+    local q = app.queue
+    local src = { id = "mangadex" }
+    local item = q:enqueue(src, e.manga, { id = "z", title = "Z" }, { temporary = true })
+    check(item.temporary == true, "queued for reading online")
+    local again = q:enqueue(src, e.manga, { id = "z", title = "Z" })
+    check(again == item and item.temporary == nil, "explicit download keeps it")
+    q:cancel(item.id)
+    app.library[app:entryKey(e)] = nil
+    os.execute("rm -rf " .. dir)
+end
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)

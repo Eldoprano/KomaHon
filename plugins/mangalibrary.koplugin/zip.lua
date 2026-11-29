@@ -32,6 +32,24 @@ local function update(crc, bytes)
     return crc
 end
 local function finish(crc) return bxor(crc, 0xffffffff) % 4294967296 end
+-- zlib's crc32 is the same CRC and ~50x faster than the Lua loop (which
+-- made "Creating CBZ" take seconds on a Kobo). Same values either way.
+do
+    local ok_ffi, ffi = pcall(require, "ffi")
+    local libz
+    if ok_ffi and pcall(require, "ffi/zlib_h") then
+        local ok_lib, lib = pcall(function() return ffi.loadlib and ffi.loadlib("z", 1) or ffi.load("z") end)
+        if ok_lib then libz = lib end
+    end
+    if libz then
+        local lua_update = update
+        update = function(crc, bytes)
+            if #bytes < 64 then return lua_update(crc, bytes) end
+            local value = tonumber(libz.crc32(finish(crc), bytes, #bytes))
+            return bxor(value, 0xffffffff)
+        end
+    end
+end
 function Zip.crc32(bytes) return finish(update(0xffffffff, bytes)) end
 function Zip.fingerprint(path, max_bytes, guard)
     local f = assert(io.open(path, "rb"))

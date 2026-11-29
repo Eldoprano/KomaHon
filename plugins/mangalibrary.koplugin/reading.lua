@@ -15,7 +15,7 @@ function Reading.open(app, entry, chapter, record)
     local key = app:entryKey(entry)
     app.pending_open = nil
     app.reading = { key = key, chapter_id = tostring(chapter.id), path = record.path,
-        member = record.volume_member }
+        member = record.volume_member, stream = record.stream }
     app.last_reading = app.reading
     app.return_stack = app.stack
     -- Hide manga screens while reading; they are restored afterwards.
@@ -152,6 +152,8 @@ function Reading.onPageUpdate(app, ui, page)
     -- count pages once the document reported ReaderReady.
     if not reading.ready then return end
     reading.page = page
+    -- Reading while the chapter downloads: swap in pages as they arrive.
+    if reading.stream then reading.stream:onPage(ui, page) end
     local okc, total = pcall(ui.document.getPageCount, ui.document)
     if not okc then total = nil end
     if total and page >= total and not (entry.read and entry.read[reading.chapter_id]) and not reading.member then
@@ -309,6 +311,14 @@ end
 function Reading.onCloseDocument(app, ui)
     local reading, entry = current(app, ui)
     if not reading then return end
+    -- Reopening the same preview with more pages: not a real close.
+    if reading.reloading then return end
+    if reading.stream then
+        local preview = reading.path
+        UIManager:scheduleIn(2, function()
+            dofile(HERE .. "stream.lua").removePreview(preview)
+        end)
+    end
     if reading.page then app:recordHistory(entry, reading.chapter_id, reading.page) end
     -- Return to the manga UI (adopted files only when the UI is the home screen).
     if not reading.adopted or app:pref("start_in_manga") then app.return_pending = true end

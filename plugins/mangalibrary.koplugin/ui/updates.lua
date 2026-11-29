@@ -82,7 +82,7 @@ function Updates:build()
             self:text(chapter.title or "", x, ry + S(35), tw, { size = 13, color = read and Kit.MID or Kit.DARK })
             local job = app:jobFor(entry, id)
             local ix, iy = m.w - m.pad - S(30), ry + math.floor((row_h - S(28)) / 2)
-            if app:isDownloaded(entry, id) then self:icon("downloaded", ix, iy, S(28))
+            if app:isKept(entry, id) then self:icon("downloaded", ix, iy, S(28))
             elseif job and job.status == "downloading" then
                 self:text(job.total and job.total > 0 and (math.floor(100 * (job.done or 0) / job.total) .. "%") or "…",
                     ix - S(10), ry, S(48), { size = 12, bold = true, h = row_h, align = "center" })
@@ -95,7 +95,7 @@ function Updates:build()
             end, function() self:toggle(skey, row) end)
             self:hit(m.w - S(56), ry, S(56), row_h, function()
                 if next(self.selected) then return self:toggle(skey, row) end
-                if not app:isDownloaded(entry, id) and not job then app:downloadChapters(entry, { chapter }); self:refresh()
+                if not app:isKept(entry, id) and not job then app:downloadChapters(entry, { chapter }); self:refresh()
                 else app:open("manga", { entry = entry }) end
             end, function() self:toggle(skey, row) end)
             ry = ry + row_h

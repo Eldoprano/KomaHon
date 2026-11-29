@@ -280,7 +280,7 @@ function Library:queueUnread(n)
         local list = {}
         for _, c in ipairs(app.sortChapters(entry.chapters or {}, false)) do
             if #list >= n then break end
-            if not (entry.read and entry.read[tostring(c.id)]) and not app:isDownloaded(entry, c.id) then
+            if not (entry.read and entry.read[tostring(c.id)]) and not app:isKept(entry, c.id) then
                 list[#list + 1] = c
             end
         end

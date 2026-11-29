@@ -283,12 +283,18 @@ function Queue:enqueueVolume(source, manga, chapters, entry, count)
     return item, selected
 end
 
-function Queue:enqueue(source, manga, chapter)
+-- opts.temporary: "read online" download, removed again after
+-- Queue.TEMPORARY_SECONDS unless the user downloads it for real.
+Queue.TEMPORARY_SECONDS = 24 * 3600
+function Queue:enqueue(source, manga, chapter, opts)
     assert(source and source.id and manga and manga.id and chapter and chapter.id,
         "A source, manga and chapter are required")
+    local temporary = opts and opts.temporary and true or nil
     local key = identity(source.id, manga.id, chapter.id)
     for _, item in ipairs(self.items) do
         if item.key == key then
+            -- An explicit download keeps a chapter that was queued for reading online.
+            if not temporary and item.temporary then item.temporary = nil; self:_save() end
             if item.status == "failed" or item.status == "cancelled" then
                 self:retry(item.id)
             elseif item.status == "done" and (not item.path or lfs.attributes(item.path, "mode") ~= "file") then
@@ -320,6 +326,7 @@ function Queue:enqueue(source, manga, chapter)
         manga = copy_fields(manga, { "id", "title", "url", "suwayomi_id" }),
         chapter = copy_fields(chapter, { "id", "title", "number", "url", "suwayomi_id", "source_url" }),
         status = "queued", done = 0, total = 0, message = "Waiting", error = nil,
+        temporary = temporary,
     }
     self.items[#self.items + 1] = item
     self:_save()
@@ -673,13 +680,15 @@ function Queue:_poll()
                 else
                     entry.downloads[tostring(item.chapter.id)] = {
                         path = path, title = item.chapter.title, number = item.chapter.number,
+                        temporary = item.temporary,
+                        expires = item.temporary and (os.time() + Queue.TEMPORARY_SECONDS) or nil,
                     }
                 end
                 self.library[key] = entry
                 if self.on_entry then self.on_entry(entry) end
                 item.status, item.path = "done", path
                 item.message = item.kind == "volume" and "Volume ready; import manga on Kobo"
-                    or "Downloaded"
+                    or (item.temporary and "Read online; removed after a day" or "Downloaded")
                 if item.kind == "volume" then
                     -- Persist the new library map before pruning temporary
                     -- chapter files. Existing Nickel books are never removed.

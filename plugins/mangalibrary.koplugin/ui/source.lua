@@ -28,12 +28,31 @@ function SourceScreen:onShown()
     self.app.covers:start(self.visible or {})
 end
 
+-- Server (Suwayomi) sources describe their filters and sort orders on
+-- request; fetch them once, after the first page, so the filter button
+-- appears.
+function SourceScreen:loadFilters()
+    local app, source = self.app, self.source
+    if source.filters ~= nil or not source.loadFilters or self.filters_job or source.filters_failed then return end
+    self.filters_job = app:job(function(http)
+        return source:loadFilters(http)
+    end, function(filters)
+        self.filters_job = nil
+        source.filters = type(filters) == "table" and filters or {}
+        if not self.closed and #source.filters > 0 then self:refresh() end
+    end, function()
+        self.filters_job = nil
+        source.filters_failed = true
+    end, { timeout = 60 })
+end
+
 function SourceScreen:onCoversUpdated()
     if not self.closed then self:refresh() end
 end
 
 function SourceScreen:onCloseWidget()
     if self.job and not self.hidden_by_push then self.job:cancel(); self.job = nil; self.loading = false end
+    if self.filters_job and not self.hidden_by_push then self.filters_job:cancel(); self.filters_job = nil end
     Kit.Screen.onCloseWidget(self)
 end
 
@@ -73,6 +92,7 @@ function SourceScreen:loadMore(advance)
             end
             self:refresh()
             app.covers:start(self.visible or {})
+            self:loadFilters()
         end, function(err)
             self.loading, self.job = false, nil
             self.error = err

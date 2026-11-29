@@ -77,7 +77,7 @@ function MangaScreen:chapters()
         local id = tostring(c.id)
         local ok = true
         if filter.unread and entry.read and entry.read[id] then ok = false end
-        if filter.downloaded and not app:isDownloaded(entry, id) then ok = false end
+        if filter.downloaded and not app:isKept(entry, id) then ok = false end
         if filter.bookmarked and not (entry.bookmarks and entry.bookmarks[id]) then ok = false end
         if ok then out[#out + 1] = c end
     end
@@ -326,7 +326,8 @@ function MangaScreen:chapterRow(chapter, y, h)
     local ix = m.w - m.pad - S(30)
     local iy = y + math.floor((h - S(28)) / 2)
     local job = app:jobFor(entry, id)
-    local downloaded = app:isDownloaded(entry, id)
+    -- Chapters read online (temporary) keep the download button: tapping it keeps them.
+    local downloaded = app:isKept(entry, id)
     if downloaded then
         self:icon("downloaded", ix, iy, S(28))
     elseif job and job.status == "downloading" then
@@ -360,10 +361,15 @@ function MangaScreen:downloadIconTap(chapter, job, downloaded)
             { text = "Saved at: " .. tostring(downloaded.path), enabled = false },
         })
     elseif job and (job.status == "queued" or job.status == "downloading") then
-        app:menu(chapter.title or "Chapter", {
+        local items = {
             { text = "Cancel download", callback = function() app.queue:cancel(job.id); self:refresh() end },
             { text = "Open download queue", callback = function() app:open("downloads") end },
-        })
+        }
+        if job.temporary then
+            table.insert(items, 1, { text = "Keep this chapter after reading", callback = function()
+                app:downloadChapters(entry, { chapter }); self:refresh() end })
+        end
+        app:menu(chapter.title or "Chapter", items)
     elseif job and job.status == "failed" then
         app:menu("Download failed", {
             { text = tostring(job.error or job.message or "Unknown error"), enabled = false },
@@ -487,7 +493,7 @@ function MangaScreen:unreadChapters(n)
     for _, c in ipairs(app.sortChapters(entry.chapters or {}, false)) do
         if #out >= n then break end
         local id = tostring(c.id)
-        if not (entry.read and entry.read[id]) and not app:isDownloaded(entry, id) then out[#out + 1] = c end
+        if not (entry.read and entry.read[id]) and not app:isKept(entry, id) then out[#out + 1] = c end
     end
     return out
 end
