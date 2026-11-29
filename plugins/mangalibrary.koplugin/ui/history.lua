@@ -62,11 +62,7 @@ function History:build()
         -- Remove and resume buttons
         local bx = m.w - m.pad - S(36)
         self:icon("play", bx, ry + math.floor((row_h - S(32)) / 2), S(32))
-        self:hit(bx - S(8), ry, S(48), row_h, function()
-            local target = chapter
-            if target and entry.read and entry.read[tostring(target.id)] then target = app:nextChapter(entry, target) or target end
-            if target then app:openChapter(entry, target) else app:open("manga", { entry = entry }) end
-        end)
+        self:hit(bx - S(8), ry, S(48), row_h, function() self:resume(row) end)
         self:icon("delete", bx - S(46), ry + math.floor((row_h - S(26)) / 2), S(26))
         self:hit(bx - S(56), ry, S(46), row_h, function()
             entry.history = nil; app:save(entry); self:refresh()
@@ -77,6 +73,20 @@ function History:build()
     self.visible = visible
     self:pager(self.page, self.total_pages, bottom, function(p) self:goPage(p) end)
     self:bottomNav("history", function(id) app:showTab(id) end)
+end
+
+-- Continue a history row: its chapter, or the next one once it was read.
+function History:resume(row)
+    local app, entry, target = self.app, row.entry, row.chapter
+    if target and entry.read and entry.read[tostring(target.id)] then target = app:nextChapter(entry, target) or target end
+    if target then app:openChapter(entry, target) else app:open("manga", { entry = entry }) end
+end
+
+-- Second tap on the History tab: resume the most recently read manga.
+-- Nothing read yet: nothing happens.
+function History:onTabReselect()
+    local row = self.app:historyFeed()[1]
+    if row then self:resume(row) end
 end
 
 function History:goPage(p)

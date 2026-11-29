@@ -52,7 +52,15 @@ end
 
 function MangaScreen:onCloseWidget()
     if self.job and not self.hidden_by_push then self.job:cancel(); self.job = nil; self.loading = false end
+    self:dropPage()
     Kit.Screen.onCloseWidget(self)
+end
+
+-- Any rebuild other than turning pages in "All chapters" may change what the
+-- manga page shows (read marks, downloads, sort, covers): forget the kept page.
+function MangaScreen:rebuild()
+    if self.kept_page and not self.paging then self:dropPage() end
+    Kit.Screen.rebuild(self)
 end
 
 function MangaScreen:onCoversUpdated() self:refresh() end
@@ -433,20 +441,54 @@ end
 
 -- The full-screen chapter list ("All chapters"), opened at the page with
 -- the chapter to read next; back returns to the manga page.
+-- Back shows the manga page as it was drawn: rebuilding it sorted every
+-- chapter, checked every downloaded file on disk and laid out the
+-- description again, which took long on a Kobo. The kept page is dropped as
+-- soon as something else rebuilds the screen (see rebuild above).
 function MangaScreen:showAllChapters(on)
-    self.list_mode = on and true or nil
-    self.page = 1
     if on then
+        if not self.list_mode and self.page == 1 and not next(self.selected) and not self.loading then
+            self.kept_page = { ops = self.ops, hits = self.hits, widgets = self.widgets, list = self.list,
+                total_pages = self.total_pages, gen = self.app.lib_gen }
+            self.ops, self.hits, self.widgets = {}, {}, {}
+        end
+        self.list_mode = true
+        self.page = 1
         local target = self.app:nextToRead(self.entry)
         self.list_target = target and tostring(target.id) or nil
+        self.paging = true
+        self:refresh()
+        self.paging = nil
+        return
+    end
+    self.list_mode = nil
+    self.page = 1
+    local kept = self.kept_page
+    if kept and kept.gen == self.app.lib_gen and not self.closed and Kit.keepImages(kept.ops) then
+        self.kept_page = nil
+        self:clear()
+        self.ops, self.hits, self.widgets = kept.ops, kept.hits, kept.widgets
+        self.list, self.total_pages = kept.list, kept.total_pages
+        UIManager:setDirty(self, "ui")
+        return
     end
     self:refresh()
+end
+
+function MangaScreen:dropPage()
+    local kept = self.kept_page
+    self.kept_page = nil
+    if kept then
+        for _, widget in ipairs(kept.widgets) do pcall(widget.free, widget, true) end
+    end
 end
 
 function MangaScreen:goPage(p)
     if p < 1 or p > (self.total_pages or 1) or p == self.page then return end
     self.page = p
+    self.paging = self.list_mode
     self:refresh("partial")
+    self.paging = nil
 end
 
 function MangaScreen:selectedChapters()

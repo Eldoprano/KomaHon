@@ -239,6 +239,23 @@ local function cached_bb(path, w, h)
     return scaled
 end
 Kit.cached_bb = cached_bb
+-- A screen that shows draw ops it kept from an earlier build (manga page
+-- after "All chapters") checks that their cached images still exist and
+-- marks them as drawn now, so they are not evicted while on screen.
+function Kit.keepImages(ops)
+    local live = {}
+    for _, e in pairs(shared.map) do live[e.bb] = e end
+    for _, op in ipairs(ops) do
+        local image = op.kind == "widget" and op.widget.image_disposable == false and op.widget.image
+        if image then
+            local e = live[image]
+            if not e then return false end
+            shared.tick = shared.tick + 1
+            e.tick, e.frame = shared.tick, shared.frame
+        end
+    end
+    return true
+end
 function Kit.Screen:image(path, x, y, w, h, opts)
     if type(path) ~= "string" then return false end
     local bb = cached_bb(path, w, h)
@@ -336,25 +353,39 @@ function Kit.Screen:bottomNav(active, on_tab, badges)
             self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.35), y + S(4), true)
         end
         self:hit(x, y, math.ceil(tw), m.nav_h, function()
-            -- Tapping the active tab again (within a second) is Mihon's
-            -- shortcut: More → Settings, Browse → global search, ...
-            local last = Kit.last_tab_tap
-            local t = require("socket").gettime()
-            Kit.last_tab_tap = { id = tab.id, t = t }
-            if is_active and last and last.id == tab.id and t - last.t < 1.2
-                and self.app and self.app.tabShortcut and self.app:tabShortcut(tab.id) then
-                Kit.last_tab_tap = nil
-                return
+            if is_active then
+                -- Tapping the tab you are on is Mihon's shortcut (the
+                -- screen's onTabReselect: Library → display sheet, Updates →
+                -- download queue, History → resume, Browse → global search,
+                -- More → settings). Screens without one go to their first page.
+                if self.onTabReselect then self:onTabReselect()
+                elseif self.goPage and (self.page or 1) ~= 1 then self:goPage(1) end
+            else
+                on_tab(tab.id)
             end
-            -- A single tap on the active tab goes back to its first page.
-            if is_active and self.goPage then
-                if (self.page or 1) ~= 1 then self:goPage(1) end
-                return
-            end
-            on_tab(tab.id)
+            -- The second tap of a double tap (or an impatient one on slow
+            -- e-ink) must not land on what just opened, nor fire the
+            -- shortcut of the tab that was just switched to.
+            Kit.swallowTaps()
         end)
     end
     return y
+end
+
+-- Eat every touch for a moment (an invisible modal widget on top).
+Kit.SWALLOW_SECONDS = 0.5
+function Kit.swallowTaps(seconds)
+    if Kit.swallower then UIManager:close(Kit.swallower) end
+    local eater = InputContainer:new{ name = "mangalibrary_swallow", modal = true, invisible = true,
+        dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() } }
+    function eater:onGesture() return true end
+    function eater:paintTo() end
+    Kit.swallower = eater
+    UIManager:show(eater)
+    UIManager:scheduleIn(seconds or Kit.SWALLOW_SECONDS, function()
+        UIManager:close(eater)
+        if Kit.swallower == eater then Kit.swallower = nil end
+    end)
 end
 
 -- Small rounded label (unread count, "Downloaded", language…).

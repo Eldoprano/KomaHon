@@ -47,7 +47,9 @@ source:pages(http, chapter)             --> { { url=, headers= }... }
 * `Item` = `{ id = "stable-id" (string), title =, url =, cover_url =, cover_headers = {} }`
 * `Details` = `{ title=, author=, artist=, description=, genres = {"..."},
   status = "ongoing"|"completed"|"hiatus"|"cancelled"|"publishing_finished"|"unknown",
-  cover_url=, url= }`
+  cover_url=, url=, nsfw = true|false|nil }` (`nsfw`: the manga itself is
+  adult content, e.g. MangaDex's erotica/pornographic rating; KomaHon then
+  never leaves its page on the sleep screen)
 * `Chapter` = `{ id = "stable-id" (string), title =, url =, number = float|nil,
   date_upload = unix seconds|nil, scanlator = string|nil }`
 * Page images must be JPEG/PNG/GIF/WebP. Headers such as Referer go in `headers`.

@@ -30,7 +30,7 @@ function More:build()
         { icon = "stats", title = "Statistics", cb = function() app:open("stats") end },
         { icon = "storage", title = "Data and storage", cb = function() app:open("options", { kind = "data" }) end },
         { divider = true },
-        { icon = "settings", title = "Settings", cb = function() app:open("options", { kind = "settings" }) end },
+        { icon = "settings", title = "Settings", cb = function() self:onTabReselect() end },
         { icon = "info", title = "About", cb = function()
             app:message("KomaHon " .. app.VERSION .. " for KOReader\nInspired by Mihon/Tachiyomi.\n\n" ..
                 #app:sourceList() .. " sources · " .. #app:favorites() .. " manga in library")
@@ -66,6 +66,8 @@ function More:build()
     self:bottomNav("more", function(id) app:showTab(id) end)
 end
 
+-- Settings; also a second tap on the More tab.
+function More:onTabReselect() self.app:open("options", { kind = "settings" }) end
 function More:onAppChanged() self:refresh() end
 
 return More

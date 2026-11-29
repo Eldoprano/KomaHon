@@ -193,6 +193,9 @@ function Browse:sourceMenu(source)
     })
 end
 
+-- Second tap on the Browse tab: search all sources.
+function Browse:onTabReselect() self:globalSearch() end
+
 function Browse:globalSearch()
     local app = self.app
     app:input("Global search", app.settings:readSetting("last_global_query") or "", function(text)

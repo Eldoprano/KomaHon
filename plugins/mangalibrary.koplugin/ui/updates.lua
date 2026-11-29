@@ -120,6 +120,9 @@ function Updates:downloadSelected()
     self.selected = {}
     self:refresh()
 end
+-- Second tap on the Updates tab: the download queue, as in Mihon.
+function Updates:onTabReselect() self.app:open("downloads") end
+
 function Updates:goPage(p)
     if p < 1 or p > (self.total_pages or 1) or p == self.page then return end
     self.page = p

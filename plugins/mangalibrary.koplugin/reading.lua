@@ -53,6 +53,9 @@ local function current(app, ui)
     return reading, entry
 end
 
+-- The KomaHon chapter open in this reader: reading state and library entry.
+Reading.current = current
+
 function Reading.applyMode(app, ui, entry)
     local mode = (entry and entry.viewer) or app:pref("reader_mode")
     local ok, err = pcall(function()

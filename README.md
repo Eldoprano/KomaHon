@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="plugins/mangalibrary.koplugin/docs/logo.png" alt="KomaHon logo" width="200">
+</p>
+
 # KomaHon
 
 A Mihon-style manga app for e-readers. KomaHon is a fork of

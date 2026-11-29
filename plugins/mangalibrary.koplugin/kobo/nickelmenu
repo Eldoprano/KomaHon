@@ -1,4 +1,7 @@
 # Kobo home screen: NickelMenu's button is shown as "KomaHon" with a book icon.
+# NickelMenu (up to v0.6.0 and current master) always opens a menu when its
+# tab is tapped, even with a single item; running the item directly is an
+# open feature request (pgaskin/NickelMenu#218). So it takes two taps.
 experimental:menu_main_15505_label:KomaHon
 experimental:menu_main_15505_icon:/mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/kobo/nickel_manga.png
 experimental:menu_main_15505_icon_active:/mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/kobo/nickel_manga.png

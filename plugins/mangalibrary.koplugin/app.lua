@@ -53,6 +53,7 @@ local DEFAULT_PREFS = {
     browse_langs = { all = true, en = true },
     show_nsfw = false,
     open_next_at_end = "transition", -- transition (tap to continue) | always
+    sleep_screen = "page",          -- page | logo | name | text (sleepscreen.lua)
 }
 
 local function now() return os.time() end
@@ -1288,7 +1289,7 @@ end
 
 function App:mergeFetched(entry, details, chapters)
     if type(details) == "table" and not details._error then
-        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id" }) do
+        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id", "nsfw" }) do
             if details[k] ~= nil and details[k] ~= "" then entry.manga[k] = details[k] end
         end
     end
@@ -1611,17 +1612,6 @@ function App:_show(screen)
     if screen.onShown then screen:onShown() end
     -- The file browser under this screen may take taps again (main.lua).
     if self.fm_guard then UIManager:scheduleIn(0.5, function() self.fm_guard = false end) end
-end
-
--- Second tap on the active bottom tab (Mihon's shortcuts). Returns true
--- when it did something.
-function App:tabShortcut(id)
-    local top = self.stack[1]
-    if id == "more" then self:open("options", { kind = "settings" }); return true end
-    if id == "browse" and top and top.globalSearch then top:globalSearch(); return true end
-    if id == "library" and top and top.search then top:search(); return true end
-    if (id == "updates" or id == "history") and top and top.search then top:search(); return true end
-    return false
 end
 
 function App:push(screen)

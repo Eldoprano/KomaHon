@@ -26,6 +26,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `sync.lua` | SyncYomi v1/v2 client and merge rules. |
 | `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
 | `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server (komahon-backend) returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
+| `sleepscreen.lua` | The "Sleep screen" setting: wraps KOReader's `Screensaver:setup` while KomaHon is in use (page, logo, name, text; NSFW manga never stay on screen). Images in `assets/`, built by `tools/make_sleep_assets.py`. |
 | `buildconfig.lua` | Build settings (the log server URL). Your values go in the untracked `buildconfig.local.lua`; never commit server names. |
 | `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. `trackers/relay.lua` is the phone login (QR code) client for komahon-backend's login relay (`login_url` in `buildconfig.local.lua`); see TRACKING.md. |
 
@@ -103,7 +104,8 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
   `scenario_phone_login.lua` (phone login screens; set `MANGA_LIBRARY_LOGIN_URL`),
   `scenario_backup.lua`, `scenario_ext.lua`, `scenario_tracking.lua`,
   `scenario_live.lua` (live MangaDex browse, download, read),
-  `scenario_readme.lua` (README shots with real covers).
+  `scenario_readme.lua` (README shots with real covers),
+  `scenario_sleep.lua` (each sleep screen choice and the NSFW override).
 - `shot.lua` clears `settings/mangalibrary.lua`,
   `settings/mangalibrary-chapters/` and `settings/mangalibrary-library/` in
   the runtime directory and uses `/tmp/mangalibrary-shot`. If another agent

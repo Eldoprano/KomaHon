@@ -164,6 +164,7 @@ CI.PREFS = {
     reader_mode = enum("ltr", "rtl", "vertical", "webtoon"), reader_fit = enum("page", "width"),
     tracker_auto_update = is_bool, double_tap_zoom = is_bool,
     browse_langs = flags, show_nsfw = is_bool, open_next_at_end = enum("transition", "always"),
+    sleep_screen = enum("page", "logo", "name", "text"),
 }
 
 -- Tracker credential fields (see TRACKING.md / trackers/*.lua `T.login`).

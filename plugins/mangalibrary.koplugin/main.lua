@@ -9,6 +9,7 @@ local logger = require("logger")
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local App = dofile(HERE .. "app.lua")
 local Reading = dofile(HERE .. "reading.lua")
+local Sleep = dofile(HERE .. "sleepscreen.lua")
 
 local Manga = WidgetContainer:extend{ name = "mangalibrary", is_doc_only = false }
 
@@ -41,6 +42,7 @@ function Manga:init()
     -- Compatibility for older callers/tests.
     self.sources, self.queue, self.library = self.app.sources, self.app.queue, self.app.library
     self:moveSleepMessage()
+    Sleep.install(self.app)
     local is_reader = self.ui and self.ui.document ~= nil
     if is_reader then return end
     if Reading.restore(self.app) then return self:guardFileManager() end

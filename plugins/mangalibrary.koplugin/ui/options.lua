@@ -284,6 +284,12 @@ KINDS.settings = function(self, app)
             { value = "transition", label = "Show next chapter page", sub = "Tap to continue" },
             { value = "always", label = "Open next chapter" } } }),
         toggle(app, "double_tap_zoom", "Double-tap to zoom"),
+        choice(self, app, { title = "Sleep screen", get = function() return app:pref("sleep_screen") end,
+            set = function(v) app:setPref("sleep_screen", v) end, options = {
+                { value = "page", label = "Current page", sub = "With the sleep message. 18+ manga show the logo instead" },
+                { value = "logo", label = "Logo" },
+                { value = "name", label = "Name only" },
+                { value = "text", label = "Text only", sub = "A white screen with the sleep message" } } }),
         { title = "Fit page width (instead of whole page)", check = function() return app:pref("reader_fit") == "width" end,
           cb = function() app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width") end },
         header("Downloads"),

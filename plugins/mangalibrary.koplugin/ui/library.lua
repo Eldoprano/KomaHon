@@ -105,7 +105,7 @@ function Library:build()
             back = self.query and function() self.query = nil; self.page = 1; self:refresh() end or nil,
             actions = {
                 { icon = "search", cb = function() self:search() end },
-                { icon = "filter", cb = function() app:open("options", { kind = "library_display", on_change = function() self.page = 1 end }) end },
+                { icon = "filter", cb = function() self:displayOptions() end },
                 { icon = "refresh", cb = function() self:updateLibrary() end, hold = function() app:cancelUpdate() end },
                 { icon = "menu", cb = function() self:overflow() end },
             } }
@@ -352,6 +352,12 @@ function Library:selectionMenu()
         end },
     })
 end
+
+-- Filter, sort and display sheet (also a second tap on the Library tab).
+function Library:displayOptions()
+    self.app:open("options", { kind = "library_display", on_change = function() self.page = 1 end })
+end
+Library.onTabReselect = Library.displayOptions
 
 function Library:search()
     self.app:input("Search library", self.query or "", function(text)

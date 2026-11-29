@@ -221,6 +221,7 @@ function Base.new(o)
             status = STATUS[a.status] or "unknown",
             cover_url = cover(m, 512),
             url = SITE .. "/title/" .. id,
+            nsfw = a.contentRating == "erotica" or a.contentRating == "pornographic",
         }
     end
 
