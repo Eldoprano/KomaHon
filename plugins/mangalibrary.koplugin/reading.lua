@@ -1,7 +1,6 @@
 -- Bridges the manga UI and KOReader's reader: open a chapter, remember the
 -- page (history), mark read at the end, offer the next chapter like Mihon's
 -- chapter transition, and come back to the manga page when the reader closes.
-local ButtonDialog = require("ui/widget/buttondialog")
 local Event = require("ui/event")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
@@ -149,26 +148,16 @@ function Reading.endOfChapter(app, ui)
         UIManager:nextTick(open_next)
         return true
     end
-    local dialog
-    local downloaded = next_chapter and app:isDownloaded(entry, next_chapter.id)
-    local text = "Finished: " .. (chapter.title or "chapter")
-    if next_chapter then
-        text = text .. "\nNext: " .. (next_chapter.title or "chapter") .. (downloaded and "" or "  (not downloaded)")
-    else
-        text = text .. "\nThere is no next chapter."
-    end
-    local buttons = {}
-    if next_chapter then
-        buttons[#buttons + 1] = {{ text = downloaded and "Read next chapter" or "Download and read next",
-            callback = function() UIManager:close(dialog); open_next() end }}
-    end
-    buttons[#buttons + 1] = {{ text = "Back to manga", callback = function()
-        UIManager:close(dialog)
-        ui:onHome()
-    end }}
-    buttons[#buttons + 1] = {{ text = "Stay on this page", callback = function() UIManager:close(dialog) end }}
-    dialog = ButtonDialog:new{ title = text, buttons = buttons, name = "end_document" }
-    UIManager:show(dialog)
+    -- Mihon-style transition page: tap anywhere for the next chapter.
+    local Transition = dofile(HERE .. "ui/transition.lua")
+    Transition.show{
+        finished = chapter, next = next_chapter,
+        downloaded = next_chapter and app:isDownloaded(entry, next_chapter.id) and true or false,
+        rtl = ui.view and ui.view.inverse_reading_order or false,
+        on_next = open_next,
+        on_back = function() Reading.backToManga(app, ui) end,
+        on_stay = function() end,
+    }
     return true
 end
 
@@ -279,6 +268,8 @@ function Reading.onCloseDocument(app, ui)
     if app.reading == reading then app.reading = nil end
     app:flush()
     UIManager:nextTick(function() app:flushPendingDeletes() end)
+    -- Send the progress to SyncYomi (no-op when not set up or offline).
+    UIManager:scheduleIn(3, function() app:autoSync("read") end)
 end
 
 -- Called when a FileManager comes up after the reader closed.

@@ -232,14 +232,69 @@ local KNOWN = {
 }
 Backup.KNOWN_SOURCES = KNOWN
 
-local function adapter(our_source)
-    return KNOWN[our_source]
+-- Sources describe their Mihon counterpart in `source.mihon` (see
+-- CONTRACT.md). The registry lives in package.loaded so it survives this
+-- file being loaded again and is inherited by forked sync jobs.
+local REGISTRY = package.loaded["mangalibrary.mihon_adapters"]
+if not REGISTRY then
+    REGISTRY = { by_id = {}, by_mihon = {}, by_name = {} }
+    package.loaded["mangalibrary.mihon_adapters"] = REGISTRY
+end
+Backup.REGISTRY = REGISTRY
+
+local function norm_name(name)
+    return (tostring(name or ""):lower():gsub("%s*%(.-%)", ""):gsub("[^%w]", ""))
 end
 
---- Default resolver: our built-in sources, else nil (caller may map to Suwayomi).
-function Backup.defaultResolve(mihon_id, name)
+--- Register one of our sources (a table with .id and .mihon).
+function Backup.registerSource(source)
+    local m = type(source) == "table" and source.mihon
+    if type(m) ~= "table" or not m.name or not source.id then return false end
+    local ok, mihon_id = pcall(function()
+        return m.id and tostring(m.id) or Backup.sourceId(m.name, m.lang or source.lang or "en", m.version_id or 1)
+    end)
+    if not ok then return false end
+    local base = (source.base_url or ""):gsub("/$", "")
+    local function abs(u)
+        if type(u) ~= "string" then return u end
+        if u:match("^https?://") or base == "" then return u end
+        return base .. (u:sub(1, 1) == "/" and "" or "/") .. u
+    end
+    local a = {
+        mihon_id = mihon_id, name = m.name, lang = m.lang,
+        manga_id = function(url) return m.manga_id and m.manga_id(url) or nil end,
+        manga_url = function(id, manga) return m.manga_url and m.manga_url(id, manga) or id end,
+        manga_web = function(id, url)
+            local u = m.manga_url and m.manga_url(id) or url
+            return abs(u)
+        end,
+        chapter_id = function(url) return m.chapter_id and m.chapter_id(url) or nil end,
+        chapter_url = function(id, chapter) return m.chapter_url and m.chapter_url(id, chapter) or id end,
+        chapter_web = function(id) return abs(m.chapter_url and m.chapter_url(id) or id) end,
+    }
+    REGISTRY.by_id[source.id] = a
+    -- Prefer the first registration (the source the user has installed).
+    if not REGISTRY.by_mihon[mihon_id] or source.prefer then REGISTRY.by_mihon[mihon_id] = source.id end
+    local n = norm_name(m.name) .. "|" .. tostring(m.lang or "")
+    if not REGISTRY.by_name[n] then REGISTRY.by_name[n] = source.id end
+    return true
+end
+
+local function adapter(our_source)
+    return REGISTRY.by_id[our_source] or KNOWN[our_source]
+end
+
+--- Default resolver: registered sources, then built-ins, else nil (caller
+--- may map to Suwayomi).
+function Backup.defaultResolve(mihon_id, name, lang)
+    if REGISTRY.by_mihon[tostring(mihon_id)] then return REGISTRY.by_mihon[tostring(mihon_id)] end
     for our, a in pairs(KNOWN) do
         if a.mihon_id == mihon_id then return our end
+    end
+    if name then
+        local n = norm_name(name)
+        if lang and REGISTRY.by_name[n .. "|" .. lang] then return REGISTRY.by_name[n .. "|" .. lang] end
+        if REGISTRY.by_name[n .. "|en"] then return REGISTRY.by_name[n .. "|en"] end
     end
     -- MangaDex in another language: same manga ids, different chapter set
     if name == "MangaDex" then return "mangadex" end
@@ -252,7 +307,7 @@ function Backup.mihonSource(our_source, entry)
     if entry and entry.mihon and entry.mihon.source_id then
         return entry.mihon.source_id, entry.mihon.source_name
     end
-    local a = KNOWN[our_source]
+    local a = REGISTRY.by_id[our_source] or KNOWN[our_source]
     if a then return a.mihon_id, a.name end
     local sid = type(our_source) == "string" and our_source:match("^suwayomi:(%-?%d+)$")
     if sid then return sid, nil end

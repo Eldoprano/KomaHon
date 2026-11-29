@@ -82,60 +82,6 @@ function BackupScreen:say(line)
     if not self.closed then self:refresh() end
 end
 
--- Map a Mihon source to one of ours.
-function BackupScreen:resolver()
-    local app = self.app
-    local by_name = {}
-    for id, source in pairs(app.sources) do
-        by_name[(source.name or ""):lower():gsub("%s*%(.-%)", "")] = id
-        if source.mihon_id then by_name["#" .. tostring(source.mihon_id)] = id end
-    end
-    return function(mihon_id, name)
-        mihon_id = tostring(mihon_id)
-        if app.sources["suwayomi:" .. mihon_id] then return "suwayomi:" .. mihon_id end
-        if by_name["#" .. mihon_id] then return by_name["#" .. mihon_id] end
-        local n = (name or ""):lower():gsub("%s*%(.-%)", "")
-        if n == "mangadex" then return "mangadex" end
-        if n == "weeb central" or n == "weebcentral" then return "weebcentral" end
-        return by_name[n]
-    end
-end
-
--- Apply a synced library to the live one, in place: existing entry objects
--- are updated (open screens and the download queue hold them), files and
--- history stay local, and entries added while the sync ran are kept.
-local LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true }
-function BackupScreen.applySynced(app, before, synced)
-    for key in pairs(before) do
-        local entry = app.library[key]
-        if entry and synced[key] == nil then
-            if entry.downloads and next(entry.downloads) then
-                entry.favorite = false -- removed elsewhere; keep the files
-            else
-                app.library[key] = nil
-            end
-        end
-    end
-    for key, incoming in pairs(synced) do
-        local entry = app.library[key]
-        if not entry then
-            app.library[key] = incoming
-        else
-            for field, value in pairs(incoming) do
-                if not LOCAL_ONLY[field] then entry[field] = value end
-            end
-            for field in pairs(entry) do
-                if incoming[field] == nil and not LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched" then
-                    entry[field] = nil
-                end
-            end
-            if incoming.history and (not entry.history or (incoming.history.time or 0) > (entry.history.time or 0)) then
-                entry.history = incoming.history
-            end
-        end
-    end
-end
-
 -- Merge restored entries into the live library (never replaces the table:
 -- the download queue shares it).
 function BackupScreen:merge(restored)
@@ -179,7 +125,7 @@ function BackupScreen:restore(path)
     self.busy = true
     self.status = "Restoring…"
     self:say("Reading " .. path)
-    local resolve = self:resolver()
+    local resolve = app:mihonResolver()
     -- Resolution needs our source table, which the child process inherits.
     app:job(function()
         local Backup = dofile(app.HERE .. "backup.lua")
@@ -236,57 +182,26 @@ end
 
 function BackupScreen:sync()
     local app = self.app
-    local cfg = app.settings:readSetting("syncyomi")
-    if not (cfg and cfg.url and cfg.api_key) then
+    if not app:syncConfigured() then
         self:say("Set the SyncYomi server URL and API key first (Data and storage).")
         self.done = true
         return self:refresh()
     end
     self.busy = true
-    self:say("Syncing with " .. cfg.url .. "…")
-    local library, categories = app.library, app.categories
-    local before = {}
-    for k in pairs(app.library) do before[k] = true end
-    local resolve = self:resolver()
-    local state = app.settings:readSetting("sync_state") or {}
-    local foreign = DataStorage:getSettingsDir() .. "/mangalibrary-sync-foreign.lua"
-    app:online(function()
-        app:job(function(http)
-            local Sync = dofile(app.HERE .. "sync.lua")
-            local client = Sync.new(http, { url = cfg.url, api_key = cfg.api_key,
-                allow_http = cfg.url:match("^http://") ~= nil, state = state,
-                resolve_source = resolve, suwayomi_fallback = app.settings:readSetting("suwayomi") ~= nil,
-                foreign_path = foreign })
-            local _, _, stats = client:syncNow(library, categories)
-            -- syncNow edits the (child's copy of the) tables; send them back.
-            return { library = library, categories = categories, state = client.state, stats = stats }
-        end, function(result)
-            result = result or {}
-            -- Replace contents in place: the download queue shares these tables.
-            if type(result.library) == "table" then
-                BackupScreen.applySynced(app, before, result.library)
-            end
-            if type(result.categories) == "table" then
-                for i = #app.categories, 1, -1 do app.categories[i] = nil end
-                for i, c in ipairs(result.categories) do app.categories[i] = c end
-            end
-            app.settings:saveSetting("sync_state", result.state)
-            app.settings:saveSetting("last_sync", os.time())
-            app:save()
-            local stats = result.stats or {}
+    self:say("Syncing with " .. app:syncConfigured().url .. "…")
+    app:syncNow(function(err, stats)
+        if err then
+            self:say("Sync failed:\n" .. tostring(err))
+        else
             local parts = {}
-            for k, v in pairs(stats) do
+            for k, v in pairs(stats or {}) do
                 if type(v) ~= "table" then parts[#parts + 1] = k .. ": " .. tostring(v) end
             end
             table.sort(parts)
             self:say("Sync complete.\n" .. table.concat(parts, "\n"))
-            self.busy, self.done = false, true
-            if not self.closed then self:refresh() end
-        end, function(err)
-            self:say("Sync failed:\n" .. tostring(err))
-            self.busy, self.done = false, true
-            if not self.closed then self:refresh() end
-        end, { timeout = 300 })
+        end
+        self.busy, self.done = false, true
+        if not self.closed then self:refresh() end
     end)
 end
 

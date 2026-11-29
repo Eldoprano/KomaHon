@@ -37,6 +37,8 @@ local DEFAULT_PREFS = {
     chapter_filter = {},            -- unread/downloaded/bookmarked
     downloaded_only = false, incognito = false,
     start_in_manga = true,          -- open Manga Library when KOReader starts
+    show_continue_button = true,    -- play button on library covers
+    sync_auto = true,               -- SyncYomi: sync on open, after reading, on Wi-Fi
     auto_download_new = false, auto_download_limit = 5,
     delete_after_read = false,
     download_ahead = 0,             -- chapters to fetch ahead while reading
@@ -48,7 +50,7 @@ local DEFAULT_PREFS = {
     double_tap_zoom = true,
     browse_langs = { all = true, en = true },
     show_nsfw = false,
-    open_next_at_end = "ask",       -- ask | always | never
+    open_next_at_end = "transition", -- transition (tap to continue) | always
 }
 
 local function now() return os.time() end
@@ -274,6 +276,7 @@ function App:loadSources()
         for file in lfs.dir(dir) do
             if file:match("%.lua$") then
                 local ok, source = pcall(dofile, dir .. "/" .. file)
+                if ok and type(source) == "table" then self:registerMihon(source) end
                 if not (ok and self:registerSource(source, origin)) then
                     self.source_errors[#self.source_errors + 1] = file .. (ok and "" or (": " .. tostring(source)))
                     logger.warn("mangalibrary: cannot load source", file, source)
@@ -284,6 +287,11 @@ function App:loadSources()
     load_dir(HERE .. "sources", "builtin")
     load_dir(self.extensions:installDir(), "extension")
     self.extensions:registerRemoteSources()
+end
+
+function App:registerMihon(source)
+    local ok, Backup = pcall(dofile, HERE .. "backup.lua")
+    if ok and Backup.registerSource then pcall(Backup.registerSource, source) end
 end
 
 function App:sourceList()
@@ -559,6 +567,190 @@ end
 function App:online(fn)
     if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return fn() end
     NetworkMgr:runWhenOnline(fn)
+end
+
+-- SyncYomi ------------------------------------------------------------------------
+function App:syncConfigured()
+    local cfg = self.settings:readSetting("syncyomi")
+    return cfg and cfg.url and cfg.api_key and cfg or nil
+end
+
+-- Mihon source -> our source. Catalog sources that are not enabled are also
+-- known (and enabled after a sync that brought manga from them).
+function App:mihonResolver()
+    local Backup = dofile(HERE .. "backup.lua")
+    if not self.catalog_mihon_registered then
+        self.catalog_mihon_registered = true
+        for _, item in ipairs(self.extensions:catalog()) do
+            if item.file and not self.sources[item.id] then
+                local ok, source = pcall(dofile, HERE .. "catalog/" .. item.file)
+                if ok and type(source) == "table" then pcall(Backup.registerSource, source) end
+            end
+        end
+    end
+    local by_name = {}
+    for id, source in pairs(self.sources) do
+        by_name[(source.name or ""):lower():gsub("%s*%(.-%)", "")] = id
+    end
+    local sources = self.sources
+    return function(mihon_id, name, lang)
+        mihon_id = tostring(mihon_id)
+        if sources["suwayomi:" .. mihon_id] then return "suwayomi:" .. mihon_id end
+        local found = Backup.defaultResolve(mihon_id, name, lang)
+        if found then return found end
+        return by_name[(name or ""):lower():gsub("%s*%(.-%)", "")]
+    end
+end
+
+-- Merge a synced library into the live one, in place: entry objects stay the
+-- same (screens and the download queue hold them), files stay local, and
+-- reading done while the sync ran is kept.
+local SYNC_LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true, read = true }
+function App:applySynced(before, synced)
+    for key in pairs(before) do
+        local entry = self.library[key]
+        if entry and synced[key] == nil then
+            if entry.downloads and next(entry.downloads) then
+                entry.favorite = false -- removed elsewhere; keep the files
+            else
+                self.library[key] = nil
+            end
+        end
+    end
+    for key, incoming in pairs(synced) do
+        local entry = self.library[key]
+        if not entry then
+            self.library[key] = incoming
+        else
+            for field, value in pairs(incoming) do
+                if not SYNC_LOCAL_ONLY[field] then entry[field] = value end
+            end
+            for field in pairs(entry) do
+                if incoming[field] == nil and not SYNC_LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched" then
+                    entry[field] = nil
+                end
+            end
+            -- Read state: the synced one, plus chapters read here meanwhile.
+            local read_before = before[key] or {}
+            local read = {}
+            for id, v in pairs(incoming.read or {}) do if v then read[id] = true end end
+            for id, v in pairs(entry.read or {}) do
+                if v and not read_before[id] then read[id] = true end
+            end
+            entry.read = read
+            -- Page within a chapter: the furthest one wins, unless finished.
+            if incoming.last_page then
+                entry.last_page = entry.last_page or {}
+                for id, page in pairs(incoming.last_page) do
+                    local mine = tonumber(entry.last_page[id]) or 0
+                    if (tonumber(page) or 0) > mine then entry.last_page[id] = page end
+                end
+            end
+            if incoming.history and (not entry.history or (incoming.history.time or 0) > (entry.history.time or 0)) then
+                entry.history = incoming.history
+            end
+        end
+    end
+end
+
+-- cb(err, stats). opts.silent: no Wi-Fi prompt, no dialogs.
+function App:syncNow(cb, opts)
+    opts = opts or {}
+    local cfg = self:syncConfigured()
+    if not cfg then return cb and cb("Set the SyncYomi server URL and API key first (More → Data and storage).") end
+    if self.syncing then return cb and cb("A sync is already running") end
+    local function run()
+        self.syncing = true
+        self:flush()
+        local library, categories = self.library, self.categories
+        local before = {}
+        for k, e in pairs(self.library) do
+            local read = {}
+            for id, v in pairs(e.read or {}) do if v then read[id] = true end end
+            before[k] = read
+        end
+        local resolve = self:mihonResolver()
+        local state = self.settings:readSetting("sync_state") or {}
+        local foreign = DataStorage:getSettingsDir() .. "/mangalibrary-sync-foreign.lua"
+        local suwayomi = self.settings:readSetting("suwayomi") ~= nil
+        self.sync_job = self:job(function(http)
+            local Sync = dofile(HERE .. "sync.lua")
+            local client = Sync.new(http, { url = cfg.url, api_key = cfg.api_key,
+                allow_http = cfg.url:match("^http://") ~= nil, state = state,
+                resolve_source = resolve, suwayomi_fallback = suwayomi, foreign_path = foreign })
+            local _, _, stats = client:syncNow(library, categories)
+            -- The child edited its copy of the tables; send them back.
+            return { library = library, categories = categories, state = client.state, stats = stats }
+        end, function(result)
+            self.syncing, self.sync_job = false, nil
+            result = result or {}
+            if type(result.library) == "table" then self:applySynced(before, result.library) end
+            if type(result.categories) == "table" then
+                for i = #self.categories, 1, -1 do self.categories[i] = nil end
+                for i, c in ipairs(result.categories) do self.categories[i] = c end
+            end
+            -- Manga from a bundled source that is not enabled yet: enable it.
+            local enabled = self.extensions:enabledCatalog()
+            local enable = {}
+            for _, entry in pairs(self.library) do
+                if entry.source and not self.sources[entry.source] and not enabled[entry.source] then
+                    for _, item in ipairs(self.extensions:catalog()) do
+                        if item.id == entry.source then enable[item.id] = true end
+                    end
+                end
+            end
+            if next(enable) then
+                for id in pairs(enable) do enabled[id] = true end
+                self.settings:saveSetting("enabled_catalog", enabled)
+                self:loadSources()
+            end
+            self.settings:saveSetting("sync_state", result.state)
+            self.settings:saveSetting("last_sync", os.time())
+            self.last_sync_attempt = os.time()
+            self:save()
+            self:notifyTop("sync")
+            if cb then cb(nil, result.stats or {}) end
+        end, function(err)
+            self.syncing, self.sync_job = false, nil
+            self.last_sync_attempt = os.time()
+            logger.warn("mangalibrary: sync failed", err)
+            if cb then cb(tostring(err)) end
+        end, { timeout = 300 })
+    end
+    if opts.silent then
+        if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return run() end
+        return cb and cb("offline")
+    end
+    self:online(run)
+end
+
+-- Background sync: when the app opens, after leaving a chapter, when Wi-Fi
+-- comes up and on wake. Never while a chapter is open, at most every 2 min
+-- (pushes after reading are allowed sooner).
+function App:autoSync(reason)
+    if not self:syncConfigured() or self:pref("sync_auto") == false then return end
+    if self.reading or self.syncing then return end
+    local gap = reason == "read" and 15 or 120
+    if self.last_sync_attempt and os.time() - self.last_sync_attempt < gap then return end
+    self.last_sync_attempt = os.time()
+    local function go()
+        self:syncNow(function(err, stats)
+            if err then
+                if err ~= "offline" then self:toast("Sync failed: " .. tostring(err):sub(1, 80)) end
+                return
+            end
+            local changed = stats and ((tonumber(stats.updated) or 0) + (tonumber(stats.added) or 0)
+                + (tonumber(stats.chapters) or 0))
+            if changed and changed > 0 then self:toast("Synced with SyncYomi") end
+        end, { silent = reason ~= "open" })
+    end
+    if reason == "open" and not NetworkMgr:isOnline() then
+        -- Opening the app is the moment the newest progress matters: bring
+        -- Wi-Fi up (KOReader asks or connects, per its Wi-Fi setting).
+        NetworkMgr:runWhenOnline(go)
+        return
+    end
+    go()
 end
 
 -- Fetch details + chapters, merge into entry. cb(err)
@@ -896,6 +1088,7 @@ function App:home()
         return
     end
     self:showTab("library")
+    UIManager:scheduleIn(1, function() self:autoSync("open") end)
 end
 
 -- Leaving the manga UI (back on the root): go to KOReader's file browser.

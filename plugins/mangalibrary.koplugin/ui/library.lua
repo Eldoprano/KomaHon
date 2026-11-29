@@ -160,12 +160,21 @@ function Library:buildGrid(entries, y, area_h)
         local cy = y + m.pad + row * (g.card_h + m.gap)
         local item = self:itemFor(entries[i])
         visible[#visible + 1] = item
+        local can_continue = app:pref("show_continue_button") and next(self.selected) == nil
+            and app:nextToRead(entries[i]) ~= nil
         self:coverCard(item, x, cy, g, {
             on_tap = function(it) self:tapEntry(it.entry) end,
             on_hold = function(it) self:toggleSelect(it.entry) end,
+            on_continue = can_continue and function(it) self:continueReading(it.entry) end or nil,
         })
     end
     self.visible = visible
+end
+
+-- Open the chapter Mihon's Resume button would open, straight from the cover.
+function Library:continueReading(entry)
+    local chapter = self.app:nextToRead(entry)
+    if chapter then self.app:openChapter(entry, chapter) end
 end
 
 function Library:buildList(entries, y, area_h)

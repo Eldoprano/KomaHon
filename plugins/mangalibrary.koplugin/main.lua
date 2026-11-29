@@ -81,6 +81,15 @@ function Manga:onPageUpdate(page)
         if not ok then logger.warn("mangalibrary onPageUpdate", err) end
     end
 end
+-- SyncYomi: pick up progress made on other devices when Wi-Fi connects or
+-- the device wakes (only when the manga UI is not in the middle of a chapter).
+function Manga:onNetworkConnected()
+    if self.app then UIManager:scheduleIn(2, function() self.app:autoSync("network") end) end
+end
+function Manga:onResume()
+    if self.app then UIManager:scheduleIn(5, function() self.app:autoSync("resume") end) end
+end
+
 -- KOReader broadcasts FlushSettings before suspend, power off and exit.
 function Manga:onFlushSettings()
     if self.app.dirty then

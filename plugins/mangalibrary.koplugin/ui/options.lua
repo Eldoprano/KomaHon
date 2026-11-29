@@ -71,6 +71,7 @@ KINDS.library_display = function(self, app)
         radio(cols, set_cols, 3, "Columns: 3"),
         radio(cols, set_cols, 4, "Columns: 4"),
         toggle(app, "show_unread_badge", "Unread badge"),
+        toggle(app, "show_continue_button", "Continue reading button"),
         toggle(app, "show_download_badge", "Downloaded badge"),
         toggle(app, "show_lang_badge", "Language badge"),
         toggle(app, "show_category_tabs", "Show category tabs"),
@@ -161,7 +162,7 @@ end
 KINDS.settings = function(self, app)
     local mode = function() return app:pref("reader_mode") end
     local set_mode = function(v) app:setPref("reader_mode", v) end
-    local next_policy = function() return app:pref("open_next_at_end") end
+    local next_policy = function() return app:pref("open_next_at_end") == "always" and "always" or "transition" end
     local set_next = function(v) app:setPref("open_next_at_end", v) end
     return "Settings", {
         header("General"),
@@ -194,7 +195,7 @@ KINDS.settings = function(self, app)
         toggle(app, "double_tap_zoom", "Double-tap to zoom"),
         { title = "Fit page width (instead of whole page)", check = function() return app:pref("reader_fit") == "width" end,
           cb = function() app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width") end },
-        radio(next_policy, set_next, "ask", "At chapter end: ask"),
+        radio(next_policy, set_next, "transition", "At chapter end: show next chapter page (tap to continue)"),
         radio(next_policy, set_next, "always", "At chapter end: open next chapter"),
         header("Downloads"),
         toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),

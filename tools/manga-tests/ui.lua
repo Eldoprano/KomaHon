@@ -131,5 +131,43 @@ app:markRead(entry, { "2" }, true, { from_reader = true })
 check(deleted == 1, "reader mark read deletes")
 app.deleteDownloads = real_delete
 app:setPref("delete_after_read", false)
+-- SyncYomi results are applied into the live entry objects.
+do
+    local key = app:entryKey(entry)
+    local same = entry
+    entry.read = { ["1"] = true }
+    entry.last_page = { ["3"] = 5 }
+    entry.downloads = { ["2"] = { path = "/x.cbz" } }
+    local before = { [key] = { ["1"] = true } }
+    entry.read["2"] = true -- read on this device while the sync ran
+    local incoming = { source = entry.source, manga = entry.manga, favorite = true,
+        read = { ["3"] = true }, last_page = { ["3"] = 9, ["4"] = 2 }, downloads = {} }
+    app:applySynced(before, { [key] = incoming })
+    check(app.library[key] == same, "sync keeps the entry object")
+    check(same.read["3"] and same.read["2"] and not same.read["1"], "sync read state: remote + read meanwhile")
+    check(same.last_page["3"] == 9 and same.last_page["4"] == 2, "sync keeps the furthest page")
+    check(same.downloads["2"], "sync keeps local downloads")
+    app:applySynced({ [key] = {} }, {})
+    check(app.library[key] == same and same.favorite == false, "removed elsewhere: files kept, out of library")
+    -- Auto sync stays quiet without a server and while reading.
+    local ran = false
+    local real = app.syncNow
+    app.syncNow = function() ran = true end
+    app:autoSync("open")
+    check(not ran, "no auto sync without SyncYomi set up")
+    app.settings:saveSetting("syncyomi", { url = "https://sync.example", api_key = "k" })
+    app.reading = { key = key }
+    app:autoSync("read")
+    check(not ran, "no auto sync while a chapter is open")
+    app.reading = nil
+    app.last_sync_attempt = nil
+    app:autoSync("read")
+    check(ran, "auto sync after reading")
+    ran = false
+    app:autoSync("network")
+    check(not ran, "auto sync is throttled")
+    app.syncNow = real
+    app.settings:delSetting("syncyomi")
+end
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)

@@ -537,6 +537,17 @@ function Kit.Screen:coverCard(item, x, y, g, opts)
     self:textbox(item.title or "Untitled", x, y + ch + S(4), w, g.card_h - ch - S(4),
         { size = 13, bold = true, line_height = 0.05 })
     self:hit(x, y, w, g.card_h, opts.on_tap, opts.on_hold, item)
+    -- Mihon's "continue reading" button in the cover's corner. The touch area
+    -- is larger than the drawn button so it is easy to hit on e-ink.
+    if opts.on_continue and not item.selected then
+        local b = math.max(S(30), math.floor(math.min(w, ch) * 0.24))
+        local bx2, by2 = x + w - b - S(5), y + ch - b - S(5)
+        self:rrect(bx2 - 1, by2 - 1, b + 2, b + 2, Kit.WHITE, S(7))
+        self:rrect(bx2, by2, b, b, Kit.BLACK, S(6))
+        self:icon("play", bx2 + math.floor(b * 0.15), by2 + math.floor(b * 0.15), b - 2 * math.floor(b * 0.15), { invert = true })
+        local pad = S(10)
+        self:hit(bx2 - pad, by2 - pad, b + 2 * pad, b + 2 * pad, opts.on_continue, opts.on_hold, item)
+    end
 end
 
 return Kit
