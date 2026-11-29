@@ -80,7 +80,7 @@ http = stub({ { result = "ok", total = 5, data = { row } },
     } } })
 chapters = Dex:chapters(http, { id = id })
 check(#chapters == 1 and chapters[1].number == 2.5, "MangaDex deduplication and hosted/available filtering")
-check(chapters[1].title == "Chapter 2.5: Example [Group]", "MangaDex chapter labels")
+check(chapters[1].title == "Chapter 2.5: Example", "MangaDex chapter labels")
 check(http.calls[2].url:find("offset=1", 1, true), "Feed follows actual count")
 check(not pcall(Dex.chapters, Dex, stub({ { result = "ok", total = 1, data = {} } }), { id = id }), "Stalled feed errors")
 http = stub({ { result = "ok", baseUrl = "https://images.example.test/", chapter = {

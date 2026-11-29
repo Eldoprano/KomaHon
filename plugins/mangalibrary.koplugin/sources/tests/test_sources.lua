@@ -67,7 +67,7 @@ chapters = md:chapters(http, {id = "abcd"})
 eq(calls, 2)
 eq(#chapters, 2)
 eq(chapters[1].number, 3.5)
-eq(chapters[2].title, "Chapter 2 [Group]")
+eq(chapters[2].title, "Chapter 2")
 http.json = function(self, url) self.url = url; return self.data end
 http.data = {result = "ok", baseUrl = "https://cdn.example.test/token/", chapter = {
     hash = "abcd", dataSaver = {"one.jpg", "two.jpg"}, data = {"one.png", "two.png"},
