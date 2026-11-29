@@ -152,6 +152,15 @@ function T.login(http, cfg, input)
     return account(http, creds)
 end
 
+-- Phone login (trackers/relay.lua): the user typed the password into the
+-- relay's form on the phone; the relay did the password grant with the same
+-- public client and passes only the tokens on. Renewal works as usual.
+function T.loginWithTokens(http, data)
+    local creds = {}
+    apply_tokens(creds, data)
+    return account(http, creds)
+end
+
 function T.refresh(http, creds)
     if not C.str(creds.refresh_token) then C.fail(T.name, "login expired; log in again") end
     local ok, data = pcall(C.call, http, { name = T.name, url = TOKEN_URL, method = "POST", form = {

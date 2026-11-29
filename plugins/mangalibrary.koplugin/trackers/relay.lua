@@ -1,4 +1,5 @@
--- "Log in with your phone": client for komahon-backend's tracker login relay.
+-- "Log in with your phone": client for komahon-backend's tracker login relay
+-- (AniList, MyAnimeList, Shikimori, Bangumi, Kitsu, MangaUpdates).
 -- Pure Lua (no UI), so tests load it directly.
 --
 -- The e-reader starts a session and shows its QR code (and a short code for
@@ -9,7 +10,7 @@
 -- the manual login exists.
 --
 --   local s = Relay.start(http, base, "anilist")   -- {id, code, url, page, expires_in, interval}
---   local creds = Relay.finish(http, T, Relay.wait(http, base, s))
+--   local creds = Relay.finish(http, T, Relay.wait(http, base, s), base)
 --
 -- s.id is the session's secret (it alone picks up the token): never log it.
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
@@ -17,8 +18,13 @@ local C = dofile(HERE .. "common.lua")
 
 local Relay = {}
 Relay.NAME = "Phone login"
--- Tracker id -> relay provider name.
-Relay.PROVIDERS = { anilist = "anilist", mal = "mal" }
+-- Tracker id -> relay provider name. AniList, MAL, Shikimori and Bangumi log
+-- in on their own site with the server's registered app; Kitsu and
+-- MangaUpdates have no web login, so the relay shows a login form on the
+-- phone and passes only the resulting token on ("password" kind).
+Relay.PROVIDERS = { anilist = "anilist", mal = "mal", shikimori = "shikimori", bangumi = "bangumi",
+    kitsu = "kitsu", mangaupdates = "mangaupdates" }
+Relay.KIND = { kitsu = "password", mangaupdates = "password" }
 
 -- https://host/..., or http://127.0.0.1 / localhost for local tests.
 local function valid_base(v)
@@ -52,7 +58,7 @@ local function post(http, base, path, body)
         url = base .. path, method = "POST", full = true,
         headers = { ["Content-Type"] = "application/json", Accept = "application/json" },
         body = C.encode(body), max_bytes = 64 * 1024,
-        ok_codes = { 200, 400, 429, 500, 503 },
+        ok_codes = { 200, 400, 401, 429, 500, 502, 503 },
         allow_http = base:match("^http://") ~= nil,  -- valid_base allows it for localhost only
         user_agent = C.USER_AGENT,
     })
@@ -60,6 +66,7 @@ local function post(http, base, path, body)
     local code = tonumber(res.code) or 200
     local data = C.decode(res.body)
     if type(data) ~= "table" then C.fail(Relay.NAME, "the login server sent an invalid answer (HTTP " .. code .. ")") end
+    if code == 401 and path == "/refresh" then return nil end
     if code ~= 200 then
         -- The relay's own messages are short and contain no secrets.
         local msg = C.str(data.message)
@@ -138,12 +145,41 @@ function Relay.wait(http, base, session, opts)
 end
 
 --- Turns the relay's answer into the tracker's stored login (the same table
--- the manual login makes): checks the token against the tracker's API.
-function Relay.finish(http, T, done)
+-- the manual login makes): checks the token against the tracker's API. When
+-- renewing the token needs the server's client secret (done.relay_refresh),
+-- the relay address is kept for T.refresh (Relay.renew).
+function Relay.finish(http, T, done, base)
     local creds
     if T.loginWithTokens then creds = T.loginWithTokens(http, done)
     else creds = T.login(http, {}, { token = done.access_token }) end
     creds.via_relay = true
+    if done.relay_refresh == true and valid_base(base) then creds.relay_url = valid_base(base) end
+    return creds
+end
+
+--- Renews a token through the relay: {access_token, refresh_token?,
+-- expires_in?, created_at?}, or nil when the tracker refused it (log in
+-- again).
+function Relay.refresh(http, base, tracker_id, refresh_token)
+    base = valid_base(base)
+    local provider = Relay.PROVIDERS[tracker_id]
+    if not base or not provider then C.fail(Relay.NAME, "no login server for renewing this login") end
+    local r = post(http, base, "/refresh", { provider = provider, refresh_token = refresh_token })
+    if not r then return nil end
+    if not C.str(r.access_token) then C.fail(Relay.NAME, "the login server sent no token") end
+    return r
+end
+
+--- T.refresh for logins made through the relay whose renewal needs the
+-- server (creds.relay_url). apply(creds, data) stores the new tokens.
+function Relay.renew(http, T, creds, apply)
+    if not C.str(creds.refresh_token) then C.fail(T.name, "login expired; log in again") end
+    local data = Relay.refresh(http, creds.relay_url, T.id, creds.refresh_token)
+    if not data then
+        creds.token, creds.refresh_token, creds.expires = nil, nil, nil
+        C.fail(T.name, "login expired; log in again")
+    end
+    apply(creds, data)
     return creds
 end
 

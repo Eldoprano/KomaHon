@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Phone login end to end against a local PocketBase. Not part of run.py.
 
-    timeout 180 python3 tools/manga-tests/relay_e2e.py RUNTIME POCKETBASE BACKEND
+    timeout 300 python3 tools/manga-tests/relay_e2e.py RUNTIME POCKETBASE BACKEND
 
 RUNTIME     extracted KOReader runtime (~/Projects/koreader-refs/runtime/lib/koreader)
 POCKETBASE  PocketBase 0.30 binary
@@ -32,7 +32,14 @@ mock = f"http://127.0.0.1:{MOCK}"
                 "authorize_url": mock + "/anilist/authorize", "token_url": mock + "/anilist/token"},
     "mal": {"client_id": "0123456789abcdef0123456789abcdef",
             "authorize_url": mock + "/mal/authorize", "token_url": mock + "/mal/token"},
+    "shikimori": {"client_id": "shiki", "client_secret": "e2e-shiki-secret",
+                  "authorize_url": mock + "/shikimori/authorize", "token_url": mock + "/shikimori/token"},
+    "bangumi": {"client_id": "bgm", "client_secret": "e2e-bgm-secret",
+                "authorize_url": mock + "/bangumi/authorize", "token_url": mock + "/bangumi/token"},
+    "kitsu": {"enabled": True, "token_url": mock + "/kitsu/token"},
+    "mangaupdates": {"enabled": True, "token_url": mock + "/mangaupdates/login"},
 }))
+PASSWORD = "e2e-password-123"
 passed = []
 
 
@@ -53,14 +60,24 @@ class Mock(BaseHTTPRequestHandler):
         self.send_header("Location", target)
         self.end_headers()
 
+    def do_PUT(self):
+        self.do_POST()
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-        prov = "anilist" if self.path.startswith("/anilist") else "mal"
-        resp = {"token_type": "Bearer", "expires_in": 3600, "access_token": f"{prov}-access-token-" + "x" * 40}
-        if prov == "mal":
-            resp["refresh_token"] = "mal-refresh-token-" + "y" * 40
+        prov = self.path.strip("/").split("/")[0]
+        fields = json.loads(body) if body.startswith("{") else dict(urllib.parse.parse_qsl(body))
+        status = 200
+        n = str(time.time_ns())[-6:]
+        resp = {"token_type": "Bearer", "expires_in": 3600, "access_token": f"{prov}-access-token-{n}-" + "x" * 40}
+        if prov != "anilist":
+            resp["refresh_token"] = f"{prov}-refresh-token-{n}-" + "y" * 40
+        if prov in ("kitsu", "mangaupdates") and fields.get("password") != PASSWORD:
+            resp, status = {"error": "invalid_grant"}, 401
+        elif prov == "mangaupdates":
+            resp = {"status": "success", "context": {"session_token": f"mu-session-token-{n}-" + "z" * 40, "uid": 9}}
         raw = json.dumps(resp).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -79,42 +96,55 @@ try:
             break
         except Exception:
             time.sleep(0.1)
-    for provider in ("anilist", "mal"):
+    for provider in ("anilist", "mal", "shikimori", "bangumi", "kitsu", "mangaupdates"):
         t0 = time.time()
         env = dict(os.environ, MANGA_REPO=str(repo), SDL_VIDEODRIVER="dummy", RELAY_PROVIDER=provider,
                    MANGA_LIBRARY_LOGIN_URL=base + "/api/komahon/login")
         dev = subprocess.Popen([str(runtime / "luajit"), "-lsetupkoenv", str(repo / "tools/manga-tests/relay_e2e.lua"), str(repo)],
                                cwd=runtime, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        lines, creds, after = [], None, None
+        lines, creds, after, renewed = [], None, None, None
         for line in dev.stdout:
             line = line.rstrip("\n")
-            if line.startswith(("QR ", "CODE ", "[round", "CREDS ", "AFTER ")) or "rror" in line:
+            if line.startswith(("QR ", "CODE ", "[round", "CREDS ", "AFTER ", "RENEWED ")) or "rror" in line:
                 print(f"  device[{provider}] {line[:160]}", flush=True)
             lines.append(line)
             if line.startswith("QR "):
                 qr = line[3:]
                 check(qr.startswith(base + "/api/komahon/login/"), f"{provider}: device shows the QR URL")
             if line.startswith("[round 1] pending"):  # one round of polling went by: now the phone
-                with urllib.request.urlopen(qr, timeout=30) as resp:  # the phone: relay -> provider -> callback
+                if provider in ("kitsu", "mangaupdates"):  # the phone fills in the relay's login form
+                    form = urllib.parse.urlencode({"username": "e2e@example.org", "password": PASSWORD}).encode()
+                    r_ = urllib.request.Request(qr, data=form, headers={"Content-Type": "application/x-www-form-urlencoded"})
+                else:
+                    r_ = qr
+                with urllib.request.urlopen(r_, timeout=30) as resp:  # the phone: relay -> provider -> callback
                     page = resp.read().decode()
                 check("Done!" in page, f"{provider}: phone ends on the done page")
             if line.startswith("CREDS "):
                 creds = json.loads(line[6:])
             if line.startswith("AFTER "):
                 after = line[6:]
+            if line.startswith("RENEWED "):
+                renewed = line[8:]
         dev.wait(timeout=60)
         check(dev.returncode == 0, f"{provider}: device run ok")
         check(any("pending opened=false" in l for l in lines), f"{provider}: device saw pending before the phone")
-        if provider == "anilist":
-            check(creds and creds["username"] == "e2e-reader" and creds["token"] == "len61" and creds["via_relay"],
-                  "anilist: device stored the login")
+        names = {"anilist": "e2e-reader", "mal": "e2e-mal", "shikimori": "e2e-shiki", "bangumi": "e2e-bgm",
+                 "kitsu": "e2e-kitsu", "mangaupdates": "e2e-mu"}
+        check(creds and creds["username"] == names[provider] and creds["token"].startswith("len") and creds["via_relay"],
+              f"{provider}: device stored the login")
+        if provider == "mal":
+            check(creds["client_id"] == "0123456789abcdef0123456789abcdef" and "relay_url" not in creds, "mal: client id kept, renews itself")
+        if provider in ("shikimori", "bangumi"):
+            check(creds.get("relay_url") == base + "/api/komahon/login" and renewed == "true",
+                  f"{provider}: renewed through the relay with the server's secret")
         else:
-            check(creds and creds["username"] == "e2e-mal" and creds["refresh_token"] == "len58"
-                  and creds["client_id"] == "0123456789abcdef0123456789abcdef", "mal: device stored tokens and client id")
+            check(renewed is None, f"{provider}: no relay renewal needed")
         check(after == "expired", f"{provider}: session gone after pickup")
         check(time.time() - t0 < 30, f"{provider}: login done within {time.time() - t0:.0f} s")
     text = (root / "server.log").read_text()
-    check("access-token" not in text and "e2e-code" not in text, "server output has no token or code")
+    check("access-token" not in text and "e2e-code" not in text and PASSWORD not in text and "session-token" not in text,
+          "server output has no token, code or password")
     print(f"ALL {len(passed)} E2E CHECKS PASSED", flush=True)
 finally:
     pb.terminate()

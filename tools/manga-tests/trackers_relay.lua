@@ -5,12 +5,21 @@ local plugin, C = M.setup(repo)
 local Relay = dofile(plugin .. "trackers/relay.lua")
 local AniList = dofile(plugin .. "trackers/anilist.lua")
 local MAL = dofile(plugin .. "trackers/myanimelist.lua")
+local Shiki = dofile(plugin .. "trackers/shikimori.lua")
+local Bangumi = dofile(plugin .. "trackers/bangumi.lua")
+local Kitsu = dofile(plugin .. "trackers/kitsu.lua")
+local MU = dofile(plugin .. "trackers/mangaupdates.lua")
 local check, fails = M.check, M.fails
 local BASE = "https://login.example.org/api/komahon/login"
 local SID = string.rep("S", 40)
 
 -- ---------------------------------------------------------------- config
-check(Relay.supports("anilist") and Relay.supports("mal") and not Relay.supports("kitsu"), "AniList and MAL only")
+for _, id in ipairs({ "anilist", "mal", "shikimori", "bangumi", "kitsu", "mangaupdates" }) do
+    check(Relay.supports(id), "phone login for " .. id)
+end
+check(not Relay.supports("nosuch"), "unknown trackers: no phone login")
+check(Relay.KIND.kitsu == "password" and Relay.KIND.mangaupdates == "password" and Relay.KIND.anilist == nil,
+    "Kitsu and MangaUpdates use the relay's login form")
 check(Relay.valid_base(BASE .. "/") == BASE, "trailing slash dropped")
 check(Relay.valid_base("http://example.org/x") == nil, "plain http refused for real hosts")
 check(Relay.valid_base("http://127.0.0.1:8090/api/komahon/login") ~= nil, "http allowed for a local test server")
@@ -40,7 +49,7 @@ check(s.deadline == M.NOW + 605, "deadline from expires_in")
 http:done()
 s = Relay.start(M.http({ start_step({ id = SID, code = "X", url = "u", expires_in = 999999, interval = 0 }) }), BASE, "anilist")
 check(s.expires_in == 1800 and s.interval == 2, "server values clamped")
-fails(function() Relay.start(M.http({}), BASE, "kitsu") end, "not available", "other trackers refused")
+fails(function() Relay.start(M.http({}), BASE, "nosuch") end, "not available", "unknown trackers refused")
 fails(function() Relay.start(M.http({ { url = "/start", code = 503,
     body = { status = "error", message = "AniList login is not set up on this server." } } }), BASE, "anilist")
 end, "not set up on this server", "relay message shown")
@@ -130,5 +139,67 @@ end, body = { access_token = "MAL-AT2", refresh_token = "MAL-RT2", expires_in = 
 MAL.refresh(http, creds)
 check(creds.token == "MAL-AT2" and creds.refresh_token == "MAL-RT2", "MAL token renewed")
 fails(function() Relay.finish(M.http({}), MAL, { access_token = "x", client_id = "bad id" }) end, "Client ID", "MAL needs a client id")
+
+check(Relay.finish(M.http({ { url = "users/@me", body = { id = 5, name = "m" } } }), MAL,
+    { access_token = "A", client_id = "0123456789abcdef0123456789abcdef" }, BASE).relay_url == nil,
+    "no relay address kept when the device renews by itself")
+
+-- MAL whose server app has a secret: renewed through the relay
+creds = Relay.finish(M.http({ { url = "users/@me", body = { id = 5, name = "m" } } }), MAL,
+    { access_token = "A", refresh_token = "R", relay_refresh = true }, BASE)
+check(creds.relay_url == BASE and creds.client_id == nil, "MAL with server secret: relay keeps renewing")
+MAL.refresh(M.http({ { url = BASE .. "/refresh", method = "POST", check = function(_, b)
+    check(b.provider == "mal" and b.refresh_token == "R", "MAL renewal through the relay")
+end, body = { status = "ok", access_token = "A2", refresh_token = "R2", expires_in = 100 } } }), creds)
+check(creds.token == "A2" and creds.refresh_token == "R2" and creds.expires == M.NOW + 100, "MAL tokens renewed by the relay")
+
+-- Shikimori: the relay's app, renewals through the relay (needs its secret)
+http = M.http({ { url = "https://shikimori.io/api/graphql", check = function(req)
+    check(req.headers.Authorization == "Bearer SHIKI-AT" and req.user_agent == "KomaHon", "Shikimori: app name as User-Agent")
+end, body = { data = { currentUser = { id = "31", nickname = "shiki-reader" } } } } })
+creds = Relay.finish(http, Shiki, { access_token = "SHIKI-AT", refresh_token = "SHIKI-RT", expires_in = 86400,
+    created_at = M.NOW - 100, app_name = "KomaHon", relay_refresh = true }, BASE)
+check(creds.username == "shiki-reader" and creds.user_id == "31" and creds.expires == M.NOW - 100 + 86400
+    and creds.relay_url == BASE and creds.client_secret == nil and creds.via_relay, "Shikimori login from relayed tokens")
+Shiki.refresh(M.http({ { url = BASE .. "/refresh", check = function(_, b)
+    check(b.provider == "shikimori" and b.refresh_token == "SHIKI-RT", "Shikimori renewal through the relay")
+end, body = { status = "ok", access_token = "SHIKI-AT2", refresh_token = "SHIKI-RT2", expires_in = 86400, created_at = M.NOW } } }), creds)
+check(creds.token == "SHIKI-AT2" and creds.refresh_token == "SHIKI-RT2" and creds.expires == M.NOW + 86400, "Shikimori renewed")
+fails(function() Shiki.refresh(M.http({ { url = BASE .. "/refresh", code = 401,
+    body = { status = "error", message = "login expired; log in again" } } }), creds) end, "log in again", "refused renewal")
+check(creds.token == nil and creds.refresh_token == nil, "refused renewal clears the login")
+
+-- Bangumi: a week-long OAuth token, renewed through the relay before it runs out
+http = M.http({ { url = "https://api.bgm.tv/v0/me", body = { id = 8, username = "bgm-reader", nickname = "B" } } })
+creds = Relay.finish(http, Bangumi, { access_token = "BGM-AT", refresh_token = "BGM-RT", expires_in = 604800,
+    relay_refresh = true }, BASE)
+check(creds.username == "bgm-reader" and creds.expires == M.NOW + 604800 and creds.relay_url == BASE, "Bangumi login from relayed tokens")
+creds.expires = M.NOW + 60
+http = M.http({
+    { url = BASE .. "/refresh", check = function(_, b) check(b.provider == "bangumi" and b.refresh_token == "BGM-RT", "Bangumi renewal request") end,
+      body = { status = "ok", access_token = "BGM-AT2", refresh_token = "BGM-RT2", expires_in = 604800 } },
+    { url = "https://api.bgm.tv/v0/users/bgm-reader/collections/42", check = function(req)
+        check(req.headers.Authorization == "Bearer BGM-AT2", "the call after renewal uses the new token")
+    end, code = 404, body = {} },
+})
+Bangumi.get(http, creds, 42)
+http:done()
+check(creds.token == "BGM-AT2" and creds.expires == M.NOW + 604800, "Bangumi renewed before expiry")
+local personal = { token = "personal-token-0123456789", username = "u", expires = M.NOW - 1 }
+fails(function() Bangumi.get(M.http({}), personal, 42) end, "create a new one", "personal tokens still just expire")
+
+-- Kitsu and MangaUpdates: tokens from the relay's login form
+http = M.http({ { url = "kitsu", check = function(req)
+    check(req.headers.Authorization == "Bearer KITSU-AT", "Kitsu: account read with the relayed token")
+end, body = { data = { currentAccount = { id = "9", ratingSystem = "REGULAR", profile = { id = "9", name = "kitsu-reader" } } } } } })
+creds = Relay.finish(http, Kitsu, { access_token = "KITSU-AT", refresh_token = "KITSU-RT", expires_in = 2592000, created_at = M.NOW }, BASE)
+check(creds.username == "kitsu-reader" and creds.refresh_token == "KITSU-RT" and creds.relay_url == nil and creds.password == nil,
+    "Kitsu login from relayed tokens (renews with the public client)")
+http = M.http({ { url = "https://api.mangaupdates.com/v1/account/profile", check = function(req)
+    check(req.headers.Authorization == "Bearer MU-SESSION", "MangaUpdates: profile with the relayed session")
+end, body = { username = "mu-reader" } } })
+creds = Relay.finish(http, MU, { access_token = "MU-SESSION", user_id = 777 }, BASE)
+check(creds.token == "MU-SESSION" and creds.user_id == 777 and creds.username == "mu-reader" and MU.isLoggedIn(creds),
+    "MangaUpdates login from the relayed session token")
 
 print("trackers_relay: " .. M.count .. " checks passed")

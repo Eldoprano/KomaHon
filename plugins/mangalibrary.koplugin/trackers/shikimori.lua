@@ -128,7 +128,24 @@ function T.login(http, cfg, input)
     return creds
 end
 
+-- Phone login (trackers/relay.lua): the relay logged in with its own
+-- Shikimori application; renewing needs that app's secret, so it goes
+-- through the relay too (creds.relay_url). app_name is the User-Agent
+-- Shikimori expects for that application.
+function T.loginWithTokens(http, data)
+    local creds = { app_name = C.str(data.app_name) }
+    apply_tokens(creds, data)
+    local me = gql(http, creds, "query { currentUser { id nickname } }", nil)
+    local user = C.val(me.currentUser)
+    if type(user) ~= "table" or not C.str(user.id) then C.fail(T.name, "invalid account response") end
+    creds.user_id, creds.username = C.str(user.id), C.str(user.nickname)
+    return creds
+end
+
 function T.refresh(http, creds)
+    if C.str(creds.relay_url) then
+        return dofile(HERE .. "relay.lua").renew(http, T, creds, apply_tokens)
+    end
     if not C.str(creds.refresh_token) then C.fail(T.name, "login expired; log in again") end
     local data = token_request(http, creds, { grant_type = "refresh_token", refresh_token = creds.refresh_token })
     if not data then

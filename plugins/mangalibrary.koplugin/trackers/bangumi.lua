@@ -42,10 +42,44 @@ local function api(http, creds, opts)
     opts.name = T.name
     if opts.auth ~= false then
         if not T.isLoggedIn(creds) then C.fail(T.name, "not logged in") end
+        if C.str(creds.refresh_token) and C.str(creds.relay_url) then
+            -- Phone login: renewed through the relay when near expiry or on 401.
+            return C.with_auth(T, http, creds, function()
+                local o = {}
+                for k, v in pairs(opts) do o[k] = v end
+                o.headers = { Authorization = "Bearer " .. creds.token }
+                return C.call(http, o)
+            end)
+        end
         if creds.expires and C.now() >= creds.expires then C.fail(T.name, "access token expired; create a new one") end
         opts.headers = { Authorization = "Bearer " .. creds.token }
     end
     return C.call(http, opts)
+end
+
+local function apply_tokens(creds, data)
+    if type(data) ~= "table" or not C.str(data.access_token) then C.fail(T.name, "login was not confirmed") end
+    creds.token = data.access_token
+    creds.refresh_token = C.str(data.refresh_token) or creds.refresh_token
+    creds.expires = (C.int(data.created_at) or C.now()) + (C.int(data.expires_in) or 7 * 86400)
+end
+
+-- Phone login (trackers/relay.lua): an OAuth token of the relay's Bangumi
+-- app (a week long), renewed through the relay with the app's secret.
+function T.refresh(http, creds)
+    if not C.str(creds.relay_url) then C.fail(T.name, "access token expired; create a new one") end
+    return dofile(HERE .. "relay.lua").renew(http, T, creds, apply_tokens)
+end
+
+function T.loginWithTokens(http, data)
+    local creds = {}
+    apply_tokens(creds, data)
+    local me = api(http, creds, { url = API .. "/v0/me" })
+    if type(me) ~= "table" or not C.str(me.username) then C.fail(T.name, "invalid account response") end
+    creds.username = C.str(me.username)
+    creds.user_id = C.int(me.id)
+    creds.nickname = C.str(me.nickname)
+    return creds
 end
 
 function T.login(http, cfg, input)

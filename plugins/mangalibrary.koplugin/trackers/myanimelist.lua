@@ -130,7 +130,9 @@ end
 -- renewing the token needs (MAL "other" apps have no secret).
 function T.loginWithTokens(http, data)
     if type(data) ~= "table" or not C.str(data.access_token) then C.fail(T.name, "login was not confirmed") end
-    local creds = { client_id = client_id({ client_id = C.str(data.client_id) }), via_relay = true }
+    -- Without client_id the server renews it (relay_refresh, see Relay.finish).
+    local creds = { client_id = C.str(data.client_id) and client_id({ client_id = data.client_id }) or nil, via_relay = true }
+    if not creds.client_id and data.relay_refresh ~= true then client_id({}) end  -- fails: cannot renew
     apply_tokens(creds, data)
     local user = C.call(http, { name = T.name, url = API .. "/users/@me", user_agent = false,
         headers = { Authorization = "Bearer " .. creds.token } })
@@ -140,6 +142,10 @@ function T.loginWithTokens(http, data)
 end
 
 function T.refresh(http, creds)
+    if C.str(creds.relay_url) then
+        -- Phone login with a server app that has a secret ("web" type).
+        return dofile(HERE .. "relay.lua").renew(http, T, creds, apply_tokens)
+    end
     if not C.str(creds.refresh_token) then C.fail(T.name, "login expired; log in again") end
     local ok, data = pcall(token_request, http, creds,
         { grant_type = "refresh_token", refresh_token = creds.refresh_token })

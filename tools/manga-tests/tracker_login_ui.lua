@@ -132,12 +132,12 @@ check(s2.closed and not s2.session and not s2.standby_blocked, "cancelled: scree
 
 -- ------------------------------------------------------- relay failures
 local s3
-s3, http = open("anilist", { { url = BASE .. "/start", code = 503,
-    body = { status = "error", message = "AniList login is not set up on this server." } } })
+s3, http = open("anilist", { { url = BASE .. "/start", code = 429,
+    body = { status = "error", message = "Too many logins from here. Try again later." } } })
 s3:startPhone()
 local last = s3.snapshots[#s3.snapshots]
-check(last.phase == nil and last.text:find("not set up on this server", 1, true) and last.text:find("Try again", 1, true),
-    "server not set up: message and Try again")
+check(last.phase == nil and last.text:find("Too many logins", 1, true) and last.text:find("Try again", 1, true),
+    "server refusal: message and Try again")
 http:done()
 s3.phone_error = nil
 app.http_direct = M.http({ start_step("anilist"), poll({ status = "error", message = "The login was cancelled on AniList." }) })
@@ -163,8 +163,35 @@ if not Relay.url(app.HERE) then
     check(s4.mode == "manual" and not strings(s4):find("with your phone", 1, true), "no relay: manual login only")
     app:pop()
 end
-local s5 = app:open("tracker_login", { tracker = Trackers.get("kitsu") })
-check(s5.mode == "manual", "trackers without a relay provider: manual login")
+ffi.C.setenv("MANGA_LIBRARY_LOGIN_URL", BASE, 1)
+-- Kitsu: the phone gets the relay's login form; the wording says so.
+local s5
+s5, http = open("kitsu", {
+    { url = BASE .. "/start", check = function(_, b) check(b.provider == "kitsu", "start for kitsu") end, body = SESSION },
+    { url = BASE .. "/poll", body = { status = "pending", opened = false }, check = function()
+        check(strings(s5):find("Enter your Kitsu login there", 1, true), "Kitsu: phone form wording")
+        s5:stopPhone()
+    end },
+    poll({ status = "pending", opened = false }),  -- the rest of that round (inline in tests)
+})
+check(s5.mode == "phone", "Kitsu: phone login is offered")
+s5:refresh()
+check(strings(s5):find("not kept", 1, true), "Kitsu: idle screen says the password is not kept")
+s5:startPhone()
+http:done()
+app:pop()
+-- A tracker the server has not set up: straight to the manual login, and
+-- remembered for this session.
+local s6
+s6, http = open("shikimori", { { url = BASE .. "/start", code = 503,
+    body = { status = "error", message = "Shikimori login is not set up on this server." } } })
+s6:startPhone()
+http:done()
+check(s6.mode == "manual" and strings(s6):find("Set client ID", 1, true) and not strings(s6):find("with your phone", 1, true),
+    "not set up on the server: manual login")
+app:pop()
+local s7 = app:open("tracker_login", { tracker = Trackers.get("shikimori"), no_autostart = true })
+check(s7.mode == "manual", "not set up: remembered for this session")
 app:pop()
 UIManager:forceRePaint()
 print("tracker_login_ui: " .. M.count .. " checks passed")

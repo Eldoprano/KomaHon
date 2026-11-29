@@ -67,6 +67,16 @@ function T.login(http, cfg, input)
     return creds
 end
 
+-- Phone login (trackers/relay.lua): the relay logged in with the username and
+-- password typed on the phone and passes only the session token on.
+function T.loginWithTokens(http, data)
+    if type(data) ~= "table" or not C.str(data.access_token) then C.fail(T.name, "login was not confirmed") end
+    local creds = { token = data.access_token, user_id = C.int(data.user_id) }
+    local ok, profile = pcall(api, http, creds, { url = API .. "/account/profile" })
+    creds.username = ok and type(profile) == "table" and C.str(profile.username) or nil
+    return creds
+end
+
 -- Ends the session server-side (best effort); the caller then drops creds.
 function T.logout(http, creds)
     if T.isLoggedIn(creds) then

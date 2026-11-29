@@ -21,3 +21,11 @@ s:refresh(); shot("phone_05_failed")
 s.mode = "manual"
 s:refresh(); shot("phone_06_manual")
 app:pop()
+-- Kitsu: the phone shows the relay's login form, so step 2 differs.
+local k = app:open("tracker_login", { tracker = Trackers.get("kitsu"), no_autostart = true })
+k:refresh(); shot("phone_07_kitsu_idle")
+k.session = s.session or { id = string.rep("x", 40), code = "K7Q4-M2PX", url = "https://example.org/api/komahon/login/K7Q4M2PX",
+    page = "https://example.org/api/komahon/login", expires_in = 600, interval = 3, deadline = os.time() + 540 }
+k.phase, k.opened = "waiting", false
+k:refresh(); shot("phone_08_kitsu_waiting")
+app:pop()

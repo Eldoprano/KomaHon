@@ -1,8 +1,9 @@
 -- Tracker login.
 --
--- Phone login (AniList, MyAnimeList, when the build has a login relay, see
+-- Phone login (every tracker the build's login relay supports, see
 -- trackers/relay.lua): the screen shows a QR code and a short code; the user
--- logs in on their phone and this screen finishes by itself.
+-- logs in on their phone and this screen finishes by itself. When the server
+-- has not set a tracker up, the screen switches to the manual login.
 --
 -- Manual login (every tracker, and the fallback): shows a QR code / URL to
 -- open on a phone, then accepts the pasted token or code, or a username and
@@ -33,7 +34,8 @@ function Login:setup()
     if self.Relay == nil then
         local rok, Relay = pcall(dofile, self.app.HERE .. "trackers/relay.lua")
         self.Relay = rok and Relay or false
-        self.relay_url = rok and Relay.supports(t.id) and Relay.url(self.app.HERE) or nil
+        self.relay_url = rok and Relay.supports(t.id) and not (self.app.relay_unavailable or {})[t.id]
+            and Relay.url(self.app.HERE) or nil
         if self.relay_url and self.mode == nil then
             self.mode = "phone"
             -- Ask for Wi-Fi and a code right away: the user tapped "Log in".
@@ -63,8 +65,10 @@ function Login:buildPhone()
     local s, phase = self.session, self.phase or "idle"
     local bottom_h = S(56) + m.pad
     if phase == "waiting" and s then
-        self:textbox("1. Scan this code with your phone's camera.\n2. Log in to " .. t.name ..
-            " there and allow access.\n3. Wait here: KomaHon logs in by itself.", m.pad, y + m.pad, bw, S(96), { size = 14 })
+        local step2 = self:isPasswordKind() and ("2. Enter your " .. t.name .. " login there.")
+            or ("2. Log in to " .. t.name .. " there and allow access.")
+        self:textbox("1. Scan this code with your phone's camera.\n" .. step2 ..
+            "\n3. Wait here: KomaHon logs in by itself.", m.pad, y + m.pad, bw, S(96), { size = 14 })
         y = y + m.pad + S(100)
         local qr_size = math.min(m.w - 4 * m.pad, m.h - y - S(250) - bottom_h)
         qr_size = math.max(S(160), math.min(qr_size, S(420)))
@@ -94,7 +98,8 @@ function Login:buildPhone()
     else
         local text = self.phone_error and ("Phone login failed:\n" .. self.phone_error) or
             ("Log in on your phone: KomaHon shows a QR code, you scan it and log in to " .. t.name ..
-             " there. Nothing to type here.")
+             " there. Nothing to type here." .. (self:isPasswordKind() and
+             ("\n\nYour password goes from the phone to " .. t.name .. " once; it is not kept.") or ""))
         self:centerMessage(text, y, m.h - y - bottom_h - S(60))
         self:button(self.phone_error and "Try again" or "Show QR code", m.pad * 3, m.h - bottom_h - S(66),
             m.w - 6 * m.pad, S(50), function() self:startPhone() end, "filled")
@@ -108,6 +113,10 @@ function Login:buildPhone()
     else
         self:button("Other ways to log in", m.pad, by, bw, S(48), function() self:showManual() end)
     end
+end
+
+function Login:isPasswordKind()
+    return self.Relay and self.Relay.KIND and self.Relay.KIND[self.tracker.id] == "password"
 end
 
 function Login:phoneStatus()
@@ -135,9 +144,18 @@ function Login:stopPhone()
     self.session, self.phase, self.opened = nil, nil, nil
 end
 
+-- Trackers the server has not set up fall back to the manual login (for the
+-- rest of this KOReader session: app.relay_unavailable).
 function Login:phoneFailed(err)
     self:stopPhone()
     local msg = tostring(err or "error"):gsub("^Phone login: ", "")
+    if msg:find("not set up on this server", 1, true) then
+        self.app.relay_unavailable = self.app.relay_unavailable or {}
+        self.app.relay_unavailable[self.tracker.id] = true
+        self.mode, self.relay_url = "manual", nil
+        if not self.closed then self:refresh() end
+        return
+    end
     self.phone_error = msg
     if not self.closed then self:refresh() end
 end
@@ -179,7 +197,7 @@ function Login:pollRound(token)
     local job = app:job(function(http)
         local r = Relay.wait(http, base, s, { max_seconds = self.ROUND_SECONDS })
         if r.status ~= "done" then return r end
-        return { status = "done", creds = Relay.finish(http, t, r) }
+        return { status = "done", creds = Relay.finish(http, t, r, base) }
     end, function(r)
         if not current() then return end
         if type(r) ~= "table" then return self:phoneFailed("no answer") end
