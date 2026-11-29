@@ -1,0 +1,17 @@
+local repo = os.getenv("MANGA_REPO") or "."
+local TokenFile = dofile(repo .. "/plugins/mangalibrary.koplugin/tokenfile.lua")
+local path = os.tmpname()
+local function put(value)
+    local file = assert(io.open(path, "wb"))
+    assert(file:write(value)); assert(file:close())
+end
+local valid = string.rep("a", 30) .. "." .. string.rep("b", 30) .. "." .. string.rep("c", 30)
+put("\n" .. valid .. "\n")
+assert(TokenFile.load(path) == valid)
+put("Bearer " .. valid)
+assert(not pcall(TokenFile.load, path))
+put(string.rep("x", 8193))
+assert(not pcall(TokenFile.load, path))
+os.remove(path)
+assert(not pcall(TokenFile.load, path))
+print("AniList token-file validation: 4 checks passed")

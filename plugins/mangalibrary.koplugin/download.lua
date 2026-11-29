@@ -1,0 +1,177 @@
+-- Standalone chapter download with verified page checkpoints and atomic CBZs.
+local lfs_ok, lfs = pcall(require, "libs/libkoreader-lfs")
+if not lfs_ok then lfs = require("lfs") end
+local module_dir = debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])") or "./"
+local Zip = dofile(module_dir .. "zip.lua")
+local LibraryFile = dofile(module_dir .. "libraryfile.lua")
+local Download = {
+    MAX_PAGES = 1000,
+    MAX_PAGE_BYTES = 32 * 1024 * 1024,
+    MAX_CHAPTER_BYTES = 512 * 1024 * 1024,
+    MAX_SECONDS = 30 * 60,
+}
+local function hash(value) return string.format("%08x", Zip.crc32(value)) end
+local function component(title, identity)
+    local slug = tostring(title or "Untitled"):gsub("[^%w%-_ ]", "_"):gsub(" +", " "):sub(1, 64)
+    slug = slug:gsub("^ +", ""):gsub(" +$", "")
+    if slug == "" then slug = "Untitled" end
+    return slug .. "-" .. hash(identity) .. hash(identity:reverse() .. "mangalibrary")
+end
+local function mkdirs(path)
+    assert(type(path) == "string" and path ~= "" and not path:find("%z"), "Invalid library folder")
+    local current = path:sub(1, 1) == "/" and "/" or ""
+    for part in path:gmatch("[^/]+") do
+        assert(part ~= "..", "Parent-directory segments are not allowed in the library folder")
+        if part ~= "." then
+            current = current .. ((current == "" or current == "/") and "" or "/") .. part
+            local attr = lfs.symlinkattributes(current)
+            if attr then
+                assert(attr.mode == "directory", "Library path is not a directory: " .. current)
+            else
+                local ok, err = lfs.mkdir(current)
+                assert(ok, "Cannot create library folder: " .. tostring(err))
+            end
+        end
+    end
+end
+local function read_small(path)
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local data = file:read(4096)
+    file:close()
+    return data
+end
+local function atomic_text(path, text)
+    local file = assert(io.open(path .. ".part", "wb"))
+    local ok, err = file:write(text)
+    local closed, close_err = file:close()
+    assert(ok, err)
+    assert(closed, close_err)
+    assert(os.rename(path .. ".part", path))
+end
+local function image_type(path, max_bytes)
+    local file = assert(io.open(path, "rb"))
+    local head = file:read(32) or ""
+    local size = file:seek("end")
+    if not size or size > max_bytes or size < 8 then
+        file:close()
+        error("Image is empty, incomplete, or exceeds the 32 MiB limit", 0)
+    end
+    file:seek("end", -math.min(size, 16))
+    local tail = file:read("*a") or ""
+    file:close()
+    if head:sub(1, 3) == "\255\216\255" and tail:sub(-2) == "\255\217" then return "jpg" end
+    if head:sub(1, 8) == "\137PNG\013\010\026\010"
+        and tail:sub(-12) == "\000\000\000\000IEND\174\066\096\130" then return "png" end
+    if (head:sub(1, 6) == "GIF87a" or head:sub(1, 6) == "GIF89a") and tail:sub(-1) == ";" then return "gif" end
+    if head:sub(1, 4) == "RIFF" and head:sub(9, 12) == "WEBP" then
+        local a, b, c, d = head:byte(5, 8)
+        if a + b * 256 + c * 65536 + d * 16777216 + 8 == size then return "webp" end
+    end
+    error("Incomplete or unsupported image (JPEG, PNG, GIF or WebP required; AVIF is unsupported)", 0)
+end
+local function signal(callback, done, total, message)
+    io.stdout:write(string.format("[mangalibrary %d/%d] %s\n", done, total, message))
+    io.stdout:flush()
+    if callback and callback(done, total, message) == false then error("Download cancelled; completed pages are saved", 0) end
+end
+function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
+    local started = os.time()
+    local function guard()
+        assert(os.time() - started < Download.MAX_SECONDS,
+            "Download reached the 30-minute limit; completed pages are saved")
+    end
+    assert(type(pages) == "table" and #pages > 0, "The chapter has no pages")
+    assert(#pages <= Download.MAX_PAGES, "Chapter exceeds the 1000-page limit")
+    assert(manga.id and chapter.id and source_id, "Source, manga and chapter identifiers are required")
+    root = (root or "/mnt/onboard/Manga"):gsub("/+$", "")
+    assert(root ~= "", "Choose a dedicated manga folder")
+    local manga_key = tostring(source_id) .. "\n" .. tostring(manga.id)
+    local chapter_key = manga_key .. "\n" .. tostring(chapter.id)
+    -- Keep older in-progress downloads resumable at their original path.
+    local legacy_folder = root .. "/" .. component(manga.title, manga_key)
+    local legacy_basename = component(chapter.title or ("Chapter " .. tostring(chapter.number or chapter.id)), chapter_key)
+    local legacy_final = legacy_folder .. "/" .. legacy_basename .. ".cbz"
+    local legacy_working = legacy_folder .. "/." .. legacy_basename .. ".pages"
+    if lfs.attributes(legacy_final, "mode") == "file" then return legacy_final end
+    local final, folder
+    if lfs.attributes(legacy_working, "mode") == "directory" then
+        final, folder = legacy_final, legacy_folder
+    else
+        final, folder = LibraryFile.plan(root, source_id, manga, chapter)
+    end
+    if lfs.attributes(final, "mode") == "file" then return final end
+    local basename = final:match("/([^/]+)%.cbz$")
+    local working = folder .. "/." .. basename .. ".pages"
+    mkdirs(working)
+    local entries, total_bytes = {}, 0
+    for i, page in ipairs(pages) do
+        guard()
+        assert(type(page) == "table" and type(page.url) == "string" and page.url ~= "", "Invalid chapter page")
+        signal(progress_cb, i - 1, #pages, "Checking page " .. i)
+        local path = working .. "/" .. string.format("%04d", i)
+        local checkpoint = read_small(path .. ".ok")
+        local identity = hash(page.url) .. hash(page.url:reverse())
+        local saved_id, saved_size, saved_crc = (checkpoint or ""):match("^(%x+)\n(%d+)\n(%d+)\n$")
+        local size, crc, extension
+        local valid = false
+        if saved_id == identity then
+            valid = pcall(function()
+                extension = image_type(path, Download.MAX_PAGE_BYTES)
+                size, crc = Zip.fingerprint(path, Download.MAX_PAGE_BYTES, guard)
+                assert(size == tonumber(saved_size) and crc == tonumber(saved_crc))
+            end)
+        end
+        if not valid then
+            guard()
+            signal(progress_cb, i - 1, #pages, "Downloading page " .. i)
+            os.remove(path .. ".ok")
+            os.remove(path .. ".part")
+            local ok, err = pcall(function()
+                http:download(page.url, path .. ".part", page.headers, Download.MAX_PAGE_BYTES,
+                    function(next_attempt, max_attempts, delay, reason)
+                        guard()
+                        signal(progress_cb, i - 1, #pages,
+                            string.format("Page %d: retry %d/%d in %ds (%s)",
+                                i, next_attempt, max_attempts, delay, tostring(reason)))
+                    end)
+                guard()
+                extension = image_type(path .. ".part", Download.MAX_PAGE_BYTES)
+                size, crc = Zip.fingerprint(path .. ".part", Download.MAX_PAGE_BYTES, guard)
+                assert(total_bytes + size <= Download.MAX_CHAPTER_BYTES, "Chapter exceeds the 512 MiB limit")
+                assert(os.rename(path .. ".part", path))
+                atomic_text(path .. ".ok", identity .. "\n" .. size .. "\n" .. string.format("%.0f", crc) .. "\n")
+            end)
+            if not ok then
+                os.remove(path .. ".part")
+                error("Page " .. i .. ": " .. tostring(err) .. "; completed pages are saved", 0)
+            end
+        end
+        total_bytes = total_bytes + size
+        assert(total_bytes <= Download.MAX_CHAPTER_BYTES, "Chapter exceeds the 512 MiB limit")
+        entries[#entries + 1] = {
+            path = path, name = string.format("%04d.%s", i, extension),
+            size = size, crc = crc, max_bytes = Download.MAX_PAGE_BYTES,
+        }
+        signal(progress_cb, i, #pages, valid and "Resumed verified page" or "Page saved")
+    end
+    local ok, err = pcall(function()
+        Zip.write(final .. ".part", entries, function(done, total)
+            signal(progress_cb, done, total, "Creating CBZ")
+        end, guard)
+        assert(os.rename(final .. ".part", final))
+    end)
+    if not ok then
+        os.remove(final .. ".part")
+        error(tostring(err) .. "; completed pages are saved", 0)
+    end
+    -- Keep checkpoints through cancellation/errors; remove only after publication.
+    for _, entry in ipairs(entries) do
+        os.remove(entry.path)
+        os.remove(entry.path .. ".ok")
+    end
+    lfs.rmdir(working)
+    signal(nil, #pages, #pages, "Saved " .. final)
+    return final
+end
+return Download
