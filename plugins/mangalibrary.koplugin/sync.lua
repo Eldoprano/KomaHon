@@ -476,7 +476,15 @@ local function merge_categories(local_list, remote_list, last_sync_ms)
         if not match then match = by_name[remote.name] end
         if match then
             processed[match] = true
-            if (match.version or 0) >= (remote.version or 0) then
+            -- A device's first sync adopts the server's categories: our
+            -- copy was only just stamped (version 1, order by position) and
+            -- must not replace Mihon's order, id and sort flags.
+            if last_sync_ms ~= 0 and (match.version or 0) >= (remote.version or 0) then
+                if match.id == nil or match.flags == nil then
+                    match = shallow(match)
+                    if match.id == nil then match.id = remote.id end
+                    if match.flags == nil then match.flags = remote.flags end
+                end
                 result[#result + 1] = match
             else
                 local r = remote
@@ -682,7 +690,7 @@ function Sync.apply(library, categories, backup, state, opts)
             if m then
                 state.category_meta[name] = { uid = m.uid or (state.category_meta[name] or {}).uid,
                     version = m.version or 0, last_modified_at = m.last_modified_at,
-                    order = i, fp = tostring(i), flags = m.flags, id = m.id }
+                    order = m.order ~= nil and m.order or i, fp = tostring(i), flags = m.flags, id = m.id }
             end
         end
     end

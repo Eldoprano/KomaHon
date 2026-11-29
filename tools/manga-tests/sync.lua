@@ -350,4 +350,28 @@ do
         "upload that would drop many manga is refused")
 end
 
+-- A new device whose categories came from a Mihon backup import: its first
+-- sync must keep the server's (Mihon's) order, ids and sort flags.
+do
+    local s7 = mock_server()
+    s7.blob = Backup.encode({ backupManga = {
+        { source = "2499283573021220255", url = "/manga/q1", title = "Q", favorite = true, categories = { 0 } } },
+        backupCategories = { { name = "Fav", order = 0, id = 1, flags = 4 }, { name = "Done", order = 1, id = 2, flags = 4 } } })
+    s7.etag = "uuid=seed"
+    local K = device(s7, "Kobo")
+    K.categories = { "Fav", "Done" }
+    K.library["mangadex:q1"] = md_entry("q1", "Q", { "q1c1" }, { categories = { "Fav" } })
+    K:run()
+    local cats = {}
+    for _, c in ipairs(s7:backup().backupCategories) do cats[c.name] = c end
+    check((cats.Fav.order or 0) == 0 and cats.Done.order == 1 and cats.Fav.id == 1 and cats.Done.flags == 4,
+        "first sync keeps Mihon's category order, id and flags")
+    local q = s7:backup().backupManga[1]
+    check(q.categories and (q.categories[1] or 0) == 0, "manga still points at Mihon's category order")
+    K:run()
+    cats = {}
+    for _, c in ipairs(s7:backup().backupCategories) do cats[c.name] = c end
+    check((cats.Fav.order or 0) == 0 and cats.Done.flags == 4, "and keeps them on the next sync")
+end
+
 print("sync: " .. count .. " checks passed")
