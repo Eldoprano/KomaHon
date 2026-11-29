@@ -230,6 +230,25 @@ check(f and f.chapters[1].id == "/read/c1" and f.read["/read/c3"], "unknown sour
 check(f.trackers.mangaupdates.remote_id == 123456789012, "MangaUpdates id > 2^31")
 local conv3 = Backup.toLibrary(decoded, { suwayomi_fallback = true })
 check(conv3.library["suwayomi:" .. FOREIGN .. ":/title/abc?x=1"], "suwayomi_fallback option")
+-- Added on the Kobo through Suwayomi: ids are the extension's own URLs and
+-- go back to Mihon unchanged (not the web links).
+do
+    local fresh = { ["suwayomi:" .. FOREIGN .. ":/title/new"] = {
+        source = "suwayomi:" .. FOREIGN, favorite = true, categories = {},
+        manga = { id = "/title/new", title = "New one", url = "https://site.test/web/new-one", suwayomi_id = "12" },
+        chapters = { { id = "/read/n2", url = "https://site.test/web/n2", title = "Ch 2", number = 2, suwayomi_id = "8" },
+                     { id = "/read/n1", url = "https://site.test/web/n1", title = "Ch 1", number = 1, suwayomi_id = "7" } },
+        read = { ["/read/n1"] = true }, bookmarks = {}, last_page = {}, trackers = {},
+    } }
+    local out = Backup.fromLibrary(fresh, {}, {})
+    local bm = out.backupManga[1]
+    local urls, read = {}, {}
+    for _, c in ipairs(bm.chapters or {}) do urls[#urls + 1] = c.url; read[c.url] = c.read end
+    table.sort(urls)
+    check(tostring(bm.source) == FOREIGN and bm.url == "/title/new", "Suwayomi manga exported with its source URL")
+    check(urls[1] == "/read/n1" and urls[2] == "/read/n2" and read["/read/n1"] and not read["/read/n2"],
+        "Suwayomi chapters exported with their source URLs and read state")
+end
 
 -- ---------------------------------------------------------- fromLibrary
 local exported = Backup.fromLibrary(conv2.library, conv2.categories, {

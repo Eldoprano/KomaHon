@@ -204,5 +204,25 @@ do
     for _, c in ipairs(bm.chapters) do if c.url == "chapter-3862" then found = c end end
     check(found and found.read and found.lastPageRead == 4, "exported chapter keeps Mihon url and page")
 end
+-- An extension changed its chapter URLs (real case: MangaFire, phone on an
+-- older extension than the Suwayomi server): read state follows by number,
+-- and the renamed chapters are not reported as new.
+do
+    local key = "suwayomi:6084907896154116083:/manga/alien-99.6j3p"
+    local e = { source = "suwayomi:6084907896154116083", favorite = true, categories = {},
+        manga = { id = "/manga/alien-99.6j3p", title = "Alien 9" },
+        chapters = { { id = "/read/a/en/chapter-2", number = 2 }, { id = "/read/a/en/chapter-1", number = 1 } },
+        fetched = { ["/read/a/en/chapter-2"] = 0, ["/read/a/en/chapter-1"] = 0 },
+        read = { ["/read/a/en/chapter-1"] = true }, last_page = { ["/read/a/en/chapter-2"] = 7 }, bookmarks = {} }
+    app.library[key] = e
+    local new = app:mergeFetched(e, nil, {
+        { id = "/manga/a/3-chapter-3-en", number = 3 },
+        { id = "/manga/a/2-chapter-2-en", number = 2 },
+        { id = "/manga/a/1-chapter-1-en", number = 1 } })
+    check(e.read["/manga/a/1-chapter-1-en"] and not e.read["/manga/a/2-chapter-2-en"]
+        and e.last_page["/manga/a/2-chapter-2-en"] == 7 and e.read["/read/a/en/chapter-1"], "read state carried by chapter number")
+    check(#new == 1 and new[1].number == 3, "only the really new chapter counts as new")
+    app.library[key] = nil
+end
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)

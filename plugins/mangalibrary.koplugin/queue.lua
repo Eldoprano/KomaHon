@@ -317,8 +317,8 @@ function Queue:enqueue(source, manga, chapter)
     self.sequence = self.sequence + 1
     local item = {
         id = tostring(self.sequence), key = key, source_id = source.id,
-        manga = copy_fields(manga, { "id", "title", "url" }),
-        chapter = copy_fields(chapter, { "id", "title", "number", "url" }),
+        manga = copy_fields(manga, { "id", "title", "url", "suwayomi_id" }),
+        chapter = copy_fields(chapter, { "id", "title", "number", "url", "suwayomi_id", "source_url" }),
         status = "queued", done = 0, total = 0, message = "Waiting", error = nil,
     }
     self.items[#self.items + 1] = item

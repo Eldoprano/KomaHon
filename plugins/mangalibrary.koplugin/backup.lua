@@ -415,8 +415,20 @@ function Backup.registerSource(source)
     return true
 end
 
+-- Suwayomi sources run the real Mihon extension, and their library ids are
+-- the extension's own URLs (suwayomi.lua): Mihon URLs pass through as-is.
+local function same(v) return v end
+local function none() return nil end
+local SUWAYOMI = {
+    manga_id = same, manga_url = same, manga_web = none, manga_memo = none,
+    chapter_id = same, chapter_url = same, chapter_web = none, chapter_memo = none,
+}
+
 local function adapter(our_source)
-    return REGISTRY.by_id[our_source] or KNOWN[our_source]
+    local a = REGISTRY.by_id[our_source] or KNOWN[our_source]
+    if a then return a end
+    if type(our_source) == "string" and our_source:match("^suwayomi:%-?%d+$") then return SUWAYOMI end
+    return nil
 end
 
 --- Default resolver: registered sources, then built-ins, else nil (caller

@@ -23,9 +23,14 @@ local function copy(t) return json.decode(json.encode(t)) end
 local function stub(routes)
     local http = { calls = {} }
     function http:request(opts)
-        local req = json.decode(opts.body or "{}") or {}
+        local multipart = tostring(opts.headers and opts.headers["Content-Type"] or ""):find("multipart", 1, true)
+        local req = (not multipart and json.decode(opts.body or "{}")) or {}
         local call = { url = opts.url, method = opts.method, headers = opts.headers, opts = opts,
             query = req.query or "", variables = req.variables or {} }
+        if multipart then
+            local ops = json.decode(opts.body:match('name="operations"\r\n\r\n([^\r]*)') or "{}") or {}
+            call.query, call.multipart = "MULTIPART " .. tostring(ops.query), opts.body
+        end
         self.calls[#self.calls + 1] = call
         for _, r in ipairs(routes) do
             if call.query:find(r[1], 1, true) then
@@ -161,8 +166,8 @@ end
 local pop = A:popular(http, 1)
 check(#pop.items == 10 and pop.has_next == false, "popular page")
 local berserk = pop.items[1]
-check(berserk.id == "1" and berserk.title == "Berserk" and berserk.url == "https://mangapill.com/manga/1/berserk",
-    "item id/title/web url")
+check(berserk.id == "/manga/1/berserk" and berserk.suwayomi_id == "1" and berserk.title == "Berserk"
+    and berserk.url == "https://mangapill.com/manga/1/berserk", "item id = source URL, numeric id kept, web url")
 check(berserk.cover_url == "http://kobo-server.lan:4567/api/v1/manga/1/thumbnail"
     and berserk.cover_headers.Authorization, "cover through server with auth")
 local last = http.calls[#http.calls]
@@ -172,10 +177,11 @@ check(http.calls[#http.calls].variables.t == "POPULAR" and http.calls[#http.call
 local found = A:search(http, "solo", 1)
 check(#found.items == 8 and http.calls[#http.calls].variables.q == "solo", "search query")
 local d = A:details(http, berserk)
-check(d.id == "1" and d.title == "Berserk" and d.status == "ongoing" and #d.genres == 10
+check(d.id == "/manga/1/berserk" and d.suwayomi_id == "1" and d.title == "Berserk" and d.status == "ongoing" and #d.genres == 10
     and d.author == nil and #d.description > 100, "details mapping (empty author -> nil)")
 local chapters = A:chapters(http, berserk)
-check(#chapters == 6 and chapters[1].id == "405" and chapters[6].id == "1", "chapters newest first by sourceOrder")
+check(#chapters == 6 and chapters[1].id == "/chapters/1-20386000/berserk-chapter-386" and chapters[1].suwayomi_id == "405"
+    and chapters[6].suwayomi_id == "1", "chapters newest first by sourceOrder, ids = source URLs")
 check(chapters[1].number == 386 and chapters[1].title == "Group 2 Chapter 386", "explicit 'Chapter N' beats misparsed number")
 check(chapters[6].number == 1 and chapters[1].date_upload == 1795921732, "number and ms -> s upload date")
 check(type(chapters[1].id) == "string" and chapters[1].url:find("^https://mangapill.com/"), "chapter id string, web url")
@@ -183,7 +189,54 @@ local pages = A:pages(http, chapters[1])
 check(#pages == 24 and pages[1].url == "http://kobo-server.lan:4567/api/v1/manga/1/chapter/405/page/0", "page URLs")
 check(pages[1].headers.Authorization == c:authHeaders().Authorization, "page auth headers")
 check(http.calls[#http.calls].variables.id == 405, "chapter id sent as Int")
-check(not pcall(A.pages, A, http, { id = "../1" }), "invalid chapter id rejected")
+check(not pcall(A.pages, A, http, { id = "../1", suwayomi_id = "../1" }), "invalid chapter id rejected")
+
+-- A manga synced from a phone: only the Mihon URL is known. The server has
+-- never seen it, so it is added through a one-manga backup upload.
+do
+    local created, status_polls = false, 0
+    local sh = stub({ MODERN,
+        { "aboutServer", function() return { __http = { code = 200, body = '{"data":{"aboutServer":{"version":"v2.4"}}}',
+            headers = { ["set-cookie"] = "JSESSIONID=abc; Path=/; HttpOnly, suwayomi-basic-csrf=tok; Path=/" } } } end },
+        { "mangas(condition:{sourceId:$s,url:$u})", function(call)
+            assert(call.variables.s == pill.id and call.variables.u == "/manga/9/synced")
+            return { data = { mangas = { nodes = created and { { id = 77 } } or {} } } }
+        end },
+        { "MULTIPART mutation($b:Upload!){restoreBackup", function(call)
+            created = true
+            return { data = { restoreBackup = { id = "r1", status = { state = "IDLE" } } } }
+        end },
+        { "restoreStatus", function()
+            status_polls = status_polls + 1
+            return { data = { restoreStatus = { state = "SUCCESS" } } }
+        end },
+        { "fetchMangaAndChapters(input:{id:$id,fetchManga:false", function(call)
+            assert(call.variables.id == 77); return "chapters_mangapill" end },
+        { "chapters(condition:{url:$u})", function(call)
+            return { data = { chapters = { nodes = {
+                { id = 9001, manga = { sourceId = "123" } },
+                { id = 404, manga = { sourceId = pill.id } } } } } }
+        end },
+        { "fetchChapterPages", "pages" },
+    })
+    local sc = Suwayomi.new(sh, CFG)
+    local SA = sc:makeSource(pill)
+    local synced = { id = "/manga/9/synced", title = "Synced on the phone" }
+    local list = SA:chapters(sh, synced)
+    local up
+    for _, call in ipairs(sh.calls) do if call.multipart then up = call end end
+    check(up and up.headers.Cookie == "JSESSIONID=abc; suwayomi-basic-csrf=tok"
+        and up.headers.Authorization == sc:authHeaders().Authorization, "upload echoes the CSRF session cookies")
+    local Backup = dofile(repo .. "/plugins/mangalibrary.koplugin/backup.lua")
+    local file = up.multipart:match('filename="[^"]*"\r\nContent%-Type: application/octet%-stream\r\n\r\n(.*)\r\n%-%-')
+    local bk = Backup.decode(file)
+    check(#bk.backupManga == 1 and bk.backupManga[1].url == "/manga/9/synced" and bk.backupManga[1].favorite == false
+        and bk.backupManga[1].source == pill.id, "upload holds just that manga, not as a favourite")
+    check(synced.suwayomi_id == "77" and status_polls == 1 and #list == 6, "created, then chapters by the new id")
+    -- Chapter known only by URL (queue item from an older list): looked up within this source.
+    local pg = SA:pages(sh, { id = "/chapters/1-20385000/berserk-chapter-385" })
+    check(#pg > 0 and sh.calls[#sh.calls].variables.id == 404, "chapter URL resolved within the source")
+end
 local jc = Suwayomi.new(http, { url = CFG.url, username = "reader", password = "x", page_format = "image/jpeg" })
 local jp = jc:pageList("405")
 check(jp[1].url:find("?format=image%2Fjpeg", 1, true) and http.calls[#http.calls].variables.f == "image/jpeg",
@@ -209,7 +262,7 @@ for _, ch in ipairs(f) do
     if ch.groupChange and ch.groupChange.checkBoxState then seen.cb = ch.groupChange.position == 1 end
 end
 check(seen.sort and seen.inc and seen.exc and seen.cb, "FilterChangeInput encoding")
-local dc = D:chapters(http, { id = "138" })
+local dc = D:chapters(http, { id = "/manga/138", suwayomi_id = "138" })
 check(#dc == 5 and dc[1].number == 5 and dc[1].scanlator == "In Cnnuy We Thrust"
     and dc[5].date_upload == 1793349971, "MangaDex chapters")
 
@@ -385,6 +438,44 @@ local progress = 0
 local gs = c:globalSearch("solo", { "suwayomi:" .. pill.id, dex.id }, { on_progress = function() progress = progress + 1 end })
 check(#gs == 2 and #gs[1].items == 8 and gs[1].name == "MangaPill (EN)" and gs[1].adapter_id == "suwayomi:" .. pill.id, "global search results")
 check(gs[2].error and gs[2].error:find("403", 1, true) and #gs[2].items == 0 and progress == 2, "global search error isolation")
+
+-- installForSource: install exactly the extension behind a Mihon source id
+do
+    local installed = {}
+    local function src_rows()
+        local rows = { { id = pill.id, name = "MangaPill", lang = "en", displayName = "MangaPill (EN)" } }
+        if installed["eu.x.all.nhentaix"] then rows[#rows + 1] = { id = "999", name = "NHentai", lang = "all" } end
+        if installed["eu.x.all.nhentai"] then rows[#rows + 1] = { id = "3122156392225024195", name = "NHentai", lang = "en" } end
+        return { data = { sources = { nodes = rows } } }
+    end
+    local ext_rows = { data = { fetchExtensions = { extensions = {
+        { pkgName = "eu.x.all.nhentaicom", name = "nHentai.com (unoriginal)", lang = "all", isInstalled = false },
+        { pkgName = "eu.x.all.nhentaix", name = "NHentai", lang = "all", isInstalled = false },
+        { pkgName = "eu.x.all.nhentai", name = "NHentai", lang = "en", isInstalled = false },
+    } } } }
+    local ih = stub({ MODERN,
+        { "{sources{nodes", src_rows },
+        { "fetchExtensions", function() return copy(ext_rows) end },
+        { "updateExtension", function(call)
+            local pkg, p = call.variables.id, call.variables.p
+            installed[pkg] = p.install and true or nil
+            return { data = { updateExtension = { extension = { pkgName = pkg, name = "NHentai", lang = "all",
+                isInstalled = p.install == true } } } }
+        end },
+    })
+    local ic = Suwayomi.new(ih, CFG)
+    local list, ext = ic:installForSource("3122156392225024195", "NHentai", "en", ih)
+    check(ext and ext.pkg == "eu.x.all.nhentai" and #list == 2 and not installed["eu.x.all.nhentaicom"],
+        "installs the same-name extension in the source's language, never the 'unoriginal' copies")
+    installed = {}
+    local list2, ext2 = ic:installForSource("3122156392225024195", "NHentai", "fr", ih)
+    check(ext2 and ext2.pkg == "eu.x.all.nhentai" and not installed["eu.x.all.nhentaix"],
+        "an extension without that source id is removed again")
+    local already = ic:installForSource(pill.id, "MangaPill", "en", ih)
+    check(#already >= 1, "already installed: nothing to do")
+    local ok, err = pcall(ic.installForSource, ic, "42", "Hitomi", "all", ih)
+    check(not ok and tostring(err):find("No extension for Hitomi", 1, true), "missing extension: clear message")
+end
 
 -- makeSources
 http = stub({ MODERN, { "sources{nodes", "sources" } })

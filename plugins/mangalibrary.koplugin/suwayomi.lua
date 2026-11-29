@@ -164,6 +164,7 @@ function Suwayomi:_post(http, payload)
     if code == 404 then
         return nil, "No Suwayomi GraphQL API at " .. self.base .. " (HTTP 404); check the server URL"
     end
+    self:_remember_cookies(res)
     local data, _, err = json.decode(res.body or "")
     if err or type(data) ~= "table" then
         return nil, "Suwayomi returned an invalid response (HTTP " .. code .. ")"
@@ -365,7 +366,7 @@ function Suwayomi:_chapter(c)
     if explicit and explicit ~= number then number = explicit end
     return {
         id = id, title = str(c.name) or ("Chapter " .. (number or "?")),
-        url = nonempty(c.realUrl) or str(c.url), number = number,
+        url = nonempty(c.realUrl) or str(c.url), source_url = str(c.url), number = number,
         date_upload = seconds(c.uploadDate), scanlator = nonempty(c.scanlator),
         source_order = tonumber(c.sourceOrder), page_count = tonumber(c.pageCount),
         read = c.isRead == true, last_page_read = tonumber(c.lastPageRead),
@@ -492,6 +493,136 @@ function Suwayomi:setChaptersRead(chapter_ids, read, http)
         { ids = ids, r = read and true or false }, http)
     return true
 end
+
+---------------------------------------------------------------------------
+-- Mihon URLs <-> Suwayomi ids
+---------------------------------------------------------------------------
+-- Library entries made by this plugin use the source's own manga/chapter
+-- URLs as ids (exactly what Mihon stores), so a manga synced from a phone
+-- and the same manga browsed through Suwayomi are one entry, and read state
+-- survives a switch to another server. Suwayomi's numeric ids are looked up
+-- (and cached as `suwayomi_id`) only when a request needs them.
+
+local MODULE_DIR = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
+
+-- Remember the session cookies Suwayomi sets: multipart uploads under
+-- BASIC_AUTH must echo its CSRF cookie (GraphQLController.execute).
+function Suwayomi:_remember_cookies(res)
+    local sc = res and res.headers and (res.headers["set-cookie"] or res.headers["Set-Cookie"])
+    if type(sc) ~= "string" then return end
+    local parts = {}
+    for name, value in sc:gmatch("([%w%-_]+)=([^;,%s]+)") do
+        if name == "JSESSIONID" or name == "suwayomi-basic-csrf" then parts[#parts + 1] = name .. "=" .. value end
+    end
+    if #parts > 0 then self.cookie = table.concat(parts, "; ") end
+end
+
+local function is_numeric_id(v)
+    local s = str(v)
+    return s ~= nil and s:match("^%d+$") ~= nil and #s <= 10
+end
+
+-- Numeric id of the manga with this source URL, or nil when the server has
+-- never seen it.
+function Suwayomi:findManga(source_id, url, http)
+    local data = self:gql("query($s:LongString!,$u:String!){mangas(condition:{sourceId:$s,url:$u}){nodes{id}}}",
+        { s = long_id(source_id), u = assert(str(url), "manga URL required") }, http)
+    local node = data.mangas and data.mangas.nodes and data.mangas.nodes[1]
+    return node and int_id(node.id, "manga id") or nil
+end
+
+-- Create manga rows from Mihon URLs: Suwayomi has no "add by URL" call, so
+-- upload a backup holding only these manga (not favourites, so the
+-- server's own library stays untouched). list = { {url=, title=}, ... }
+function Suwayomi:createManga(source_id, list, source_name, http)
+    local Backup = dofile(MODULE_DIR .. "backup.lua")
+    local Gzip = dofile(MODULE_DIR .. "gzip.lua")
+    local sid = long_id(source_id)
+    local manga = {}
+    for _, m in ipairs(list) do
+        manga[#manga + 1] = { source = sid, url = assert(str(m.url), "manga URL required"),
+            title = str(m.title) or str(m.url), favorite = false }
+    end
+    local file = Gzip.deflate(Backup.encode({ backupManga = manga,
+        backupSources = { { sourceId = sid, name = str(source_name) or sid } } }))
+    if not self.cookie then self:gql("{aboutServer{version}}", nil, http) end
+    local boundary = "----mangalibrary" .. tostring(os.time()) .. tostring(math.random(100000, 999999))
+    local operations = json.encode({
+        query = "mutation($b:Upload!){restoreBackup(input:{backup:$b}){id status{state}}}",
+        variables = { b = json.null } })
+    local body = table.concat({
+        "--" .. boundary, 'Content-Disposition: form-data; name="operations"', "", operations,
+        "--" .. boundary, 'Content-Disposition: form-data; name="map"', "", '{"0":["variables.b"]}',
+        "--" .. boundary, 'Content-Disposition: form-data; name="0"; filename="mangalibrary-link.tachibk"',
+        "Content-Type: application/octet-stream", "", file,
+        "--" .. boundary .. "--", "" }, "\r\n")
+    local headers = { ["Content-Type"] = "multipart/form-data; boundary=" .. boundary, Accept = "application/json",
+        Cookie = self.cookie }
+    for k, v in pairs(self:authHeaders()) do headers[k] = v end
+    local res = (http or self.http):request({
+        url = self.base .. "/api/graphql", method = "POST", headers = headers, body = body,
+        allow_http = self.allow_http, full = true, ok_codes = { 200, 400, 401, 403, 500 }, max_bytes = self.max_bytes,
+    })
+    local code = tonumber(res.code) or 200
+    if code == 401 or code == 403 then
+        self.cookie = nil
+        error("Suwayomi refused the upload (HTTP " .. code .. "): " .. tostring(res.body or ""):sub(1, 80), 0)
+    end
+    local data = json.decode(res.body or "")
+    if type(data) ~= "table" or type(data.data) ~= "table" or not data.data.restoreBackup then
+        local msg = type(data) == "table" and type(data.errors) == "table" and data.errors[1]
+            and tostring(data.errors[1].message):match("^([^\r\n]*)") or ("HTTP " .. code)
+        error("Suwayomi could not add the manga: " .. msg, 0)
+    end
+    local id = data.data.restoreBackup.id
+    local socket_ok, socket = pcall(require, "socket")
+    for _ = 1, 60 do
+        local st = self:gql("query($id:String!){restoreStatus(id:$id){state}}", { id = tostring(id) }, http).restoreStatus
+        local state = st and st.state or "SUCCESS"
+        if state == "SUCCESS" then return true end
+        if state == "FAILURE" then error("Suwayomi could not add the manga (restore failed)", 0) end
+        if socket_ok then socket.sleep(0.5) end
+    end
+    error("Suwayomi took too long to add the manga", 0)
+end
+
+-- Numeric manga id for a library manga (id = Mihon URL). Creates the row
+-- when the server has never seen this manga (synced from another device).
+function Suwayomi:resolveManga(source_id, manga, http)
+    if is_numeric_id(manga.suwayomi_id) then return tonumber(manga.suwayomi_id) end
+    local url = str(manga.source_url) or str(manga.id)
+    local id = self:findManga(source_id, url, http)
+    if not id and is_numeric_id(url) then return tonumber(url) end -- entry from an older plugin version
+    if not id then
+        log("adding %s to the server", url)
+        self:createManga(source_id, { { url = url, title = manga.title } }, manga.source_name, http)
+        id = self:findManga(source_id, url, http)
+    end
+    return assert(id, "Suwayomi could not find this manga")
+end
+
+-- Numeric chapter id for a chapter whose id is the Mihon URL.
+function Suwayomi:resolveChapter(source_id, chapter, http)
+    if is_numeric_id(chapter.suwayomi_id) then return tonumber(chapter.suwayomi_id) end
+    local url = str(chapter.source_url) or str(chapter.id)
+    local data = self:gql("query($u:String!){chapters(condition:{url:$u}){nodes{id manga{sourceId}}}}",
+        { u = assert(url, "chapter URL required") }, http)
+    for _, node in ipairs(data.chapters and data.chapters.nodes or {}) do
+        if tostring(node.manga and node.manga.sourceId) == tostring(source_id) then return int_id(node.id, "chapter id") end
+    end
+    if is_numeric_id(url) then return tonumber(url) end
+    error("Suwayomi does not know this chapter yet; open the manga once to refresh its chapters", 0)
+end
+
+-- Library-facing copies: id = source URL, numeric id kept as suwayomi_id.
+local function url_keyed(item)
+    if type(item) == "table" and item.source_url then
+        item.suwayomi_id = item.id
+        item.id = item.source_url
+    end
+    return item
+end
+Suwayomi._url_keyed = url_keyed
 
 ---------------------------------------------------------------------------
 -- Filters: Suwayomi FilterList <-> CONTRACT.md filters
@@ -713,27 +844,49 @@ function Suwayomi:makeSource(src, opts)
         self.filters = client:sourceFilters(sid, http)
         return self.filters
     end
+    -- Ids handed to the library are the source's own URLs (see "Mihon URLs
+    -- <-> Suwayomi ids" above).
+    local function listing(result)
+        for _, item in ipairs(result.items or {}) do url_keyed(item) end
+        return result
+    end
     function adapter:popular(http, page)
-        return client:browse(sid, "POPULAR", page, nil, nil, http)
+        return listing(client:browse(sid, "POPULAR", page, nil, nil, http))
     end
     function adapter:latest(http, page)
-        return client:browse(sid, "LATEST", page, nil, nil, http)
+        return listing(client:browse(sid, "LATEST", page, nil, nil, http))
     end
     function adapter:search(http, query, page, filters)
         local changes = Suwayomi.filterChanges(self.filters, filters)
         if (query == nil or query == "") and not changes then
-            return client:browse(sid, "POPULAR", page, nil, nil, http)
+            return listing(client:browse(sid, "POPULAR", page, nil, nil, http))
         end
-        return client:browse(sid, "SEARCH", page, query or "", changes, http)
+        return listing(client:browse(sid, "SEARCH", page, query or "", changes, http))
     end
     function adapter:details(http, manga)
-        return client:manga(manga.id, true, http)
+        local mid = client:resolveManga(sid, manga, http)
+        manga.suwayomi_id = tostring(mid)
+        local d = url_keyed(client:manga(mid, true, http))
+        d.id = manga.id
+        return d
     end
     function adapter:chapters(http, manga)
-        return client:chapterList(manga.id, true, http)
+        local mid = client:resolveManga(sid, manga, http)
+        manga.suwayomi_id = tostring(mid)
+        local list = client:chapterList(mid, true, http)
+        for _, c in ipairs(list) do url_keyed(c) end
+        return list
     end
     function adapter:pages(http, chapter)
-        return client:pageList(chapter.id, http)
+        local cid = client:resolveChapter(sid, chapter, http)
+        local ok, pages = pcall(client.pageList, client, cid, http)
+        if ok then return pages end
+        -- A stale cached id (another server, a rebuilt database): look it up by URL.
+        if chapter.suwayomi_id and not is_numeric_id(chapter.id) then
+            local fresh = client:resolveChapter(sid, { id = chapter.id, source_url = chapter.source_url }, http)
+            if fresh ~= cid then return client:pageList(fresh, http) end
+        end
+        error(pages, 0)
     end
     return adapter
 end
@@ -876,6 +1029,48 @@ end
 
 local function valid_repo(url)
     return type(url) == "string" and url:match("^https://[%w%-._~:/?#@!$&'()*+,;=%%]+$") ~= nil
+end
+
+local function ext_name(s)
+    return (tostring(s or ""):lower():gsub("[^%w]", ""))
+end
+
+-- Make sure the server runs the extension behind a Mihon source id (a
+-- manga synced from a phone whose extension the server lacks). Only an
+-- extension with exactly that source's name is tried, and it is removed
+-- again when it turns out not to provide that id. Returns the server's
+-- source list (for the cache) and the extension installed, if any.
+function Suwayomi:installForSource(source_id, source_name, lang, http)
+    local sid = long_id(source_id)
+    local function has(list)
+        for _, s in ipairs(list) do if s.id == sid then return true end end
+        return false
+    end
+    local sources = self:sources(nil, http)
+    if has(sources) then return sources, nil end
+    local wanted = ext_name(source_name)
+    if wanted == "" then
+        error("This manga's source is not on the Suwayomi server and its name is unknown", 0)
+    end
+    local candidates = {}
+    for _, e in ipairs(self:extensions(nil, http)) do
+        if ext_name(e.name) == wanted and not e.installed then candidates[#candidates + 1] = e end
+    end
+    -- The source's own language first, then multi-language extensions.
+    table.sort(candidates, function(a, b)
+        local ra = (a.lang == lang) and 0 or (a.lang == "all") and 1 or 2
+        local rb = (b.lang == lang) and 0 or (b.lang == "all") and 1 or 2
+        return ra < rb
+    end)
+    for _, e in ipairs(candidates) do
+        self:installExtension(e.pkg, http)
+        sources = self:sources(nil, http)
+        if has(sources) then return sources, e end
+        log("%s does not provide source %s; removing it again", e.pkg, sid)
+        pcall(self.uninstallExtension, self, e.pkg, http)
+    end
+    error("No extension for " .. tostring(source_name) .. " in the Suwayomi server's repositories. "
+        .. "Add the repository that has it (Browse → Extensions → Suwayomi server).", 0)
 end
 
 -- Returns a list of repository URLs, plus detailed entries

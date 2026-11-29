@@ -763,8 +763,47 @@ function App:autoSync(reason)
 end
 
 -- Fetch details + chapters, merge into entry. cb(err)
+-- A manga synced from another device whose Mihon extension the Suwayomi
+-- server does not run yet: install it there on demand (the server keeps
+-- only the extensions somebody actually reads). cb(err)
+function App:installSuwayomiSource(entry, cb)
+    local sid = type(entry.source) == "string" and entry.source:match("^suwayomi:(%-?%d+)$")
+    local cfg = self.settings:readSetting("suwayomi")
+    if not (sid and cfg and cfg.url) then return cb("Source " .. tostring(entry.source) .. " is not installed") end
+    local mihon = entry.mihon or {}
+    local name, lang = mihon.source_name, mihon.lang or entry.manga.lang
+    self:toast("Installing " .. tostring(name or "the extension") .. " on the Suwayomi server…")
+    return self:job(function(http)
+        local Suwayomi = dofile(HERE .. "suwayomi.lua")
+        local client = Suwayomi.new(http, cfg)
+        local sources, installed = client:installForSource(sid, name, lang, http)
+        return { sources = sources, installed = installed and installed.name,
+            extensions = installed and client:extensions({ cached = true }, http) or nil }
+    end, function(result)
+        self.settings:saveSetting("suwayomi_sources", result.sources)
+        if result.extensions then self.settings:saveSetting("suwayomi_extensions", result.extensions) end
+        self:loadSources()
+        if self.extensions then self.extensions:invalidate() end
+        if not self.sources[entry.source] then
+            return cb("The Suwayomi server has no source " .. sid)
+        end
+        if result.installed then self:toast("Installed " .. result.installed .. " on the Suwayomi server") end
+        cb(nil)
+    end, function(err) cb(err) end, { timeout = 300 })
+end
+
 function App:refreshManga(entry, cb, opts)
     local source = self.sources[entry.source]
+    if not source and type(entry.source) == "string" and entry.source:match("^suwayomi:")
+        and not (opts and opts.no_install) then
+        return self:installSuwayomiSource(entry, function(err)
+            if err then return cb and cb(err) end
+            local o = {}
+            for k, v in pairs(opts or {}) do o[k] = v end
+            o.no_install = true
+            self:refreshManga(entry, cb, o)
+        end)
+    end
     if not source then return cb and cb("Source " .. tostring(entry.source) .. " is not installed") end
     local manga = {}
     for k, v in pairs(entry.manga) do manga[k] = v end
@@ -786,9 +825,48 @@ function App:refreshManga(entry, cb, opts)
     end, { timeout = 180 })
 end
 
+-- Read marks, bookmarks and page positions stored under chapter ids the
+-- source no longer lists (an extension changed its URL scheme, or the
+-- manga was synced from a device running an older extension): carry them
+-- to the fetched chapters with the same number, as Mihon's migration does.
+-- The old keys stay, so nothing is lost if the old ids come back.
+function App.carryByNumber(entry, old_chapters, chapters)
+    local current, by_number = {}, {}
+    for _, c in ipairs(chapters) do
+        local id = tostring(c.id)
+        current[id] = true
+        local n = tonumber(c.number)
+        if n then
+            by_number[n] = by_number[n] or {}
+            table.insert(by_number[n], id)
+        end
+    end
+    local old_number = {}
+    for _, c in ipairs(old_chapters or {}) do
+        local id = tostring(c.id)
+        if not current[id] and tonumber(c.number) then old_number[id] = tonumber(c.number) end
+    end
+    if not next(old_number) then return 0 end
+    local carried = 0
+    for _, field in ipairs({ "read", "bookmarks", "last_page" }) do
+        local map = entry[field]
+        if type(map) == "table" then
+            local add = {}
+            for id, value in pairs(map) do
+                local n = value and old_number[tostring(id)]
+                for _, new_id in ipairs(n and by_number[n] or {}) do
+                    if map[new_id] == nil and add[new_id] == nil then add[new_id] = value end
+                end
+            end
+            for id, value in pairs(add) do map[id] = value; carried = carried + 1 end
+        end
+    end
+    return carried
+end
+
 function App:mergeFetched(entry, details, chapters)
     if type(details) == "table" and not details._error then
-        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url" }) do
+        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id" }) do
             if details[k] ~= nil and details[k] ~= "" then entry.manga[k] = details[k] end
         end
     end
@@ -797,13 +875,23 @@ function App:mergeFetched(entry, details, chapters)
         local first_fetch = entry.chapters == nil or entry.fetched == nil or next(entry.fetched) == nil
         entry.fetched = entry.fetched or {}
         local t = now()
+        -- A chapter whose number was already listed under another id (the
+        -- source changed its URLs) is not news.
+        local known_number = {}
+        for _, c in ipairs(entry.chapters or {}) do
+            if tonumber(c.number) then known_number[tonumber(c.number)] = true end
+        end
         for _, chapter in ipairs(chapters) do
             local id = tostring(chapter.id)
             if entry.fetched[id] == nil then
-                entry.fetched[id] = (first_fetch or not entry.favorite) and 0 or t
+                local renamed = tonumber(chapter.number) and known_number[tonumber(chapter.number)]
+                entry.fetched[id] = (first_fetch or not entry.favorite or renamed) and 0 or t
+                if renamed then goto continue end
                 if not first_fetch and entry.favorite then new[#new + 1] = chapter end
             end
+            ::continue::
         end
+        App.carryByNumber(entry, entry.chapters, chapters)
         entry.chapters = chapters
         entry.last_update = t
     end
