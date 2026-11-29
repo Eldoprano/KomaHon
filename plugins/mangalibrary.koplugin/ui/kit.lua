@@ -299,6 +299,17 @@ Kit.TABS = {
 -- Bottom navigation like Mihon. Returns its top y.
 function Kit.Screen:bottomNav(active, on_tab, badges)
     local m = self.m
+    -- Pending extension updates badge the Browse tab on every screen.
+    local ext = self.app and self.app.extensions
+    if ext and ext.updateCount and not (badges and badges.browse) then
+        local ok, n = pcall(ext.updateCount, ext)
+        if ok and n and n > 0 then
+            local copy = {}
+            for k, v in pairs(badges or {}) do copy[k] = v end
+            copy.browse = n
+            badges = copy
+        end
+    end
     local y = m.h - m.nav_h
     self:rect(0, y, m.w, 1, Kit.BLACK)
     local tw = m.w / #Kit.TABS

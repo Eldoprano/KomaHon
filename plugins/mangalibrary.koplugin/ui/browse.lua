@@ -14,6 +14,14 @@ Browse.LANG = LANG
 function Browse:setup()
     self.page = 1
     self.tab = (self.opts and self.opts.tab) or self.app.settings:readSetting("browse_tab") or 1
+    -- Refresh extension server indexes at most every 12 h, only when already
+    -- online (never brings Wi-Fi up).
+    local ext = self.app.extensions
+    if ext and ext.checkUpdates then
+        ext:checkUpdates(function(_, _, _, checked)
+            if checked and not self.closed then self:refresh() end
+        end)
+    end
 end
 
 function Browse:build()
@@ -209,6 +217,7 @@ function Browse:extensionRows()
     end
     local function ext_row(ext)
         local sub = (LANG[ext.lang] or ext.lang or "") .. "  v" .. tostring(ext.version or "?")
+        if ext.has_update and ext.update_version then sub = sub .. " → v" .. tostring(ext.update_version) end
         if ext.origin == "suwayomi" then sub = sub .. " · Suwayomi" end
         if ext.nsfw then sub = sub .. " · 18+" end
         if ext.broken_reason then sub = sub .. " · may be blocked" end
@@ -225,8 +234,28 @@ function Browse:extensionRows()
         return { title = ext.name, subtitle = sub, icon = "extension", button = button,
             cb = function() self:extensionInfo(ext) end }
     end
+    local servers = app.extensions.repos and app.extensions:repos() or {}
+    local active = 0
+    for _, r in ipairs(servers) do if r.enabled then active = active + 1 end end
+    local checked = app.extensions.lastChecked and app.extensions:lastChecked()
+    local sub
+    if #servers == 0 then sub = "None added · host your own (see EXTENSION-SERVER.md)"
+    else
+        sub = active .. " of " .. #servers .. " active"
+        if checked then
+            local age = math.max(0, os.time() - checked)
+            sub = sub .. " · checked " .. (age < 3600 and (math.floor(age / 60) .. " min") or (math.floor(age / 3600) .. " h")) .. " ago"
+        end
+    end
+    rows[#rows + 1] = { title = "Extension servers", subtitle = sub, icon = "public",
+        cb = function() app:open("options", { kind = "repos" }) end }
     if #updates > 0 then
         rows[#rows + 1] = { header = "Updates pending (" .. #updates .. ")" }
+        if #updates > 1 then
+            rows[#rows + 1] = { title = #updates .. " updates", subtitle = "Download all pending updates", icon = "refresh",
+                button = { label = "Update all", style = "filled", cb = function() self:updateAll() end },
+                cb = function() self:updateAll() end }
+        end
         for _, e in ipairs(updates) do rows[#rows + 1] = ext_row(e) end
     end
     if #installed > 0 then
@@ -268,28 +297,64 @@ function Browse:uninstall(ext)
         end)
     end)
 end
+function Browse:updateAll()
+    local app = self.app
+    app.extensions:updateAll(function(errors)
+        self.status = nil
+        if errors and #errors > 0 then app:message("Some updates failed:\n" .. table.concat(errors, "\n")) end
+        if not self.closed then self:refresh() end
+    end, function(i, n, row)
+        self.status = "Updating " .. i .. "/" .. n .. ": " .. tostring(row.name)
+        if not self.closed then self:refresh("partial") end
+    end)
+end
 function Browse:extensionInfo(ext)
     local lines = { ext.name, "Language: " .. (LANG[ext.lang] or ext.lang or "?"),
         "Version: " .. tostring(ext.version or "?"), "Type: " .. (ext.origin or "?") }
+    if ext.bundled_version and ext.bundled_version ~= ext.version then
+        lines[#lines + 1] = "Bundled version: " .. tostring(ext.bundled_version)
+    end
+    if ext.server_version then
+        lines[#lines + 1] = "Server version: " .. tostring(ext.server_version)
+            .. (ext.repo_item and ext.repo_item.repo and ("\n  " .. ext.repo_item.repo) or "")
+    end
     if ext.description then lines[#lines + 1] = "\n" .. ext.description end
     if ext.broken_reason then lines[#lines + 1] = "\nNote: " .. ext.broken_reason end
-    self.app:message(table.concat(lines, "\n"))
+    local text = table.concat(lines, "\n")
+    if ext.repo_installed and (ext.origin == "builtin" or ext.origin == "catalog") then
+        -- A downloaded copy replaces the bundled one; allow going back.
+        return self.app:menu(text, {
+            { text = "Remove downloaded copy (use bundled version)", callback = function()
+                self.app.extensions:removeDownload(ext.id)
+                self.app:loadSources()
+                if not self.closed then self:refresh() end
+            end },
+            { text = "Close" },
+        })
+    end
+    self.app:message(text)
 end
 function Browse:refreshExtensions()
-    self.status = "Checking repositories…"
+    local app = self.app
+    self.status = "Checking extension servers…"
     self:refresh()
-    self.app.extensions:refreshRepos(function(err, errors)
-        self.status = nil
-        if err then self.app:message("Refresh failed: " .. tostring(err))
-        elseif errors and #errors > 0 then self.app:message(table.concat(errors, "\n")) end
-        if not self.closed then self:refresh() end
+    -- Explicit request: bring Wi-Fi up if needed.
+    app:online(function()
+        app.extensions:checkUpdates(function(err, count, errors)
+            self.status = nil
+            if err then app:message("Refresh failed: " .. tostring(err))
+            elseif errors and #errors > 0 then app:message(table.concat(errors, "\n"))
+            elseif count and count > 0 then app:toast(count .. " update(s) available") end
+            if not self.closed then self:refresh() end
+        end, { force = true })
     end)
 end
 function Browse:extensionMenu()
     local app = self.app
     app:menu("Extensions", {
         { text = "Check for updates", callback = function() self:refreshExtensions() end },
-        { text = "Extension repositories", callback = function() app:open("options", { kind = "repos" }) end },
+        { text = "Update all", enabled = app.extensions:updateCount() > 0, callback = function() self:updateAll() end },
+        { text = "Extension servers", callback = function() app:open("options", { kind = "repos" }) end },
         { text = "Suwayomi server", callback = function() app:open("options", { kind = "suwayomi" }) end },
         { text = "Languages", callback = function() app:open("options", { kind = "languages" }) end },
         { text = (app:pref("show_nsfw") and "Hide" or "Show") .. " 18+ sources", callback = function()

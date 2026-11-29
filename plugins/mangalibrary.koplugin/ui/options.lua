@@ -244,27 +244,67 @@ KINDS.settings = function(self, app)
 end
 
 KINDS.repos = function(self, app)
-    local repos = app.settings:readSetting("extension_repos") or {}
-    local rows = { header("Repositories (index.json of Lua adapters)") }
-    for i, url in ipairs(repos) do
-        rows[#rows + 1] = action(url, "Tap to remove", function()
-            app:confirm("Remove repository?\n" .. url, "Remove", function()
-                table.remove(repos, i)
-                app.settings:saveSetting("extension_repos", repos); app:save(); self:refresh()
-            end)
-        end, "extension")
+    local ext = app.extensions
+    local rows = { header("Extension servers") }
+    local function server_sub(r)
+        local st = r.status or {}
+        local parts = { r.enabled and "Active" or "Disabled" }
+        if st.error then parts[#parts + 1] = "error: " .. tostring(st.error):sub(1, 60)
+        elseif st.count then parts[#parts + 1] = st.count .. " extensions" end
+        if st.checked then
+            local age = math.max(0, os.time() - st.checked)
+            parts[#parts + 1] = "checked " .. (age < 3600 and (math.floor(age / 60) .. " min") or (math.floor(age / 3600) .. " h")) .. " ago"
+        end
+        return table.concat(parts, " · ")
     end
-    rows[#rows + 1] = action("Add repository", nil, function()
-        app:input("Repository index URL", "https://", function(url)
-            url = url:match("^%s*(.-)%s*$")
-            if not url:match("^https?://.+") then return app:message("Enter an http(s) URL.") end
-            repos[#repos + 1] = url
-            app.settings:saveSetting("extension_repos", repos); app:save(); self:refresh()
-        end)
+    local servers = ext:repos()
+    for _, r in ipairs(servers) do
+        rows[#rows + 1] = action(r.url, server_sub(r), function()
+            app:menu(r.url, {
+                { text = "Use only this server", enabled = #servers > 1, callback = function()
+                    ext:useOnlyRepo(r.url); self:refresh() end },
+                { text = r.enabled and "Disable" or "Enable", callback = function()
+                    ext:setRepoEnabled(r.url, not r.enabled); self:refresh() end },
+                { text = "Edit address", callback = function()
+                    app:input("Extension server", r.url, function(url)
+                        local added, err = ext:addRepo(url)
+                        if not added then return app:message(err) end
+                        if added ~= r.url then ext:removeRepo(r.url) end
+                        self:refresh()
+                    end)
+                end },
+                { text = "Remove", callback = function()
+                    app:confirm("Remove extension server?\n" .. r.url .. "\nInstalled extensions stay installed.", "Remove", function()
+                        ext:removeRepo(r.url); self:refresh()
+                    end)
+                end },
+            })
+        end, r.enabled and "public" or "extension")
+    end
+    rows[#rows + 1] = action("Add server", "Address of a server (index.json is added if missing)", function()
+        app:input("Extension server address", "https://", function(url)
+            local added, err = ext:addRepo(url)
+            if not added then return app:message(err) end
+            self:refresh()
+        end, { hint = "https://you.github.io/your-repo/" })
     end, "add")
-    rows[#rows + 1] = header("Note")
+    if #servers > 0 then
+        rows[#rows + 1] = action("Check for updates now", nil, function()
+            app:online(function()
+                ext:checkUpdates(function(err, count, errors)
+                    if err then app:message("Check failed: " .. tostring(err))
+                    elseif errors and #errors > 0 then app:message(table.concat(errors, "\n"))
+                    else app:toast((count or 0) .. " update(s) available") end
+                    if not self.closed then self:refresh() end
+                end, { force = true })
+            end)
+        end, "refresh")
+    end
+    rows[#rows + 1] = header("About")
+    rows[#rows + 1] = { title = "Host your own server", subtitle = "Any static web host or GitHub Pages; see EXTENSION-SERVER.md" }
+    rows[#rows + 1] = { title = "Checked every 12 h when Browse opens", subtitle = "Only when Wi-Fi is already on" }
     rows[#rows + 1] = { title = "Mihon APK repos cannot run here.", subtitle = "For those, connect a Suwayomi server." }
-    return "Extension repositories", rows
+    return "Extension servers", rows
 end
 
 KINDS.suwayomi = function(self, app)
@@ -360,6 +400,23 @@ KINDS.data = function(self, app)
         header("Backup (Mihon compatible .tachibk)"),
         action("Create backup", app:downloadDir() .. "/backups", function() app:open("backup", { mode = "create" }) end, "storage"),
         action("Restore backup", "Pick a .tachibk file (e.g. from Mihon)", function() app:open("backup", { mode = "restore" }) end, "history"),
+        header("Move settings to this device"),
+        action("Import settings from a link…", "Settings file or Mihon backup on your own site; shows changes first", function()
+            app:input("Link to the settings file", app.settings:readSetting("config_import_url") or "https://", function(t)
+                t = t:match("^%s*(.-)%s*$")
+                if not t:match("^[Hh][Tt][Tt][Pp][Ss]?://[^%s]+$") then return app:message("Enter an http(s) link.") end
+                app.settings:saveSetting("config_import_url", t); app:save()
+                app:open("backup", { mode = "import", url = t })
+            end, { description = "A raw link to mangalibrary-config.json, a Mihon .tachibk, or a text file holding such a link." })
+        end, "download"),
+        action("Import from a file on this device", "mangalibrary-config.json or a Mihon backup", function()
+            app:open("backup", { mode = "import_file" })
+        end, "folder"),
+        action("Export settings", "Writes mangalibrary-config.json (contains secrets)", function()
+            app:confirm("The exported file contains your SyncYomi API key, tracker logins and server passwords. " ..
+                "Anyone who gets it can use them. Keep it private and delete it after moving it.",
+                "Export", function() app:open("backup", { mode = "export_config" }) end)
+        end, "storage"),
         header("Sync (SyncYomi server)"),
         action("Server URL", sync_cfg.url or "Not set", function()
             app:input("SyncYomi URL", sync_cfg.url or "https://", function(t)

@@ -1,0 +1,60 @@
+name: extension-repo
+
+# Builds the Manga Library extension server (tools/build_extension_repo.py)
+# and publishes it on GitHub Pages. One-time setup in the GitHub repository:
+#   Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+# The server is then at https://<owner>.github.io/<repository>/ ; add that
+# address in the app (Browse -> Extensions -> menu -> Extension servers).
+# See plugins/mangalibrary.koplugin/EXTENSION-SERVER.md.
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - 'plugins/mangalibrary.koplugin/catalog/**'
+      - 'plugins/mangalibrary.koplugin/sources/**'
+      - 'tools/build_extension_repo.py'
+      - '.github/workflows/extension-repo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: extension-repo-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Build extension server
+        run: |
+          python3 tools/build_extension_repo.py _site --name "${{ github.repository_owner }} Manga Library extensions"
+          # Determinism check: a second build must not change anything.
+          python3 tools/build_extension_repo.py _site_check --name "${{ github.repository_owner }} Manga Library extensions"
+          diff -r _site _site_check
+          rm -rf _site_check
+          python3 -c "import json; d=json.load(open('_site/index.json')); print(len(d), 'extensions')"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
