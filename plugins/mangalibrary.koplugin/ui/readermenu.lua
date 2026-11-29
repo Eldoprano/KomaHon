@@ -79,18 +79,18 @@ function ReaderMenu:build()
     self:hit(0, 0, m.w, m.h, function() self:dismiss() end)
 
     -- Top bar.
-    local top_h = S(64)
+    local top_h = S(72)
     self:rect(0, 0, m.w, top_h, Kit.WHITE)
     self:rect(0, top_h - 1, m.w, 1, Kit.GRAY)
-    self:icon("back", m.pad, math.floor((top_h - m.icon) / 2), m.icon)
-    self:hit(0, 0, m.icon + 2 * m.pad, top_h, act(self, "back"))
-    local tx = m.icon + 2 * m.pad
-    local tw = m.w - tx - m.icon - 3 * m.pad
-    self:text(self.title or "", tx, S(9), tw, { size = 17, bold = true })
-    self:text(self.subtitle or "", tx, S(35), tw, { size = 13, color = Kit.DARK })
-    local bx = m.w - m.pad - m.icon
+    self:icon("back", m.edge, math.floor((top_h - m.icon) / 2), m.icon)
+    self:hit(0, 0, m.icon + m.edge + m.pad, top_h, act(self, "back"))
+    local tx = m.icon + m.edge + m.pad
+    local tw = m.w - tx - m.icon - m.edge - 2 * m.pad
+    self:text(self.title or "", tx, S(13), tw, { size = 17, bold = true })
+    self:text(self.subtitle or "", tx, S(39), tw, { size = 13, color = Kit.DARK })
+    local bx = m.w - m.edge - m.icon
     self:icon(self.bookmarked and "bookmark" or "bookmark_border", bx, math.floor((top_h - m.icon) / 2), m.icon)
-    self:hit(bx - m.pad, 0, m.icon + 2 * m.pad, top_h, act(self, "bookmark"))
+    self:hit(bx - m.pad, 0, m.w - bx + m.pad, top_h, act(self, "bookmark"))
 
     -- Bottom bar: chapter navigation and page slider, then the settings row.
     local row1, row2 = S(64), S(74)
@@ -100,9 +100,9 @@ function ReaderMenu:build()
     self:rect(0, by, m.w, bottom_h, Kit.WHITE)
     self:rect(0, by, m.w, 1, Kit.GRAY)
     local btn_w = S(86)
-    self:button("‹ Prev", m.pad, by + S(12), btn_w, S(40), act(self, "prev"))
-    self:button("Next ›", m.w - m.pad - btn_w, by + S(12), btn_w, S(40), act(self, "next"))
-    local sx, sw = m.pad * 2 + btn_w, m.w - 4 * m.pad - 2 * btn_w
+    self:button("‹ Prev", m.edge, by + S(12), btn_w, S(40), act(self, "prev"))
+    self:button("Next ›", m.w - m.edge - btn_w, by + S(12), btn_w, S(40), act(self, "next"))
+    local sx, sw = m.edge + m.pad + btn_w, m.w - 2 * m.edge - 2 * m.pad - 2 * btn_w
     local total = math.max(1, self.total or 1)
     local page = math.max(1, math.min(self.page or 1, total))
     local line_y = by + S(38)

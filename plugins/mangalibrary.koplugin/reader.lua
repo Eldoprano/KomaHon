@@ -194,10 +194,12 @@ function Reader.open(path, member)
         return false, err or ("Chapter not found in volume: " .. member)
     end
     local ReaderUI = require("apps/reader/readerui")
-    ReaderUI:showReader(path, nil, nil, nil, function(ui)
+    -- Seamless: no "Opening file '…'" popup; full refresh once configured.
+    ReaderUI:showReader(path, nil, true, nil, function(ui)
         -- after_open_callback runs inside ReaderUI:init(), before .instance is
         -- assigned; KOReader invokes it as a method, passing the live reader.
         Reader.configure(ui, page)
+        require("ui/uimanager"):setDirty(nil, "full")
     end)
     return true
 end

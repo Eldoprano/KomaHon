@@ -34,8 +34,12 @@ function Reading.open(app, entry, chapter, record)
         end)
         return true
     end
-    ReaderUI:showReader(record.path, nil, nil, nil, function(ui)
+    -- Seamless: no "Opening file '…'" popup. That also skips the full
+    -- refresh, so ask for one once the page is configured (no ghosting
+    -- from the manga screen).
+    ReaderUI:showReader(record.path, nil, true, nil, function(ui)
         Reading.configure(app, ui, page or resume)
+        UIManager:setDirty(nil, "full")
     end)
     return true
 end

@@ -44,7 +44,9 @@ function Kit.metrics()
     return {
         w = w, h = h,
         pad = S(12), gap = S(8),
-        top_h = S(50), nav_h = S(58), tab_h = S(40), row_h = S(58),
+        -- Bars are tall and keep their buttons off the screen edges: the
+        -- bezel of e-readers makes taps right at the edge hard.
+        top_h = S(62), nav_h = S(72), tab_h = S(40), row_h = S(58), edge = S(18),
         icon = S(26), small_icon = S(20),
     }
 end
@@ -257,7 +259,7 @@ end
 function Kit.Screen:topBar(opts)
     local m = self.m
     local h = m.top_h
-    local x = m.pad
+    local x = m.edge
     if opts.selection then
         self:rect(0, 0, m.w, h, Kit.BLACK)
     end
@@ -272,12 +274,13 @@ function Kit.Screen:topBar(opts)
     local tw = m.w - x - actions_w - m.pad
     local color = opts.selection and Kit.WHITE or Kit.BLACK
     if opts.subtitle then
-        self:text(opts.title, x, S(6), tw, { size = 19, bold = true, color = color })
-        self:text(opts.subtitle, x, S(29), tw, { size = 12, color = opts.selection and Kit.WHITE or Kit.DARK })
+        local dy = math.floor((h - S(50)) / 2)
+        self:text(opts.title, x, dy + S(6), tw, { size = 19, bold = true, color = color })
+        self:text(opts.subtitle, x, dy + S(29), tw, { size = 12, color = opts.selection and Kit.WHITE or Kit.DARK })
     else
         self:text(opts.title, x, 0, tw, { size = 20, bold = true, h = h, color = color })
     end
-    local ax = m.w - m.pad - m.icon
+    local ax = m.w - m.edge - m.icon
     for i = #actions, 1, -1 do
         local action = actions[i]
         if action.label then
@@ -324,13 +327,13 @@ function Kit.Screen:bottomNav(active, on_tab, badges)
         local is_active = tab.id == active
         local isz = m.small_icon + S(2)
         if is_active then
-            self:rrect(math.floor(x + tw / 2 - isz * 1.3), y + S(5), math.floor(isz * 2.6), isz + S(6), Kit.LIGHT, S(14))
+            self:rrect(math.floor(x + tw / 2 - isz * 1.3), y + S(9), math.floor(isz * 2.6), isz + S(6), Kit.LIGHT, S(14))
         end
-        self:icon(tab.icon, math.floor(x + (tw - isz) / 2), y + S(8), isz)
-        self:text(tab.label, x, y + S(8) + isz + S(3), math.floor(tw), { size = 11, bold = is_active, align = "center" })
+        self:icon(tab.icon, math.floor(x + (tw - isz) / 2), y + S(12), isz)
+        self:text(tab.label, x, y + S(12) + isz + S(3), math.floor(tw), { size = 11, bold = is_active, align = "center" })
         local badge = badges and badges[tab.id]
         if badge and badge ~= 0 then
-            self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.4), y + S(3), true)
+            self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.4), y + S(7), true)
         end
         self:hit(x, y, math.ceil(tw), m.nav_h, function()
             -- Tapping the active tab again (within a second) is Mihon's

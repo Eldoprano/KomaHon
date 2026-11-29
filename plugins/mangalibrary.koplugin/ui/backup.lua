@@ -79,7 +79,7 @@ function BackupScreen:build()
     if text == "" then text = "Working…" end
     self:textbox(text, m.pad, y + m.pad, m.w - 2 * m.pad, m.h - y - 2 * m.pad - S(60), { size = 14 })
     if self.done then
-        self:button("Done", m.pad, m.h - S(56), m.w - 2 * m.pad, S(44), function() app:pop() end, "filled")
+        self:button("Done", m.edge, m.h - S(64), m.w - 2 * m.edge, S(44), function() app:pop() end, "filled")
     end
 end
 
@@ -217,15 +217,15 @@ function BackupScreen:buildConfirm(y)
     local CI = dofile(app.HERE .. "configimport.lua")
     local text = "This will change:\n\n" .. CI.summaryText(self.pending.summary)
     self:textbox(text, m.pad, y + m.pad, m.w - 2 * m.pad, m.h - y - 2 * m.pad - S(60), { size = 14 })
-    local bw = math.floor((m.w - 3 * m.pad) / 2)
-    self:button("Cancel", m.pad, m.h - S(56), bw, S(44), function()
+    local bw = math.floor((m.w - 2 * m.edge - m.pad) / 2)
+    self:button("Cancel", m.edge, m.h - S(64), bw, S(44), function()
         self.pending = nil
         self:say("Nothing was changed.")
         self.done = true
         if not self.closed then self:refresh() end
     end)
     if self.pending.summary.changes > 0 then
-        self:button("Apply", 2 * m.pad + bw, m.h - S(56), bw, S(44), function() self:applyImport() end, "filled")
+        self:button("Apply", m.w - m.edge - bw, m.h - S(64), bw, S(44), function() self:applyImport() end, "filled")
     end
 end
 

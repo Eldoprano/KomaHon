@@ -114,7 +114,7 @@ function MangaScreen:build()
                 { icon = "menu", cb = function() self:overflow() end },
             } }
     end
-    local bottom_h = S(60)
+    local bottom_h = S(74)
     local pager_h = S(36)
     local list_bottom = m.h - bottom_h - pager_h
     local chapters = self:chapters()
@@ -203,7 +203,7 @@ function MangaScreen:build()
     elseif entry.chapters and #entry.chapters > 0 then label = "All chapters read"
     end
     if label then
-        self:button(label, m.pad, by + S(9), m.w - 2 * m.pad, bottom_h - S(18), function()
+        self:button(label, m.edge, by + S(10), m.w - 2 * m.edge, bottom_h - S(28), function()
             if next_chapter then app:openChapter(entry, next_chapter) end
         end, next_chapter and "filled" or "outline", next_chapter and "play" or nil)
     end

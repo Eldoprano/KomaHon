@@ -40,15 +40,63 @@ function Manga:init()
     end
     -- Compatibility for older callers/tests.
     self.sources, self.queue, self.library = self.app.sources, self.app.queue, self.app.library
+    self:moveSleepMessage()
     local is_reader = self.ui and self.ui.document ~= nil
     if is_reader then return end
-    if Reading.restore(self.app) then return end
+    if Reading.restore(self.app) then return self:guardFileManager() end
     local forced = os.getenv("MANGA_LIBRARY_START") == "1"
     if forced or (not boot.started and self.app:pref("start_in_manga")) then
         boot.started = true
+        self:guardFileManager()
         UIManager:nextTick(function() self.app:home() end)
     end
     boot.started = true
+end
+
+-- KOReader writes "Sleeping" (and "Powered off") in the middle of the screen,
+-- over the page left on the e-ink display. Once, move it to the bottom edge
+-- and give it a face. Only values still at KOReader's defaults change; its
+-- sleep screen settings can change them again afterwards.
+local SLEEP_MESSAGES = {
+    screensaver_message = "Sleeping  (－ω－) zzZ",
+    poweroff_screensaver_message = "Powered off  (｡•́︿•̀｡)",
+    reboot_screensaver_message = "Rebooting  (・ω・)ノ",
+}
+function Manga:moveSleepMessage()
+    local settings = self.app and self.app.settings
+    if not settings or settings:isTrue("sleep_message_moved") then return end
+    local key = "screensaver_message_vertical_position"
+    local current = G_reader_settings:readSetting(key)
+    if current == nil or current == 50 then G_reader_settings:saveSetting(key, 3) end
+    local custom = G_reader_settings:readSetting("screensaver_message")
+    if custom == nil or custom == "Sleeping" then
+        for k, text in pairs(SLEEP_MESSAGES) do
+            if G_reader_settings:hasNot(k) then G_reader_settings:saveSetting(k, text) end
+        end
+    end
+    settings:saveSetting("sleep_message_moved", true)
+end
+
+-- The file browser comes up for a moment before the manga screens cover it
+-- (start-up, leaving a chapter), and is never drawn. Taps queued meanwhile
+-- (a slow close, impatient tapping) would land on its undrawn title-bar
+-- buttons, which crashes KOReader (IconButton: image.dimen is nil). Swallow
+-- taps until a manga screen is up again.
+function Manga:guardFileManager()
+    local fm, app = self.ui, self.app
+    if not fm or fm._mangalibrary_guarded then return end
+    fm._mangalibrary_guarded = true
+    app.fm_guard = true
+    local handleEvent = fm.handleEvent
+    fm.handleEvent = function(widget, event)
+        -- App:_show lifts the guard shortly after a manga screen is up.
+        if app.fm_guard and event and event.handler == "onGesture" then return true end
+        return handleEvent(widget, event)
+    end
+    -- Never leave the browser dead if no manga screen comes up.
+    UIManager:scheduleIn(5, function()
+        if not app:top() then app.fm_guard = false end
+    end)
 end
 
 function Manga:addToMainMenu(items)

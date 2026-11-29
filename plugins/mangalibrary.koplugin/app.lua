@@ -1052,13 +1052,11 @@ function App:autoSync(reason)
     self.last_sync_attempt = os.time()
     local function go()
         self:syncNow(function(err, stats)
-            if err then
-                if err ~= "offline" then self:toast("Sync failed: " .. tostring(err):sub(1, 80)) end
-                return
+            -- Background sync stays quiet when it works. A failure is shown,
+            -- but never on top of a page being read.
+            if err and err ~= "offline" and not self.reading then
+                self:toast("Sync failed: " .. tostring(err):sub(1, 80))
             end
-            local changed = stats and ((tonumber(stats.updated) or 0) + (tonumber(stats.added) or 0)
-                + (tonumber(stats.chapters) or 0))
-            if changed and changed > 0 then self:toast("Synced with SyncYomi") end
         end, { silent = true })
     end
     -- Offline use is normal: never ask for Wi-Fi just to sync.
