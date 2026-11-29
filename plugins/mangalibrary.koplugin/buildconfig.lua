@@ -11,4 +11,9 @@ return {
     -- e.g. "https://example.org/api/hub/public/logs". HTTPS only. Left empty,
     -- Settings -> Send logs says this build has no log server.
     log_url = nil,
+    -- "Log in with your phone" for AniList and MyAnimeList (a QR code, no
+    -- client ID to set up): the login relay of a komahon-backend server, e.g.
+    -- "https://example.org/api/komahon/login". Left empty, only the manual
+    -- login (own client ID, paste the code) is offered.
+    login_url = nil,
 }

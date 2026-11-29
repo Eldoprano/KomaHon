@@ -8,8 +8,8 @@ status mappings, score formats, login flows) follows Mihon's
 
 | id             | File                        | Login                           | Statuses | Score                        | Dates | Remove |
 |----------------|-----------------------------|---------------------------------|----------|------------------------------|-------|--------|
-| `anilist`      | `trackers/anilist.lua`      | token paste (own API client)    | 6        | user's AniList `scoreFormat` | yes   | yes    |
-| `mal`          | `trackers/myanimelist.lua`  | OAuth PKCE code (own client ID) | 6        | 0–10                         | yes   | yes    |
+| `anilist`      | `trackers/anilist.lua`      | phone (QR), or token paste (own API client) | 6        | user's AniList `scoreFormat` | yes   | yes    |
+| `mal`          | `trackers/myanimelist.lua`  | phone (QR), or OAuth PKCE code (own client ID) | 6        | 0–10                         | yes   | yes    |
 | `kitsu`        | `trackers/kitsu.lua`        | e-mail + password               | 6        | user's Kitsu rating system   | yes   | yes    |
 | `mangaupdates` | `trackers/mangaupdates.lua` | username + password             | 5 lists  | 0, 1.0–10.0                  | no    | yes    |
 | `shikimori`    | `trackers/shikimori.lua`    | OAuth code (own app, oob)       | 6        | 0–10                         | no    | yes    |
@@ -160,7 +160,39 @@ For each linked and logged-in tracker, when chapter `n` is finished:
 
 Scores are never changed automatically. One failing service does not stop the others.
 
-## Logging in on a Kobo
+## Logging in with your phone (AniList, MyAnimeList)
+
+When the build has a login relay (`login_url` in `buildconfig.local.lua`, see
+`buildconfig.lua`), **Log in** opens this way first:
+
+1. The e-reader asks the relay for a session (Wi-Fi is turned on if needed) and
+   shows a QR code, the address to type instead (`example.org/api/komahon/login`),
+   and a short code like `ABCD-EFGH`.
+2. The user scans the QR code with the phone camera. The relay sends the phone to
+   AniList / MyAnimeList with the server's own registered app; the user logs in and
+   allows access.
+3. The relay exchanges the code (with its client secret, or PKCE for MAL) and keeps the
+   token for that session. The e-reader polls every 3 s and picks it up once; the relay
+   deletes it in the same step. The e-reader then checks it against the tracker's API
+   (`T.login` for AniList, `T.loginWithTokens` for MAL) and stores the same
+   `settings.trackers[id]` table as a manual login, plus `via_relay = true`.
+
+No client ID, nothing to paste. The relay is komahon-backend's `login/` part (PocketBase
+hooks): sessions and tokens live only in its memory for at most 10 minutes, nothing is
+written to disk or its request log, and no IP address is stored. MAL tokens are renewed
+on the device as before: the relay hands over its client ID (MAL "other" apps have no
+secret). AniList tokens last a year, then the user logs in again.
+
+On the device each round of polling is one background job (one fork) of 30 s
+(`Login.ROUND_SECONDS`); between rounds the status line updates ("Waiting for your
+phone…", "Phone connected…", minutes left). Cancel, back, or **Other ways to log in**
+stop it. Standby is blocked while waiting. Failures ("not set up on this server",
+cancelled on the phone, expired code) show a **Try again** button.
+
+Code: `trackers/relay.lua` (client, no UI) and `ui/tracker_login.lua`. Without a relay,
+and for the other trackers, the screen is the manual login below.
+
+## Logging in on a Kobo (manual)
 
 Long tokens and codes cannot be typed on e-ink. Two ways around that:
 
@@ -279,7 +311,20 @@ cd ~/Projects/koreader-refs/runtime/lib/koreader && MANGA_REPO=$REPO SDL_VIDEODR
 Files: `trackers.lua` (registry, interface conformance, the auto-update rule, bind,
 migration, USB files), `trackers_anilist.lua`, `trackers_mal.lua`,
 `trackers_kitsu.lua`, `trackers_mangaupdates.lua`, `trackers_optional.lua`
-(Shikimori and Bangumi). The shared mock is `trackers_mock.lua`.
+(Shikimori and Bangumi), `trackers_relay.lua` (phone login client: start, polling
+rounds, failures, AniList/MAL logins from relayed tokens, MAL renewal) and
+`tracker_login_ui.lua` (the login screen with a mocked relay: QR drawn, status line,
+login saved, other logins untouched, cancel, failures, manual fallback). The shared
+mock is `trackers_mock.lua`.
+
+The phone login end to end (not part of run.py) runs a temp PocketBase with
+komahon-backend's relay hooks, a mock AniList/MAL, a scripted phone, and the plugin's
+real HTTP client in the KOReader runtime:
+
+```sh
+timeout 180 python3 tools/manga-tests/relay_e2e.py ~/Projects/koreader-refs/runtime/lib/koreader \
+  /path/to/pocketbase-0.30 ~/Projects/komahon-backend
+```
 
 The live check is not part of run.py. It makes 13 requests, at most 18, in at most
 150 s, with 1.5 s gaps, and needs no account:

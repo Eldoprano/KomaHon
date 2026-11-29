@@ -27,7 +27,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
 | `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server (komahon-backend) returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
 | `buildconfig.lua` | Build settings (the log server URL). Your values go in the untracked `buildconfig.local.lua`; never commit server names. |
-| `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. |
+| `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. `trackers/relay.lua` is the phone login (QR code) client for komahon-backend's login relay (`login_url` in `buildconfig.local.lua`); see TRACKING.md. |
 
 UI (`ui/`): `kit.lua` is the immediate-mode UI kit; every other file is one
 screen (`library`, `updates`, `history`, `browse`, `source`, `globalsearch`,
@@ -75,11 +75,14 @@ Environment variables the plugin reads:
   asks for Wi-Fi.
 - `MANGA_LIBRARY_START=1`: open the Library tab on start (set by the
   NickelMenu launcher).
+- `MANGA_LIBRARY_LOGIN_URL`: phone login relay address, wins over
+  `login_url` in the build config (`http://127.0.0.1…` is allowed for tests).
 
 Live tests are not part of `run.py` and need network or servers. Read each
 file's header first: `sync_live.lua`, `suwayomi_live.lua`, `live_smoke.lua`,
 `live_catalog.lua`, `trackers_live.lua`, `logreport_live.lua` (uploads one
-test log to the real log server).
+test log to the real log server), `relay_e2e.py` (phone login against a temp
+local PocketBase with komahon-backend's relay hooks; see TRACKING.md).
 
 After changing a catalog source, bump its version and regenerate the index:
 `./luajit -lsetupkoenv tools/manga-tests/gen_catalog_index.lua <repo>` (from
@@ -97,6 +100,7 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
   `shot(name)`. PNGs go to `tools/manga-tests/shots/` (untracked).
 - Scenarios: `scenario_screens.lua` (all main screens, synthetic library),
   `scenario_reader.lua` (reader loop, transition page, reader menu),
+  `scenario_phone_login.lua` (phone login screens; set `MANGA_LIBRARY_LOGIN_URL`),
   `scenario_backup.lua`, `scenario_ext.lua`, `scenario_tracking.lua`,
   `scenario_live.lua` (live MangaDex browse, download, read),
   `scenario_readme.lua` (README shots with real covers).

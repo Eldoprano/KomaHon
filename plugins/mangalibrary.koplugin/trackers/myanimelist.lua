@@ -125,6 +125,20 @@ function T.login(http, cfg, input)
     return creds
 end
 
+-- Phone login (trackers/relay.lua): the relay exchanged the code with its own
+-- registered client and hands over the tokens plus that client's id, which
+-- renewing the token needs (MAL "other" apps have no secret).
+function T.loginWithTokens(http, data)
+    if type(data) ~= "table" or not C.str(data.access_token) then C.fail(T.name, "login was not confirmed") end
+    local creds = { client_id = client_id({ client_id = C.str(data.client_id) }), via_relay = true }
+    apply_tokens(creds, data)
+    local user = C.call(http, { name = T.name, url = API .. "/users/@me", user_agent = false,
+        headers = { Authorization = "Bearer " .. creds.token } })
+    creds.username = type(user) == "table" and C.str(user.name) or nil
+    creds.user_id = type(user) == "table" and C.int(user.id) or nil
+    return creds
+end
+
 function T.refresh(http, creds)
     if not C.str(creds.refresh_token) then C.fail(T.name, "login expired; log in again") end
     local ok, data = pcall(token_request, http, creds,
