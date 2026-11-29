@@ -116,7 +116,7 @@ function Reading.showMenu(app, ui)
             local items = {}
             for _, key in ipairs({ "ltr", "rtl", "vertical", "webtoon" }) do
                 items[#items + 1] = { text = (key == mode and "✓ " or "") .. MODE_LABELS[key], callback = function()
-                    entry.viewer = key; app:save()
+                    entry.viewer = key; app:save(entry)
                     reconfigure(app, ui, entry)
                 end }
             end
@@ -258,7 +258,7 @@ function Reading.menuItems(app, ui)
     local function mode_item(mode, label)
         return { text = label, checked_func = function() return (entry.viewer or app:pref("reader_mode")) == mode end,
             callback = function()
-                entry.viewer = mode; app:save()
+                entry.viewer = mode; app:save(entry)
                 Reading.applyMode(app, ui, entry)
                 local Reader2 = dofile(HERE .. "reader.lua")
                 Reader2.configure(ui, nil, Reading.readerOpts(app, mode, ui))

@@ -9,6 +9,8 @@ local UIManager = require("ui/uimanager")
 local DataStorage = require("datastorage")
 os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua"); os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua.old")
 os.execute("rm -rf '" .. DataStorage:getSettingsDir() .. "/mangalibrary-chapters'")
+os.execute("rm -rf '" .. DataStorage:getSettingsDir() .. "/mangalibrary-library'")
+local lfs = require("libs/libkoreader-lfs")
 local Manga = dofile(root .. "/plugins/mangalibrary.koplugin/main.lua")
 local registered
 local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function(_, v) registered = v end } } }
@@ -106,8 +108,40 @@ check(app:jobFor(entry, "3").status == "cancelled", "job lookup")
 -- Saves: chapters live in per-manga files, the settings file stays small,
 -- and a reload brings both back.
 app:flush()
-local stored = require("luasettings"):open(app.settings.file):readSetting("library")[app:entryKey(entry)]
-check(stored.chapters == nil and entry.chapters and #entry.chapters >= 3, "chapters kept out of the settings file")
+check(require("luasettings"):open(app.settings.file):readSetting("library") == nil, "library kept out of the settings file")
+local entry_path = app:libraryDir() .. "/" .. require("ffi/sha2").md5(app:entryKey(entry)) .. ".lua"
+local rec = dofile(entry_path)
+local stored = rec.entry
+check(rec.key == app:entryKey(entry) and stored.chapters == nil and entry.chapters and #entry.chapters >= 3,
+    "one file per manga, chapters kept out of it")
+-- Only the manga that changed is rewritten.
+local other_key
+for k in pairs(app.library) do if k ~= app:entryKey(entry) then other_key = k; break end end
+local other_path = other_key and (app:libraryDir() .. "/" .. require("ffi/sha2").md5(other_key) .. ".lua")
+local other_mtime = other_path and lfs.attributes(other_path, "modification")
+local before_text = app.entry_saved[app:entryKey(entry)]
+app:recordHistory(entry, entry.chapters[1].id, 3)
+app:flush()
+check(app.entry_saved[app:entryKey(entry)] ~= before_text and dofile(entry_path).entry.history.page == 3,
+    "progress written to that manga's file")
+check(not other_path or lfs.attributes(other_path, "modification") == other_mtime, "other manga untouched")
+-- A fresh load reads the per-manga files back.
+local saved_library = app.library
+app:loadLibrary()
+local reloaded = app.library[app:entryKey(entry)]
+check(reloaded and reloaded.history and reloaded.history.page == 3, "library reloads from its files")
+local saved_entry_text = app.entry_saved
+-- Older versions kept the library inside the settings file: it moves out.
+app.settings:saveSetting("library", { ["mangadex:legacy-1"] = { source = "mangadex", favorite = true,
+    manga = { id = "legacy-1", title = "Legacy" }, read = { c1 = true } } })
+app:loadLibrary()
+app:flush()
+local legacy_file = app:libraryDir() .. "/" .. require("ffi/sha2").md5("mangadex:legacy-1") .. ".lua"
+check(app.settings:readSetting("library") == nil and lfs.attributes(legacy_file, "mode") == "file"
+    and dofile(legacy_file).entry.read.c1, "old settings-file library migrated to per-manga files")
+os.remove(legacy_file)
+-- Put the live table back: the download queue holds a reference to it.
+app.library, app.entry_saved = saved_library, saved_entry_text
 local saved_chapters = entry.chapters
 entry.chapters = nil
 app:loadChapterFiles()

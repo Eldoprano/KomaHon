@@ -259,6 +259,7 @@ progress("PASS Mihon backup settings extraction")
 -- --------------------------------------------------------- app + UI flow
 os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua"); os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua.old")
 os.execute("rm -rf '" .. DataStorage:getSettingsDir() .. "/mangalibrary-chapters'")
+os.execute("rm -rf '" .. DataStorage:getSettingsDir() .. "/mangalibrary-library'")
 local Manga = dofile(HERE .. "main.lua")
 local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function() end } } }
 local app = plugin.app
@@ -299,8 +300,12 @@ check(contains(summary.lines, "Library: 1 manga %(1 new%), 2 categories, 1 chapt
 check(contains(summary.lines, "Enable sources: Flame Comics"), "summary sources")
 check(contains(summary.warnings, "sources not available"), "unknown source noted")
 check(app.settings:readSetting("syncyomi") == nil and not app.library["flamecomics:123"], "nothing applied before confirm")
+local real_sync, synced_after_import = app.syncNow, false
+app.syncNow = function(_, cb) synced_after_import = true; if cb then cb(nil, { added = 1 }) end end
 screen:applyImport()
+app.syncNow = real_sync
 UIManager:forceRePaint()
+check(synced_after_import, "importing a SyncYomi login syncs right away")
 no_secrets(table.concat(screen.log, "\n"), "apply report")
 local sy = app.settings:readSetting("syncyomi")
 check(sy and sy.url == "https://sync.example.org" and sy.api_key == API_KEY, "SyncYomi applied")

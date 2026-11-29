@@ -40,6 +40,20 @@ local function log(fmt, ...)
     io.stdout:flush()
 end
 
+-- Progress for the UI: the sync runs in a child process, so the current
+-- step goes to a small file the parent polls (Sync.progress_path).
+local function step(text)
+    log("step: %s", text)
+    if not Sync.progress_path then return end
+    local f = io.open(Sync.progress_path .. ".part", "w")
+    if f then
+        f:write(text)
+        f:close()
+        os.rename(Sync.progress_path .. ".part", Sync.progress_path)
+    end
+end
+Sync.step = step
+
 local function json_encode(value)
     local ok, json = pcall(require, "dkjson")
     if ok then return json.encode(value) end
@@ -830,12 +844,15 @@ function Sync.mergeLibrary(library, categories, remote, state, opts)
 end
 
 local function v1_round(self, library, categories, now)
+    step("Preparing your library")
     local localb = Sync.buildBackup(library, categories, self.state,
         { all = self.all_entries, foreign = self.foreign })
+    step("Downloading the library from the server")
     local remote, etag, status = self:pull()
     log("pulled remote data: %s (%d manga)", status, remote and #(remote.backupManga or {}) or 0)
     local merged, mstats = localb, {}
     if remote then
+        step(string.format("Merging %d manga from the server", #(remote.backupManga or {})))
         merged, mstats = Sync.merge(localb, remote, { last_sync_ms = self.state.last_sync_ms })
     end
     -- Safety net: an upload should never silently drop manga the server has.
@@ -848,6 +865,7 @@ local function v1_round(self, library, categories, now)
     end
     local ok, result = true, etag
     if #(merged.backupManga or {}) > 0 or #(merged.backupCategories or {}) > 0 then
+        step(string.format("Uploading %d manga", merged_n))
         ok, result = self:push(merged, etag)
     end
     if ok then self.state.server_manga = merged_n end
@@ -859,6 +877,7 @@ end
 function Sync:syncNow(library, categories)
     library, categories = library or {}, categories or {}
     local started = self.now()
+    step("Connecting to the server")
     self:reportEvent("SYNC_STARTED")
     local ok, result = pcall(function()
         Sync.stamp(library, categories, self.state, started)
@@ -873,6 +892,7 @@ function Sync:syncNow(library, categories)
             local pending = {}
             for i, uid in ipairs(self.state.pending_deleted_categories) do pending[i] = uid end
             log("v2 merge: %s upload, %d manga", full and "full" or "delta", #localb.backupManga)
+            step(string.format("Exchanging %d manga with the server", #localb.backupManga))
             local remote, cursor, changed, full_req = self:mergeV2(localb, full, pending)
             self.state.cursor, self.state.full_requested = cursor, full_req
             if full then self.state.last_full = started end
@@ -906,6 +926,7 @@ function Sync:syncNow(library, categories)
             stats.pushed, stats.etag = pushed, pushed and info or nil
             stats.uploaded = #(merged.backupManga or {})
             if remote then
+                step("Updating the library on this device")
                 local a = Sync.apply(library, categories, merged, self.state, {
                     resolve_source = self.resolve_source, suwayomi_fallback = self.suwayomi_fallback,
                     foreign = self.foreign })

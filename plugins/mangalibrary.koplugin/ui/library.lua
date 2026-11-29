@@ -17,12 +17,13 @@ function Library:categoryTabs()
     local app = self.app
     local tabs = {}
     local counts = app:pref("show_category_counts")
-    local uncategorized = #app:favorites("")
-    if uncategorized > 0 or #app.categories == 0 then
-        tabs[#tabs + 1] = { label = "Default", key = "", count = counts and uncategorized or nil }
+    -- Counts follow the active filters and search, as in Mihon.
+    local uncategorized = app:favorites("")
+    if #uncategorized > 0 or #app.categories == 0 then
+        tabs[#tabs + 1] = { label = "Default", key = "", count = counts and #self:filtered(uncategorized) or nil }
     end
     for _, name in ipairs(app.categories) do
-        tabs[#tabs + 1] = { label = name, key = name, count = counts and #app:favorites(name) or nil }
+        tabs[#tabs + 1] = { label = name, key = name, count = counts and #self:filtered(app:favorites(name)) or nil }
     end
     return tabs
 end
@@ -33,9 +34,8 @@ local function latest_upload(entry)
     return best
 end
 
-function Library:entries(category)
+function Library:filtered(list)
     local app = self.app
-    local list = app:favorites(category)
     local filter = app:pref("library_filter") or {}
     local query = self.query and self.query:lower()
     local out = {}
@@ -50,6 +50,12 @@ function Library:entries(category)
         if ok and filter.completed and entry.manga.status ~= "completed" then ok = false end
         if ok then out[#out + 1] = entry end
     end
+    return out
+end
+
+function Library:entries(category)
+    local app = self.app
+    local out = self:filtered(app:favorites(category))
     local sort, desc = app:pref("library_sort"), app:pref("library_sort_desc")
     local function title(e) return (e.manga.title or ""):lower() end
     local keyfn = ({

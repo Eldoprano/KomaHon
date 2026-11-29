@@ -274,7 +274,11 @@ function BackupScreen:applyImport()
     if ok then
         self:say("Imported.\n\n" .. table.concat(report, "\n"))
         if app:syncConfigured() and pending.parsed.config and pending.parsed.config.syncyomi then
-            self:say("\nUse Sync now (Data and storage) to fetch your library from the server.")
+            -- Fetch the library right away instead of sending the user to Sync now.
+            self:say("")
+            self.done = true
+            self.result = report
+            return self:sync()
         end
     else
         self:say("Import failed:\n" .. tostring(report))
@@ -306,6 +310,17 @@ function BackupScreen:exportConfig()
     if not self.closed then self:refresh() end
 end
 
+-- Live sync step (App:syncNow polls the job's progress file).
+function BackupScreen:onAppChanged(reason)
+    if reason == "sync_progress" and self.progress_line and self.app.sync_status then
+        local secs = os.time() - (self.app.sync_started or os.time())
+        self.log[self.progress_line] = self.app.sync_status .. "… (" .. secs .. " s)"
+        if not self.closed then self:refresh() end
+    elseif not self.closed and not self.hidden_by_push then
+        self:refresh()
+    end
+end
+
 function BackupScreen:sync()
     local app = self.app
     if not app:syncConfigured() then
@@ -315,16 +330,25 @@ function BackupScreen:sync()
     end
     self.busy = true
     self:say("Syncing with " .. app:syncConfigured().url .. "…")
+    self.progress_line = #self.log + 1
+    self:say("Starting")
     app:syncNow(function(err, stats)
+        self.progress_line = nil
         if err then
             self:say("Sync failed:\n" .. tostring(err))
         else
-            local parts = {}
-            for k, v in pairs(stats or {}) do
-                if type(v) ~= "table" then parts[#parts + 1] = k .. ": " .. tostring(v) end
+            stats = stats or {}
+            local n = function(k) return tonumber(stats[k]) or 0 end
+            local lines = { "Sync complete." }
+            if n("added") > 0 then lines[#lines + 1] = n("added") .. " manga added to this device" end
+            if n("updated") > 0 then lines[#lines + 1] = n("updated") .. " manga updated from the server" end
+            if n("chapters") > 0 then lines[#lines + 1] = n("chapters") .. " chapters with new progress" end
+            if stats.uploaded then lines[#lines + 1] = n("uploaded") .. " manga on the server" end
+            if n("unresolved") > 0 then
+                lines[#lines + 1] = n("unresolved") .. " manga from sources this device cannot open (kept on the server)"
             end
-            table.sort(parts)
-            self:say("Sync complete.\n" .. table.concat(parts, "\n"))
+            if #lines == 1 then lines[2] = "Everything was already up to date." end
+            self:say(table.concat(lines, "\n"))
         end
         self.busy, self.done = false, true
         if not self.closed then self:refresh() end

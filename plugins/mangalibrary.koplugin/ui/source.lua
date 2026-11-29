@@ -28,6 +28,10 @@ function SourceScreen:onShown()
     self.app.covers:start(self.visible or {})
 end
 
+function SourceScreen:onCoversUpdated()
+    if not self.closed then self:refresh() end
+end
+
 function SourceScreen:onCloseWidget()
     if self.job and not self.hidden_by_push then self.job:cancel(); self.job = nil; self.loading = false end
     Kit.Screen.onCloseWidget(self)

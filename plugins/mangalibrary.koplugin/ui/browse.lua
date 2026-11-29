@@ -13,7 +13,8 @@ Browse.LANG = LANG
 
 function Browse:setup()
     self.page = 1
-    self.tab = (self.opts and self.opts.tab) or self.app.settings:readSetting("browse_tab") or 1
+    -- Mihon opens Browse on Sources; the other tabs are a tap away.
+    self.tab = (self.opts and self.opts.tab) or 1
     -- Refresh extension server indexes at most every 12 h, only when already
     -- online (never brings Wi-Fi up).
     local ext = self.app.extensions
@@ -42,7 +43,6 @@ function Browse:build()
     y = y + self:tabStrip({ { label = "Sources" }, { label = "Extensions" }, { label = "Migrate" } }, self.tab, y,
         function(i)
             self.tab, self.page = i, 1
-            app.settings:saveSetting("browse_tab", i)
             self:refresh()
         end, { fill = true })
     local nav_y = m.h - m.nav_h

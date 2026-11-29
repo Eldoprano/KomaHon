@@ -676,6 +676,7 @@ function Queue:_poll()
                     }
                 end
                 self.library[key] = entry
+                if self.on_entry then self.on_entry(entry) end
                 item.status, item.path = "done", path
                 item.message = item.kind == "volume" and "Volume ready; import manga on Kobo"
                     or "Downloaded"

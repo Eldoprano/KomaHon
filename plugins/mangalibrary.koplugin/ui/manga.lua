@@ -537,7 +537,7 @@ function MangaScreen:readerModeMenu()
     local app, entry = self.app, self.entry
     local function set(mode)
         entry.viewer = mode
-        app:save()
+        app:save(entry)
         self:refresh()
     end
     app:menu("Reading mode for this manga", {

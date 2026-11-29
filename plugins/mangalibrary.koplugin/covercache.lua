@@ -110,10 +110,12 @@ function Cache:_poll()
     if changed and self.on_update then self.on_update() end
     -- An update callback may close the grid and stop this worker.
     if self.worker ~= worker then return end
-    local done = ffiutil.isSubProcessDone(worker.pid)
-    if not done and os.time() - worker.started >= Cache.MAX_SECONDS then
-        ffiutil.terminateSubProcess(worker.pid)
-        done = ffiutil.isSubProcessDone(worker.pid)
+    local done = true
+    for _, pid in ipairs(worker.pids) do
+        if not ffiutil.isSubProcessDone(pid) then
+            if os.time() - worker.started >= Cache.MAX_SECONDS then ffiutil.terminateSubProcess(pid) end
+            if not ffiutil.isSubProcessDone(pid) then done = false end
+        end
     end
     if done then
         self.worker = nil
@@ -124,7 +126,7 @@ function Cache:_poll()
             self:start(next_items)
         end
     else
-        UIManager:scheduleIn(0.8, worker.poll)
+        UIManager:scheduleIn(0.5, worker.poll)
     end
 end
 
@@ -134,7 +136,7 @@ function Cache:start(items)
     -- request. The poller reaps the old child before starting its successor.
     if self.worker then
         self.pending = items
-        ffiutil.terminateSubProcess(self.worker.pid)
+        for _, pid in ipairs(self.worker.pids) do ffiutil.terminateSubProcess(pid) end
         return true
     end
     local visible, missing = {}, {}
@@ -153,10 +155,14 @@ function Cache:start(items)
     end
     -- Everything is cached already: the screen drew it, nothing to repaint.
     if #missing == 0 then return true end
-    local pid = ffiutil.runInSubProcess(function()
+    -- Two downloaders side by side: covers are small, so the time goes into
+    -- connection setup and server latency, which overlap well.
+    local shares = { {}, {} }
+    for i, cover in ipairs(missing) do table.insert(shares[(i - 1) % 2 + 1], cover) end
+    local function download_share(list)
         local http = self.client_factory and self.client_factory() or HTTP.new()
         local started = os.time()
-        for index, cover in ipairs(missing) do
+        for index, cover in ipairs(list) do
             if os.time() - started >= Cache.MAX_SECONDS then break end
             local part = cover.prefix .. ".part"
             local ok, err = pcall(function()
@@ -177,14 +183,23 @@ function Cache:start(items)
             end
             io.stdout:flush()
         end
-        prune(self.dir)
-    end)
-    if not pid then return false end
-    local worker = { pid = pid, items = visible, started = os.time() }
+    end
+    local pids = {}
+    for n, list in ipairs(shares) do
+        if #list > 0 then
+            local pid = ffiutil.runInSubProcess(function()
+                download_share(list)
+                if n == 1 then prune(self.dir) end
+            end)
+            if pid then pids[#pids + 1] = pid end
+        end
+    end
+    if #pids == 0 then return false end
+    local worker = { pids = pids, items = visible, started = os.time() }
     worker.poll = function() self:_poll() end
     self.worker = worker
     UIManager:preventStandby()
-    UIManager:scheduleIn(0.8, worker.poll)
+    UIManager:scheduleIn(0.5, worker.poll)
     return true
 end
 
@@ -193,10 +208,14 @@ function Cache:stop()
     if self.worker then
         local worker = self.worker
         UIManager:unschedule(worker.poll)
-        ffiutil.terminateSubProcess(worker.pid)
-        -- Reap the child asynchronously; never wait on network teardown here.
+        for _, pid in ipairs(worker.pids) do ffiutil.terminateSubProcess(pid) end
+        -- Reap the children asynchronously; never wait on network teardown here.
         local function reap()
-            if ffiutil.isSubProcessDone(worker.pid) then
+            local all = true
+            for _, pid in ipairs(worker.pids) do
+                if not ffiutil.isSubProcessDone(pid) then all = false end
+            end
+            if all then
                 UIManager:allowStandby()
             else
                 UIManager:scheduleIn(0.8, reap)

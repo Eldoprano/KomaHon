@@ -104,6 +104,12 @@ function Kit.Screen:refresh(mode)
     UIManager:setDirty(self, mode or "ui")
 end
 
+-- Something changed in the app (sync finished, download done…): screens
+-- without their own handler just redraw.
+function Kit.Screen:onAppChanged()
+    if not self.closed and not self.hidden_by_push then self:refresh() end
+end
+
 function Kit.Screen:paintTo(bb, x, y)
     self.dimen.x, self.dimen.y = x, y
     bb:paintRect(x, y, self.m.w, self.m.h, Kit.WHITE)
@@ -326,7 +332,24 @@ function Kit.Screen:bottomNav(active, on_tab, badges)
         if badge and badge ~= 0 then
             self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.4), y + S(3), true)
         end
-        self:hit(x, y, math.ceil(tw), m.nav_h, function() on_tab(tab.id) end)
+        self:hit(x, y, math.ceil(tw), m.nav_h, function()
+            -- Tapping the active tab again (within a second) is Mihon's
+            -- shortcut: More → Settings, Browse → global search, ...
+            local last = Kit.last_tab_tap
+            local t = require("socket").gettime()
+            Kit.last_tab_tap = { id = tab.id, t = t }
+            if is_active and last and last.id == tab.id and t - last.t < 1.2
+                and self.app and self.app.tabShortcut and self.app:tabShortcut(tab.id) then
+                Kit.last_tab_tap = nil
+                return
+            end
+            -- A single tap on the active tab goes back to its first page.
+            if is_active and self.goPage then
+                if (self.page or 1) ~= 1 then self:goPage(1) end
+                return
+            end
+            on_tab(tab.id)
+        end)
     end
     return y
 end

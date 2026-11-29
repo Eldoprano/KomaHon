@@ -82,7 +82,7 @@ function Tracking:run(fn, done)
         end, function(r)
             self.status = nil
             if type(r) == "table" and type(r.creds) == "table" then
-                app.settings:saveSetting("trackers", r.creds); app:save()
+                app.settings:saveSetting("trackers", r.creds); app:saveSettings()
             end
             local result = type(r) == "table" and r.value or nil
             if done then done(result) end
@@ -101,7 +101,7 @@ function Tracking:save(t, state)
     local cur = entry.trackers[t.id] or {}
     for k, v in pairs(state or {}) do cur[k] = v end
     entry.trackers[t.id] = cur
-    self.app:save()
+    self.app:save(self.entry)
 end
 
 function Tracking:bind(t)
@@ -207,12 +207,12 @@ function Tracking:trackerMenu(t, bound)
             end)
         end },
         { text = "Stop tracking here", callback = function()
-            self.entry.trackers[t.id] = nil; app:save(); self:refresh()
+            self.entry.trackers[t.id] = nil; app:save(self.entry); self:refresh()
         end },
         { text = "Remove from " .. t.name .. " list", enabled = t.remove ~= nil, callback = function()
             app:confirm("Remove this entry from your " .. t.name .. " list?", "Remove", function()
                 self:run(function(http) return t.remove(http, self:creds(t.id), bound.remote_id) end, function()
-                    self.entry.trackers[t.id] = nil; app:save()
+                    self.entry.trackers[t.id] = nil; app:save(self.entry)
                 end)
             end)
         end },

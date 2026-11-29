@@ -172,7 +172,7 @@ KINDS.settings = function(self, app)
                 if path:sub(1, 1) ~= "/" or path == "/" or path:find("/%.%./") then
                     return app:message("Choose an absolute path to a dedicated manga folder.")
                 end
-                app.settings:saveSetting("download_dir", path); app:save(); self:refresh()
+                app.settings:saveSetting("download_dir", path); app:saveSettings(); self:refresh()
             end)
         end, "folder"),
         header("Library"),
@@ -312,7 +312,7 @@ KINDS.suwayomi = function(self, app)
     local function save(field, value)
         cfg[field] = value ~= "" and value or nil
         app.settings:saveSetting("suwayomi", next(cfg) and cfg or nil)
-        app:save()
+        app:saveSettings()
         self:refresh()
     end
     local cached = app.settings:readSetting("suwayomi_sources") or {}
@@ -348,7 +348,7 @@ KINDS.suwayomi = function(self, app)
                 self.status = nil
                 app.settings:saveSetting("suwayomi_sources", r.sources)
                 app.extensions:storeSuwayomiExtensions(r.ext)
-                app:save()
+                app:saveSettings()
                 app:loadSources()
                 local version = type(r.about) == "table" and (r.about.version or r.about.name) or tostring(r.about)
                 app:message("Connected to Suwayomi " .. tostring(version) .. "\n" .. #(r.sources or {}) .. " sources, " ..
@@ -362,7 +362,7 @@ KINDS.suwayomi = function(self, app)
         end, "sync"),
         action("Disconnect", nil, function()
             app.settings:delSetting("suwayomi"); app.settings:delSetting("suwayomi_sources")
-            app.settings:delSetting("suwayomi_extensions"); app:save(); app:loadSources(); self:refresh()
+            app.settings:delSetting("suwayomi_extensions"); app:saveSettings(); app:loadSources(); self:refresh()
         end, "close"),
         header("Help"),
         { title = "Suwayomi runs real Mihon extensions", subtitle = "Self-host it (Docker) on a PC/NAS/VPS; see SUWAYOMI.md" },
@@ -383,7 +383,7 @@ KINDS.trackers = function(self, app)
             if logged then
                 app:confirm("Log out of " .. t.name .. "?", "Log out", function()
                     creds[t.id] = nil
-                    app.settings:saveSetting("trackers", creds); app:save(); self:refresh()
+                    app.settings:saveSetting("trackers", creds); app:saveSettings(); self:refresh()
                 end)
             else
                 app:open("tracker_login", { tracker = t, on_done = function() self:refresh() end })
@@ -405,7 +405,7 @@ KINDS.data = function(self, app)
             app:input("Link to the settings file", app.settings:readSetting("config_import_url") or "https://", function(t)
                 t = t:match("^%s*(.-)%s*$")
                 if not t:match("^[Hh][Tt][Tt][Pp][Ss]?://[^%s]+$") then return app:message("Enter an http(s) link.") end
-                app.settings:saveSetting("config_import_url", t); app:save()
+                app.settings:saveSetting("config_import_url", t); app:saveSettings()
                 app:open("backup", { mode = "import", url = t })
             end, { description = "A raw link to mangalibrary-config.json, a Mihon .tachibk, or a text file holding such a link." })
         end, "download"),
@@ -420,12 +420,12 @@ KINDS.data = function(self, app)
         header("Sync (SyncYomi server)"),
         action("Server URL", sync_cfg.url or "Not set", function()
             app:input("SyncYomi URL", sync_cfg.url or "https://", function(t)
-                sync_cfg.url = t:gsub("/+$", ""); app.settings:saveSetting("syncyomi", sync_cfg); app:save(); self:refresh()
+                sync_cfg.url = t:gsub("/+$", ""); app.settings:saveSetting("syncyomi", sync_cfg); app:saveSettings(); self:refresh()
             end)
         end, "public"),
         action("API key", sync_cfg.api_key and "••••••" or "Not set", function()
             app:input("SyncYomi API key", "", function(t)
-                sync_cfg.api_key = t ~= "" and t or nil; app.settings:saveSetting("syncyomi", sync_cfg); app:save(); self:refresh()
+                sync_cfg.api_key = t ~= "" and t or nil; app.settings:saveSetting("syncyomi", sync_cfg); app:saveSettings(); self:refresh()
             end, { password = true })
         end),
         action("Sync now", last and ("Last: " .. os.date("%Y-%m-%d %H:%M", last)) or "Never", function()

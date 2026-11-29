@@ -11,6 +11,7 @@ local LuaSettings = require("luasettings")
 local NetworkMgr = require("ui/network/manager")
 local UIManager = require("ui/uimanager")
 local lfs = require("libs/libkoreader-lfs")
+local sha2 = require("ffi/sha2")
 local logger = require("logger")
 
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
@@ -66,7 +67,7 @@ end
 
 function App:init()
     self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/mangalibrary.lua")
-    self.library = self.settings:readSetting("library") or {}
+    self:loadLibrary()
     self.categories = self.settings:readSetting("categories") or {}
     self.prefs = self.settings:readSetting("prefs") or {}
     self.stack = {}
@@ -102,9 +103,10 @@ function App:init()
     self.queue._save = function(q)
         self.settings:saveSetting("download_queue", q.items)
         self.settings:saveSetting("download_queue_sequence", q.sequence)
-        self:save()
+        self:saveSettings()
         if q.on_change then q.on_change(q.items) end
     end
+    self.queue.on_entry = function(entry) self:save(entry) end
     self.queue.is_online = function() return self:isOnline() end
     self.queue:start()
 end
@@ -164,14 +166,35 @@ function App:pref(key)
 end
 function App:setPref(key, value)
     self.prefs[key] = value
-    self:save()
+    self:saveSettings()
 end
 
--- Saving rewrites the settings file, which is slow on e-readers with a big
--- library. Writes are coalesced (2 s) and chapter lists live in one file per
--- manga, rewritten only when the list itself changes. KOReader's FlushSettings
--- (suspend, exit) and leaving the reader force an immediate flush.
-function App:save()
+-- Storage: one small file per manga (settings/mangalibrary-library/), one
+-- file per chapter list (mangalibrary-chapters/), and the settings file for
+-- everything else. Rewriting the whole library took seconds on a Kobo, so:
+--   App:save(entry)   that manga changed (reading progress, read marks...)
+--   App:saveSettings() prefs, queue, sync state...
+--   App:save()        unknown change: every manga is re-serialised, but only
+--                     the files whose content changed are written
+-- Writes are coalesced (2 s); KOReader's FlushSettings (suspend, exit) and
+-- leaving the reader force an immediate flush.
+function App:save(entry)
+    if type(entry) == "table" and entry.manga and entry.source then
+        self.dirty_keys = self.dirty_keys or {}
+        self.dirty_keys[self:entryKey(entry)] = true
+    else
+        self.dirty_all = true
+        self.settings_dirty = true
+    end
+    self:_scheduleFlush()
+end
+
+function App:saveSettings()
+    self.settings_dirty = true
+    self:_scheduleFlush()
+end
+
+function App:_scheduleFlush()
     self.dirty = true
     if self.save_scheduled then return end
     self.save_scheduled = true
@@ -179,6 +202,47 @@ function App:save()
         self.save_scheduled = false
         self:flush()
     end)
+end
+
+function App:libraryDir()
+    local dir = DataStorage:getSettingsDir() .. "/mangalibrary-library"
+    if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
+    return dir
+end
+local function entry_file(dir, key)
+    return dir .. "/" .. sha2.md5(key) .. ".lua"
+end
+
+function App:loadLibrary()
+    self.entry_saved = {} -- key -> exact text last written (skip unchanged files)
+    local legacy = self.settings:readSetting("library")
+    if type(legacy) == "table" then
+        -- Older versions kept the library in the settings file: move it out
+        -- on the next flush.
+        self.library = legacy
+        self.dirty_all, self.settings_dirty, self.dirty = true, true, true
+        return
+    end
+    self.library = {}
+    local dir = self:libraryDir()
+    for file in lfs.dir(dir) do
+        if file:match("^%x+%.lua$") then
+            local f = io.open(dir .. "/" .. file, "rb")
+            local text = f and f:read("*a")
+            if f then f:close() end
+            local fn = text and loadstring(text, file)
+            if fn then
+                setfenv(fn, {})
+                local ok, rec = pcall(fn)
+                if ok and type(rec) == "table" and type(rec.key) == "string" and type(rec.entry) == "table" then
+                    self.library[rec.key] = rec.entry
+                    self.entry_saved[rec.key] = text
+                else
+                    logger.warn("mangalibrary: unreadable library file", file)
+                end
+            end
+        end
+    end
 end
 
 function App:chapterDir()
@@ -211,37 +275,59 @@ function App:loadChapterFiles()
     end
 end
 
+local function write_atomic(path, text)
+    local f = io.open(path .. ".part", "wb")
+    if not f then return false end
+    local ok = f:write(text)
+    f:close()
+    return ok and os.rename(path .. ".part", path)
+end
+
 function App:flush()
     self.save_scheduled = false
     local dump = require("dump")
-    local dir = self:chapterDir()
-    local stash = {}
-    for key, entry in pairs(self.library) do
-        local chapters = entry.chapters
-        if chapters then
-            if self.chapters_saved[key] ~= chapters then
-                local path = chapter_file(dir, key)
-                local f = io.open(path .. ".part", "wb")
-                if f then
-                    f:write("return ", dump(chapters), "\n")
-                    f:close()
-                    os.rename(path .. ".part", path)
+    local cdir, ldir = self:chapterDir(), self:libraryDir()
+    local keys = self.dirty_all and self.library or self.dirty_keys or {}
+    for key in pairs(keys) do
+        local entry = self.library[key]
+        if entry then
+            local chapters = entry.chapters
+            if chapters and self.chapters_saved[key] ~= chapters then
+                if write_atomic(chapter_file(cdir, key), "return " .. dump(chapters) .. "\n") then
                     self.chapters_saved[key] = chapters
                 end
             end
-            stash[key] = chapters
             entry.chapters = nil
+            local ok, text = pcall(dump, { key = key, entry = entry })
+            entry.chapters = chapters
+            if ok then
+                text = "return " .. text .. "\n"
+                if text ~= self.entry_saved[key] and write_atomic(entry_file(ldir, key), text) then
+                    self.entry_saved[key] = text
+                end
+            else
+                logger.warn("mangalibrary: cannot save", key, text)
+            end
         end
     end
-    self.settings:saveSetting("library", self.library)
-    self.settings:saveSetting("categories", self.categories)
-    self.settings:saveSetting("prefs", self.prefs)
-    local ok, err = pcall(self.settings.flush, self.settings)
-    for key, chapters in pairs(stash) do
-        if self.library[key] then self.library[key].chapters = chapters end
+    -- Entries that left the library.
+    for key in pairs(self.dirty_all and self.entry_saved or self.dirty_keys or {}) do
+        if not self.library[key] and self.entry_saved[key] then
+            os.remove(entry_file(ldir, key))
+            os.remove(chapter_file(cdir, key))
+            self.entry_saved[key] = nil
+        end
+    end
+    self.dirty_keys, self.dirty_all = nil, false
+    if self.settings_dirty then
+        self.settings_dirty = false
+        self.settings:delSetting("library")
+        self.settings:saveSetting("categories", self.categories)
+        self.settings:saveSetting("prefs", self.prefs)
+        local ok, err = pcall(self.settings.flush, self.settings)
+        if not ok then logger.warn("mangalibrary: saving settings failed", err) end
     end
     self.dirty = false
-    if not ok then logger.warn("mangalibrary: saving settings failed", err) end
 end
 
 function App:downloadDir()
@@ -352,7 +438,7 @@ function App:setFavorite(entry, value)
             entry.fetched[tostring(chapter.id)] = entry.fetched[tostring(chapter.id)] or 0
         end
     end
-    self:save()
+    self:save(entry)
 end
 
 function App:favorites(category)
@@ -443,13 +529,13 @@ function App:markRead(entry, ids, value, opts)
         entry.read_manual[id] = value and true or false
         if value and entry.last_page then entry.last_page[id] = nil end
     end
-    self:save()
+    self:save(entry)
     if value then self:onChaptersRead(entry, ids, opts) end
 end
 function App:toggleBookmark(entry, ids, value)
     entry.bookmarks = entry.bookmarks or {}
     for _, id in ipairs(ids) do entry.bookmarks[tostring(id)] = value or nil end
-    self:save()
+    self:save(entry)
 end
 
 -- Trackers and delete-after-read hook for chapters marked read anywhere.
@@ -495,7 +581,7 @@ function App:updateTrackers(entry, chapter_number)
         if type(r) == "table" and type(r.creds) == "table" then
             self.settings:saveSetting("trackers", r.creds)
         end
-        self:save()
+        self:saveSettings(); self:save(current or entry)
         local errors = {}
         for id, res in pairs(type(r) == "table" and r.results or {}) do
             if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
@@ -514,7 +600,7 @@ function App:deleteDownloads(entry, ids, quiet)
             entry.downloads[id] = nil
         end
     end
-    self:save()
+    self:save(entry)
     if not quiet then self:toast(removed .. " download(s) deleted") end
     return removed
 end
@@ -526,7 +612,7 @@ function App:recordHistory(entry, chapter_id, page)
         entry.last_page = entry.last_page or {}
         entry.last_page[tostring(chapter_id)] = page
     end
-    self:save()
+    self:save(entry)
 end
 
 -- Locate the library entry/chapter owning a downloaded file.
@@ -684,8 +770,25 @@ function App:syncNow(cb, opts)
         local state = self.settings:readSetting("sync_state") or {}
         local foreign = DataStorage:getSettingsDir() .. "/mangalibrary-sync-foreign.lua"
         local suwayomi = self.settings:readSetting("suwayomi") ~= nil
+        -- The child reports its current step through this file.
+        local progress = DataStorage:getSettingsDir() .. "/mangalibrary-sync-progress.txt"
+        os.remove(progress)
+        self.sync_status, self.sync_started = "Starting", os.time()
+        local function poll_progress()
+            if not self.syncing then return end
+            local f = io.open(progress, "r")
+            local text = f and f:read("*l")
+            if f then f:close() end
+            if text and text ~= "" and text ~= self.sync_status then
+                self.sync_status = text
+                self:notifyTop("sync_progress")
+            end
+            UIManager:scheduleIn(1, poll_progress)
+        end
+        UIManager:scheduleIn(1, poll_progress)
         self.sync_job = self:job(function(http)
             local Sync = dofile(HERE .. "sync.lua")
+            Sync.progress_path = progress
             local client = Sync.new(http, { url = cfg.url, api_key = cfg.api_key,
                 allow_http = cfg.url:match("^http://") ~= nil, state = state,
                 resolve_source = resolve, suwayomi_fallback = suwayomi, foreign_path = foreign })
@@ -694,6 +797,8 @@ function App:syncNow(cb, opts)
             return { library = library, categories = categories, state = client.state, stats = stats }
         end, function(result)
             self.syncing, self.sync_job = false, nil
+            self.sync_status = nil
+            os.remove(progress)
             result = result or {}
             if type(result.library) == "table" then self:applySynced(before, result.library) end
             if type(result.categories) == "table" then
@@ -726,6 +831,8 @@ function App:syncNow(cb, opts)
             if cb then cb(nil, result.stats or {}) end
         end, function(err)
             self.syncing, self.sync_job = false, nil
+            self.sync_status = nil
+            os.remove(progress)
             self.last_sync_attempt = os.time()
             logger.warn("mangalibrary: sync failed", err)
             if cb then cb(tostring(err)) end
@@ -895,7 +1002,7 @@ function App:mergeFetched(entry, details, chapters)
         entry.chapters = chapters
         entry.last_update = t
     end
-    self:save()
+    self:save(entry)
     return new
 end
 
@@ -1116,6 +1223,10 @@ end
 -- Navigation -------------------------------------------------------------------------
 function App:top() return self.stack[#self.stack] end
 
+-- A flashing refresh blocks the UI until the panel is done (~0.5 s on a
+-- Glo): navigate with fast "ui" refreshes and flash only every few screens
+-- to clear ghosting.
+App.FLASH_EVERY = 6
 function App:_show(screen)
     screen.closed = false
     screen.hidden_by_push = false
@@ -1123,8 +1234,20 @@ function App:_show(screen)
     if screen.covers_fullscreen ~= false then
         screen:rebuild()
     end
-    UIManager:show(screen, "flashui")
+    self.nav_count = (self.nav_count or 0) + 1
+    UIManager:show(screen, (self.nav_count % App.FLASH_EVERY == 0) and "flashui" or "ui")
     if screen.onShown then screen:onShown() end
+end
+
+-- Second tap on the active bottom tab (Mihon's shortcuts). Returns true
+-- when it did something.
+function App:tabShortcut(id)
+    local top = self.stack[1]
+    if id == "more" then self:open("options", { kind = "settings" }); return true end
+    if id == "browse" and top and top.globalSearch then top:globalSearch(); return true end
+    if id == "library" and top and top.search then top:search(); return true end
+    if (id == "updates" or id == "history") and top and top.search then top:search(); return true end
+    return false
 end
 
 function App:push(screen)

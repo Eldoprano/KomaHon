@@ -3,6 +3,7 @@
 -- slider, reading mode, fit, rotation, KOReader's full settings). The page
 -- stays visible between the bars; tapping it closes the menu.
 local Device = require("device")
+local Geom = require("ui/geometry")
 local Event = require("ui/event")
 local UIManager = require("ui/uimanager")
 
@@ -18,11 +19,21 @@ local ReaderMenu = Kit.Screen:extend{
 -- opts: title, subtitle, page, total, bookmarked, mode_label, fit_label,
 -- on_back, on_prev, on_next, on_page(n), on_bookmark, on_mode, on_fit,
 -- on_rotate, on_more
+-- Only the two bars change on screen: refresh just those regions (a full
+-- 758x1024 update is slow on e-ink), and flash them when closing so no
+-- ghost of the menu stays on the page.
 function ReaderMenu.show(opts)
     local menu = ReaderMenu:new(opts)
     menu:rebuild()
-    UIManager:show(menu, "ui")
+    UIManager:show(menu, "ui", menu.bars[1])
+    UIManager:setDirty(nil, "ui", menu.bars[2])
     return menu
+end
+
+function ReaderMenu:refresh(mode)
+    if self.dismissed then return end
+    self:rebuild()
+    UIManager:setDirty(self, mode or "ui", self.bars[2])
 end
 
 function ReaderMenu:paintTo(bb, x, y)
@@ -46,7 +57,8 @@ end
 function ReaderMenu:dismiss(then_cb)
     if self.dismissed then return end
     self.dismissed = true
-    UIManager:close(self, "ui")
+    UIManager:close(self, "flashui", self.bars[1])
+    UIManager:setDirty(nil, "flashui", self.bars[2])
     if then_cb then UIManager:nextTick(then_cb) end
 end
 
@@ -84,6 +96,7 @@ function ReaderMenu:build()
     local row1, row2 = S(64), S(74)
     local bottom_h = row1 + row2
     local by = m.h - bottom_h
+    self.bars = { Geom:new{ x = 0, y = 0, w = m.w, h = top_h }, Geom:new{ x = 0, y = by, w = m.w, h = bottom_h } }
     self:rect(0, by, m.w, bottom_h, Kit.WHITE)
     self:rect(0, by, m.w, 1, Kit.GRAY)
     local btn_w = S(86)

@@ -18,7 +18,7 @@ function Login:setup()
     local all = self.app.settings:readSetting("tracker_config") or {}
     all[t.id] = self.cfg
     self.app.settings:saveSetting("tracker_config", all)
-    self.app:save()
+    self.app:saveSettings()
 end
 
 function Login:build()
@@ -34,7 +34,7 @@ function Login:build()
                 local all = app.settings:readSetting("tracker_config") or {}
                 all[t.id] = all[t.id] or {}
                 all[t.id].client_id = text:match("^%s*(.-)%s*$")
-                app.settings:saveSetting("tracker_config", all); app:save()
+                app.settings:saveSetting("tracker_config", all); app:saveSettings()
                 self:setup(); self:refresh()
             end)
         end)
@@ -72,7 +72,7 @@ function Login:finish(input)
     app:job(function(http) return t.login(http, self.cfg, input) end, function(creds)
         local all = app.settings:readSetting("trackers") or {}
         all[t.id] = creds
-        app.settings:saveSetting("trackers", all); app:save()
+        app.settings:saveSetting("trackers", all); app:saveSettings()
         local name = type(creds) == "table" and (creds.username or creds.name)
         app:message("Logged in to " .. t.name .. (name and (" as " .. tostring(name)) or "") .. ".")
         if self.on_done then self.on_done() end
