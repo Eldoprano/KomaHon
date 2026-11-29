@@ -18,10 +18,12 @@ local Cache = {}
 Cache.__index = Cache
 Cache.MAX_IMAGES = 30
 Cache.MAX_IMAGE_BYTES = 1024 * 1024
-Cache.MAX_CACHE_BYTES = 120 * 1024 * 1024
+Cache.MAX_CACHE_BYTES = 40 * 1024 * 1024   -- Browse covers; library covers are in keep/
 Cache.MAX_SECONDS = 150
 Cache.FAIL_SECONDS = 30 * 60   -- don't retry a failed cover for this long
 Cache.THUMB_W = 360            -- width of thumbnails made from chapter pages
+Cache.KEEP_W = 450             -- library covers wider than this are shrunk (grid cards are ~230 px)
+Cache.KEEP_SHRINK_BYTES = 80 * 1024
 
 local function key(url)
     return string.format("%08x%08x", Zip.crc32(url), Zip.crc32(url:reverse()))
@@ -70,6 +72,11 @@ end
 local function prune(dir)
     local files, total = {}, 0
     for name in lfs.dir(dir) do
+        -- Leftovers of killed downloads.
+        if name:match("%.part$") or name:match("%.small$") then
+            local attr = lfs.attributes(dir .. "/" .. name)
+            if attr and os.time() - (attr.modification or 0) > 3600 then os.remove(dir .. "/" .. name) end
+        end
         if name:match("^[0-9a-f]+%.[a-z]+$")
             and (name:match("%.jpg$") or name:match("%.png$")
                 or name:match("%.gif$") or name:match("%.webp$")) then
@@ -113,20 +120,57 @@ function Cache.thumbFromCbz(cbz, out)
     local data = pick and reader:extractToMemory(pick.path)
     reader:close()
     assert(data and #data > 0, "no image in chapter")
+    Cache.writeThumb(data, out, Cache.THUMB_W)
+end
+
+-- Decode image bytes, scale to at most max_w wide and write a JPEG to out.
+function Cache.writeThumb(data, out, max_w)
     local RenderImage = require("ui/renderimage")
-    local bb = assert(RenderImage:renderImageData(data, #data, false), "page did not decode")
+    local bb = assert(RenderImage:renderImageData(data, #data, false), "image did not decode")
     local w, h = bb:getWidth(), bb:getHeight()
-    if w > Cache.THUMB_W then
-        local small = bb:scale(Cache.THUMB_W, math.max(1, math.floor(h * Cache.THUMB_W / w)))
+    if w > max_w then
+        local small = bb:scale(max_w, math.max(1, math.floor(h * max_w / w)))
         bb:free()
         bb = small
     end
+    -- Grayscale screens: a gray JPEG is smaller and looks the same.
     local part = out .. ".part"
-    local ok, err = bb:writeToFile(part, "jpg", 85)
+    local ok_dev, Device = pcall(require, "device")
+    local gray = ok_dev and Device and Device.hasColorScreen and not Device:hasColorScreen()
+    local ok, err
+    if gray then
+        local ffi = require("ffi")
+        local Jpeg = require("ffi/jpeg")
+        local dump, n = bb:getBufferData()
+        ok, err = pcall(Jpeg.encodeToFile, part, ffi.cast("uint8_t*", dump.data), dump.w, dump.h, n, 75,
+            dump.stride, ffi.C.TJSAMP_GRAY)
+        if ok and err == false then ok = false end
+        if dump ~= bb then dump:free() end
+    end
+    if not ok then ok, err = bb:writeToFile(part, "jpg", 80) end
     bb:free()
     assert(ok, err)
     image_type(part)
     assert(os.rename(part, out))
+end
+
+-- Library covers are kept for good, so big ones are shrunk to KEEP_W.
+-- Best effort: on any failure the original stays.
+function Cache.shrinkKept(path, prefix)
+    local attr = lfs.attributes(path)
+    if not attr or attr.size <= Cache.KEEP_SHRINK_BYTES then return path end
+    local file = io.open(path, "rb")
+    if not file then return path end
+    local data = file:read("*a")
+    file:close()
+    local out = prefix .. ".jpg"
+    local tmp = prefix .. ".small"
+    local ok = pcall(Cache.writeThumb, data, tmp, Cache.KEEP_W)
+    local new = ok and lfs.attributes(tmp)
+    if not new or new.size >= attr.size then os.remove(tmp); return path end
+    if not os.rename(tmp, out) then os.remove(tmp); return path end
+    if path ~= out then os.remove(path) end
+    return out
 end
 
 function Cache.new(dir, on_update, client_factory)
@@ -259,6 +303,7 @@ function Cache:start(items, background)
             missing[#missing + 1] = { url = url,
                 headers = item.cover_headers,
                 prefix = url and ((item.cover_keep and self.keep_dir or self.dir) .. "/" .. key(url)),
+                keep = item.cover_keep,
                 cbz = item.cover_alt and not self:altPath(item.cover_alt) and item.cover_cbz or nil,
                 alt_prefix = item.cover_alt and (self.keep_dir .. "/" .. key(item.cover_alt)) }
         end
@@ -287,7 +332,9 @@ function Cache:start(items, background)
                     http:download(cover.url, part, cover.headers, Cache.MAX_IMAGE_BYTES * 3, nil,
                         { allow_http = cover.url:match("^http://") ~= nil })
                     local ext = image_type(part)
-                    assert(os.rename(part, cover.prefix .. "." .. ext))
+                    local final = cover.prefix .. "." .. ext
+                    assert(os.rename(part, final))
+                    if cover.keep then Cache.shrinkKept(final, cover.prefix) end
                 end)
                 if not ok then os.remove(part) end
             end
