@@ -56,6 +56,16 @@ UIManager:nextTick(function()
                     check(app.reading.chapter_id == "c2" and entry.history.chapter_id == "c2", "history follows")
                     shot("reader_03_next")
                     check(require("device").input.disable_double_tap == false, "double-tap zoom enabled in the reader")
+                    -- Double tap zooms; dragging then follows the finger.
+                    ui2.zooming:onToggleFreeZoom(nil, { pos = { x = 300, y = 400 } })
+                    check(ui2.view.zoom_mode == "free", "double tap zooms in")
+                    local before = ui2.view.visible_area:copy()
+                    ui2:onGesture({ ges = "pan", pos = require("ui/geometry"):new{ x = 400, y = 500, w = 0, h = 0 }, relative = { x = -60, y = -80 },
+                        direction = "northwest", distance = 100, time = require("ui/time").now() })
+                    check(ui2.view.visible_area ~= before, "drag moves the zoomed page while the finger is down")
+                    ui2:onGesture({ ges = "pan_release", pos = require("ui/geometry"):new{ x = 340, y = 420, w = 0, h = 0 }, time = require("ui/time").now() })
+                    ui2.zooming:onToggleFreeZoom(nil, { pos = { x = 300, y = 400 } })
+                    check(ui2.view.zoom_mode ~= "free", "double tap again zooms out")
                     -- Centre tap: the compact manga menu, not KOReader's menus.
                     Reading.showMenu(app, ui2)
                     local menu = UIManager:getTopmostVisibleWidget()

@@ -132,11 +132,7 @@ function Library:build()
         self:buildGrid(entries, y, area_h)
     end
     self:pager(self.page, self.total_pages or 1, nav_y - pager_h, function(p) self:goPage(p) end)
-    local updates = 0
-    for _, row in ipairs(app:updatesFeed(99)) do
-        if not (row.entry.read and row.entry.read[tostring(row.chapter.id)]) then updates = updates + 1 end
-    end
-    self:bottomNav("library", function(id) app:showTab(id) end, { updates = updates })
+    self:bottomNav("library", function(id) app:showTab(id) end, { updates = app:updatesBadge() })
 end
 
 function Library:itemFor(entry)

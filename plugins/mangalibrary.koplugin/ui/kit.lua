@@ -477,6 +477,9 @@ local function find(hits, x, y)
     end
 end
 function Kit.Screen:onTap(_, ges)
+    -- Just back from the reader: a second, impatient tap on the slow e-ink
+    -- screen must not hit this screen's back arrow too.
+    if self.tap_guard_until and require("socket").gettime() < self.tap_guard_until then return true end
     local hit = find(self.hits, ges.pos.x - self.dimen.x, ges.pos.y - self.dimen.y)
     if hit and hit.tap then hit.tap(hit.data) end
     return true

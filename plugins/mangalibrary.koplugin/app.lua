@@ -179,6 +179,8 @@ end
 -- Writes are coalesced (2 s); KOReader's FlushSettings (suspend, exit) and
 -- leaving the reader force an immediate flush.
 function App:save(entry)
+    -- Any change invalidates the per-build caches (badges, next chapter).
+    self.lib_gen = (self.lib_gen or 0) + 1
     if type(entry) == "table" and entry.manga and entry.source then
         self.dirty_keys = self.dirty_keys or {}
         self.dirty_keys[self:entryKey(entry)] = true
@@ -633,7 +635,21 @@ function App:chapterById(entry, id)
 end
 
 -- Next unread chapter in reading order (ascending), Mihon's "Resume".
+-- Cached until the next save (library screens ask for every visible card on
+-- every repaint).
 function App:nextToRead(entry)
+    self._next_cache = self._next_cache or setmetatable({}, { __mode = "k" })
+    local c = self._next_cache[entry]
+    if c and c.gen == (self.lib_gen or 0) and c.chapters == entry.chapters and c.history == entry.history then
+        return c.chapter, c.resuming
+    end
+    local chapter, resuming = self:_nextToRead(entry)
+    self._next_cache[entry] = { gen = self.lib_gen or 0, chapters = entry.chapters, history = entry.history,
+        chapter = chapter, resuming = resuming }
+    return chapter, resuming
+end
+
+function App:_nextToRead(entry)
     local chapters = App.sortChapters(entry.chapters or {}, false)
     if entry.history and entry.history.chapter_id then
         local id = entry.history.chapter_id
@@ -1069,6 +1085,19 @@ function App:cancelUpdate()
 end
 
 -- Updates feed: chapters that appeared after the manga was in the library.
+-- Unread chapters in the Updates feed (bottom-nav badge), cached until the
+-- next save.
+function App:updatesBadge()
+    local gen = self.lib_gen or 0
+    if self._updates_badge and self._updates_badge.gen == gen then return self._updates_badge.n end
+    local n = 0
+    for _, row in ipairs(self:updatesFeed(99)) do
+        if not (row.entry.read and row.entry.read[tostring(row.chapter.id)]) then n = n + 1 end
+    end
+    self._updates_badge = { gen = gen, n = n }
+    return n
+end
+
 function App:updatesFeed(limit)
     local rows = {}
     for key, entry in pairs(self.library) do
@@ -1139,15 +1168,22 @@ function App:onQueueChange(items)
         local job = entry and self:jobFor(entry, p.chapter_id)
         if entry and self:isDownloaded(entry, p.chapter_id) then
             self.pending_open = nil
-            if p.dialog then UIManager:close(p.dialog) end
+            if p.dialog then p.dialog:update("Opening…", 1); p.dialog:dismiss() end
             local chapter = self:chapterById(entry, p.chapter_id) or { id = p.chapter_id }
             UIManager:nextTick(function() self:openChapter(entry, chapter) end)
         elseif job and job.status == "failed" then
             self.pending_open = nil
-            if p.dialog then UIManager:close(p.dialog) end
+            if p.dialog then p.dialog:dismiss() end
             self:message("Download failed: " .. tostring(job.error or job.message))
-        elseif job and p.dialog and job.total and job.total > 0 then
-            p.dialog.text = string.format("Downloading %s… %d/%d pages", job.chapter.title or "chapter", job.done or 0, job.total)
+        elseif job and p.dialog then
+            local total, done = tonumber(job.total) or 0, tonumber(job.done) or 0
+            if total > 0 and done >= total then
+                p.dialog:update("Packing " .. total .. " pages…", 1)
+            elseif total > 0 then
+                p.dialog:update(string.format("Page %d of %d", done, total), done / total)
+            elseif job.status == "queued" then
+                p.dialog:update(job.message or "Waiting for other downloads", 0)
+            end
         end
     end
     if not self.queue_notify_scheduled then
@@ -1211,13 +1247,15 @@ function App:openChapter(entry, chapter)
             self.queue:resume()
         end)
     end
-    local dialog = InfoMessage:new{ text = "Downloading " .. (chapter.title or "chapter") .. "…\nIt opens when ready. Tap to keep browsing (the download continues).",
-        dismissable = true }
-    local pending = { key = self:entryKey(entry), chapter_id = tostring(chapter.id), dialog = dialog }
+    local Popup = dofile(HERE .. "ui/progresspopup.lua")
+    local pending = { key = self:entryKey(entry), chapter_id = tostring(chapter.id) }
+    pending.dialog = Popup.show{
+        title = "Downloading " .. (chapter.title or "chapter"),
+        detail = "Starting… it opens when ready",
+        -- Dismissing means "not now": never jump into the reader later.
+        on_dismiss = function() if self.pending_open == pending then self.pending_open = nil end end,
+    }
     self.pending_open = pending
-    -- Dismissing means "not now": never jump into the reader later.
-    dialog.dismiss_callback = function() if self.pending_open == pending then self.pending_open = nil end end
-    UIManager:show(dialog)
 end
 
 -- Navigation -------------------------------------------------------------------------

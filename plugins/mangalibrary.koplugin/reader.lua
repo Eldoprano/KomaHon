@@ -74,6 +74,9 @@ function Reader.configure(ui, page, opts)
     assert(ui and ui.zooming and ui.paging and ui.menu,
         "KOReader reader is not ready")
     opts = opts or {}
+    local UIManager = require("ui/uimanager")
+    local Event = require("ui/event")
+    local time = require("ui/time")
     ui.disable_double_tap = opts.double_tap_zoom == false
     -- UIManager applied the reader's flag when it was shown; apply ours now.
     local Device = require("device")
@@ -125,6 +128,58 @@ function Reader.configure(ui, page, opts)
             end,
         }
     end
+    -- Dragging a zoomed page: follow the finger with quick low-quality
+    -- refreshes (like Nickel), then redraw it cleanly when the finger lifts.
+    local drag = {}
+    local function zoomed() return ui.view and ui.view.zoom_mode == "free" end
+    local function finish_drag()
+        if not drag.start then return false end
+        drag.start = nil
+        UIManager:setDirty(ui.view.dialog, "ui")
+        return true
+    end
+    zones[#zones + 1] = {
+        id = "mangalibrary_zoom_pan", ges = "pan",
+        screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+        overrides = { "paging_pan" },
+        handler = function(ges)
+            if not zoomed() then return ui.paging:onPan(nil, ges) end
+            local view = ui.view
+            drag.start = drag.start or view.visible_area:copy()
+            local area = drag.start:copy()
+            area:offsetWithin(view.page_area, -ges.relative.x, -ges.relative.y)
+            if area ~= view.visible_area then
+                view.visible_area = area
+                ui:handleEvent(Event:new("ViewRecalculate", view.visible_area, view.page_area))
+                local t = time.now()
+                if not drag.last or t - drag.last >= time.ms(120) then
+                    drag.last = t
+                    UIManager:setDirty(view.dialog, "fast")
+                end
+            end
+            return true
+        end,
+    }
+    zones[#zones + 1] = {
+        id = "mangalibrary_zoom_pan_release", ges = "pan_release",
+        screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+        overrides = { "paging_pan_release" },
+        handler = function(ges)
+            if finish_drag() then return true end
+            return ui.paging:onPanRelease(nil, ges)
+        end,
+    }
+    -- A quick drag ends as a swipe: keep where the finger left the page
+    -- instead of jumping a whole screen.
+    zones[#zones + 1] = {
+        id = "mangalibrary_zoom_swipe", ges = "swipe",
+        screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
+        overrides = { "paging_swipe" },
+        handler = function(ges)
+            if finish_drag() then return true end
+            return ui.paging:onSwipe(nil, ges)
+        end,
+    }
     ui:registerTouchZones(zones)
     return true
 end

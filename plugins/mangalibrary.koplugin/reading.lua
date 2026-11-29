@@ -341,6 +341,8 @@ function Reading.restore(app)
         UIManager:nextTick(function()
             app:showTab("library")
             if entry then app:open("manga", { entry = entry }) end
+            local shown = app:top()
+            if shown then shown.tap_guard_until = require("socket").gettime() + 0.8 end
             open_pending()
         end)
         return true
@@ -348,6 +350,7 @@ function Reading.restore(app)
     app.stack = stack
     local top = app:top()
     UIManager:nextTick(function()
+        top.tap_guard_until = require("socket").gettime() + 0.8
         app:_show(top)
         open_pending()
     end)

@@ -45,7 +45,7 @@ Device.isTouchDevice = function() return true end
 assert(Reader.configure(ui, 2))
 Device.isTouchDevice = previous_touch
 assert(mode == "page" and jumped == 2 and ui.disable_double_tap == false)
-assert(#zones == 4)
+assert(#zones == 7) -- tap x3, double tap, zoomed drag (pan, release, swipe)
 zones[1].handler()
 zones[2].handler()
 zones[3].handler({pos={x=50,y=50}})

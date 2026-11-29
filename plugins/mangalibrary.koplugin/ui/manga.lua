@@ -121,34 +121,22 @@ function MangaScreen:build()
     local chapters = self:chapters()
     self.list = chapters
     local row_h = S(62)
-    -- Open the list where the reader is (Mihon users scroll there anyway):
-    -- once per visit, when this manga has reading progress.
+    -- Page 1 always shows the cover and title (Mihon's header); its chapter
+    -- list starts just before the chapter to read next, once per visit, so
+    -- the current chapter is visible without scrolling. "From the start"
+    -- goes back to the full list.
     if not self.positioned and #chapters > 0 and not self.loading then
         self.positioned = true
+        self.anchor = 1
         local target = app:nextToRead(entry)
         local started = entry.history or (entry.read and next(entry.read))
-        local index
-        for i, c in ipairs(chapters) do
-            if target and tostring(c.id) == tostring(target.id) then index = i end
-        end
-        if started and index then
-            if not self.header_h then
-                local ops, hits, widgets = self.ops, self.hits, self.widgets
-                self.ops, self.hits, self.widgets = {}, {}, {}
-                self.header_h = self:buildHeader(y)
-                for _, w in ipairs(self.widgets) do pcall(w.free, w, true) end
-                self.ops, self.hits, self.widgets = ops, hits, widgets
-            end
-            local fy = y + self.header_h + S(34)
-            local frows = math.max(1, math.floor((list_bottom - fy) / row_h))
-            local orows = math.max(1, math.floor((list_bottom - y) / row_h))
-            if index > frows then
-                -- Show the target near the top, with the previous chapter above it.
-                local i = math.max(frows + 1, index - 1)
-                self.page = 2 + math.floor((i - frows - 1) / orows)
+        if started and target then
+            for i, c in ipairs(chapters) do
+                if tostring(c.id) == tostring(target.id) then self.anchor = math.max(1, i - 1) end
             end
         end
     end
+    local anchor = math.min(self.anchor or 1, math.max(1, #chapters))
     local header_h = 0
     if self.page == 1 then
         header_h = self:buildHeader(y)
@@ -170,6 +158,14 @@ function MangaScreen:build()
         self:text(label, m.pad, list_y, m.w - 2 * m.pad - S(40), { size = 15, bold = true, h = S(34) })
         if self.error then
             self:hit(0, list_y, m.w, S(34), function() self:fetch() end)
+        elseif anchor > 1 then
+            local link = "From the start ↑"
+            local lw = self:measure(link, 13, true) + S(16)
+            self:text(link, m.w - m.pad - lw, list_y, lw, { size = 13, bold = true, h = S(34), align = "right" })
+            self:hit(m.w - m.pad - lw - S(10), list_y, lw + S(10) + m.pad, S(34), function()
+                self.anchor, self.page = 1, 1
+                self:refresh()
+            end)
         end
         list_y = list_y + S(34)
     end
@@ -178,11 +174,12 @@ function MangaScreen:build()
     local first_rows = math.max(1, math.floor((list_bottom - first_list_y) / row_h))
     local other_top = y
     local other_rows = math.max(1, math.floor((list_bottom - other_top) / row_h))
-    local total = #chapters <= first_rows and 1 or (1 + math.ceil((#chapters - first_rows) / other_rows))
+    local rest = #chapters - (anchor - 1)
+    local total = rest <= first_rows and 1 or (1 + math.ceil((rest - first_rows) / other_rows))
     self.total_pages = total
     local first, count
-    if self.page == 1 then first, count = 1, first_rows
-    else first, count = first_rows + (self.page - 2) * other_rows + 1, other_rows end
+    if self.page == 1 then first, count = anchor, first_rows
+    else first, count = anchor + first_rows + (self.page - 2) * other_rows, other_rows end
     for i = first, math.min(#chapters, first + count - 1) do
         self:chapterRow(chapters[i], list_y + (i - first) * row_h, row_h)
     end
@@ -228,8 +225,12 @@ function MangaScreen:buildHeader(y)
     if cover_path then
         self:hit(m.pad, cy, cover_w, cover_h, function()
             local ImageViewer = require("ui/widget/imageviewer")
-            require("ui/uimanager"):show(ImageViewer:new{ file = cover_path, fullscreen = true,
-                with_title_bar = false, image_disposable = true })
+            local viewer = ImageViewer:new{ file = cover_path, fullscreen = true,
+                with_title_bar = false, image_disposable = true, buttons_visible = false }
+            -- A tap anywhere closes it again (KOReader's viewer would only
+            -- toggle its buttons).
+            function viewer:onTap() self:onClose(); return true end
+            require("ui/uimanager"):show(viewer)
         end)
     end
     local tx = m.pad * 2 + cover_w
