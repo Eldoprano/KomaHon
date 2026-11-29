@@ -1,0 +1,90 @@
+{
+ "query": "mutation{fetchExtensions(input:{}){extensions{pkgName name lang versionName versionCodeLong isInstalled hasUpdate isObsolete contentWarning iconUrl storeIndexUrl}}}",
+ "response": {
+  "data": {
+   "fetchExtensions": {
+    "extensions": [
+     {
+      "contentWarning": "MIXED",
+      "hasUpdate": false,
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangadex",
+      "isInstalled": true,
+      "isObsolete": false,
+      "lang": "all",
+      "name": "MangaDex",
+      "pkgName": "eu.kanade.tachiyomi.extension.all.mangadex",
+      "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "versionCodeLong": "106005",
+      "versionName": "1.6.5"
+     },
+     {
+      "contentWarning": "SAFE",
+      "hasUpdate": false,
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangaplus",
+      "isInstalled": false,
+      "isObsolete": false,
+      "lang": "all",
+      "name": "MANGA Plus by SHUEISHA",
+      "pkgName": "eu.kanade.tachiyomi.extension.all.mangaplus",
+      "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "versionCodeLong": "106069",
+      "versionName": "1.6.69"
+     },
+     {
+      "contentWarning": "MIXED",
+      "hasUpdate": false,
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.en.mangapill",
+      "isInstalled": false,
+      "isObsolete": false,
+      "lang": "en",
+      "name": "MangaPill",
+      "pkgName": "eu.kanade.tachiyomi.extension.en.mangapill",
+      "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "versionCodeLong": "106001",
+      "versionName": "1.6.1"
+     },
+     {
+      "contentWarning": "NSFW",
+      "hasUpdate": false,
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.ahrigallery",
+      "isInstalled": false,
+      "isObsolete": false,
+      "lang": "all",
+      "name": "Ahri Gallery",
+      "pkgName": "eu.kanade.tachiyomi.extension.all.ahrigallery",
+      "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "versionCodeLong": "106001",
+      "versionName": "1.6.1"
+     },
+     {
+      "contentWarning": "MIXED",
+      "hasUpdate": false,
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangataro",
+      "isInstalled": false,
+      "isObsolete": false,
+      "lang": "en",
+      "name": "MangaTaro",
+      "pkgName": "eu.kanade.tachiyomi.extension.all.mangataro",
+      "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "versionCodeLong": "106002",
+      "versionName": "1.6.2"
+     },
+     {
+      "contentWarning": "SAFE",
+      "hasUpdate": false,
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangaup",
+      "isInstalled": false,
+      "isObsolete": false,
+      "lang": "en",
+      "name": "Manga UP!",
+      "pkgName": "eu.kanade.tachiyomi.extension.all.mangaup",
+      "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "versionCodeLong": "106004",
+      "versionName": "1.6.4"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {}
+}

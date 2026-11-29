@@ -1,0 +1,197 @@
+{
+ "query": "mutation($s:LongString!,$t:FetchSourceMangaType!,$p:Int!,$q:String,$f:[FilterChangeInput!]){ fetchSourceManga(input:{source:$s,type:$t,page:$p,query:$q,filters:$f}){hasNextPage mangas{id title url realUrl thumbnailUrl inLibrary sourceId}}}",
+ "response": {
+  "data": {
+   "fetchSourceManga": {
+    "hasNextPage": true,
+    "mangas": [
+     {
+      "id": 138,
+      "inLibrary": false,
+      "realUrl": "https://mangadex.org/title/a03552f1-89d3-47df-8292-844ebe5354fe/the-world-s-strongest-fire-mage",
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/138/thumbnail",
+      "title": "The World's Strongest Fire Mage",
+      "url": "/manga/a03552f1-89d3-47df-8292-844ebe5354fe"
+     },
+     {
+      "id": 139,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/139/thumbnail",
+      "title": "My Youth Begins on a Train Platform with a Top-Tier Gal from Another School.",
+      "url": "/manga/de2bb316-0533-4f1a-b789-4776ef673dd4"
+     },
+     {
+      "id": 140,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/140/thumbnail",
+      "title": "The Dwarf Next Door",
+      "url": "/manga/6794951f-5026-4390-ac08-332a72b8dbed"
+     },
+     {
+      "id": 141,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/141/thumbnail",
+      "title": "The Two Just Don't Fit Into the World",
+      "url": "/manga/0832d45e-847b-494c-a6ee-2523a5baec5d"
+     },
+     {
+      "id": 142,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/142/thumbnail",
+      "title": "The Discarded Former Knight Commander Is Taken in by a Single Mother",
+      "url": "/manga/79aba376-0181-4969-936a-aad19f29da88"
+     },
+     {
+      "id": 143,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/143/thumbnail",
+      "title": "I’ve Ended up Working as a Male Bath Attendant at a Hot Spring in a Chastity-Reversed World",
+      "url": "/manga/327fd7d1-47d6-4df4-979d-20bfb8899cf2"
+     },
+     {
+      "id": 144,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/144/thumbnail",
+      "title": "You Can't Hide Love With Nail Polish",
+      "url": "/manga/fa5065e5-7385-48b1-9379-6980a0fad60e"
+     },
+     {
+      "id": 145,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/145/thumbnail",
+      "title": "You’re Not Cut Out to Be a Saint!",
+      "url": "/manga/6304233e-98d3-4ba5-8c1b-9c328a82a178"
+     },
+     {
+      "id": 146,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/146/thumbnail",
+      "title": "Listen to My Lady's Story: Conquest Record of the Villainess Isabella",
+      "url": "/manga/7d5c90c9-d63d-4d11-b138-037fadfe8978"
+     },
+     {
+      "id": 147,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/147/thumbnail",
+      "title": "After I Saved the Cutest Underclassman at School, She Started Coming Over Like My Wife and Pushing for a Relationship",
+      "url": "/manga/48808725-f75d-4c46-b34c-2111e6b874b7"
+     },
+     {
+      "id": 148,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/148/thumbnail",
+      "title": "The E-Rank Adventurer Mocked as the Eternal Herb Picker Is Actually the Strongest Plant Mage",
+      "url": "/manga/660b033c-f568-4573-ad84-3e5b37524da9"
+     },
+     {
+      "id": 149,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/149/thumbnail",
+      "title": "Even the Demon Teacher Has a Dream!",
+      "url": "/manga/be29ba1f-d402-43fb-b7d6-50435619c2c8"
+     },
+     {
+      "id": 150,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/150/thumbnail",
+      "title": "My Downer Boss Wants to Drink Outdoors...",
+      "url": "/manga/37fcfa2e-3827-4036-9cea-99a357e96600"
+     },
+     {
+      "id": 151,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/151/thumbnail",
+      "title": "Fall in Love with Me, Not Your Oshi, Oshino-Kun!",
+      "url": "/manga/e81ba13c-acf6-4739-8157-8b5e491daeeb"
+     },
+     {
+      "id": 152,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/152/thumbnail",
+      "title": "My Adorable Tomboy",
+      "url": "/manga/13728f4a-4306-403a-9b4a-339a70430ce8"
+     },
+     {
+      "id": 153,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/153/thumbnail",
+      "title": "Please Follow Salamander!",
+      "url": "/manga/e7bed782-c002-4299-afd9-a2900534b487"
+     },
+     {
+      "id": 154,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/154/thumbnail",
+      "title": "Reincarnated as the Weakest Noble Son, I Master Dark Magic",
+      "url": "/manga/6d17307b-2118-4b10-8718-2621bce7563f"
+     },
+     {
+      "id": 155,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/155/thumbnail",
+      "title": "Peerless Job-Hopper: Because I Changed Jobs Too Many Times I Failed the S-Rank Guild Application Screening, So I'll Rise to the Top in the Dark Guild",
+      "url": "/manga/a21a80e3-6101-4c27-9597-25ec38945eef"
+     },
+     {
+      "id": 156,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/156/thumbnail",
+      "title": "My Summoning Magic Is Weird: Banished as Too Weak, I Summon Modern Weapons and Dominate with Leveling Cheats",
+      "url": "/manga/915f3b5d-57bf-464c-b1fe-24b74d50bdbd"
+     },
+     {
+      "id": 157,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "2499283573021220255",
+      "thumbnailUrl": "/api/v1/manga/157/thumbnail",
+      "title": "I Was Reincarnated as a Lazy Villain Prince, and I’m Going to Build an Evil Kingdom of Boobs",
+      "url": "/manga/5d0d1d07-54da-4e98-a262-0bb869926479"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "p": 1,
+  "s": "2499283573021220255",
+  "t": "POPULAR"
+ }
+}

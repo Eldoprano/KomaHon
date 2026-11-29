@@ -1,0 +1,111 @@
+{
+ "query": "{mangas(condition:{inLibrary:true}){nodes{id title url realUrl thumbnailUrl inLibrary sourceId author artist description genre status initialized inLibraryAt unreadCount source{id displayName} categories{nodes{id name}} chapters{nodes{id name url realUrl chapterNumber uploadDate scanlator sourceOrder pageCount isRead lastPageRead isBookmarked mangaId}}}}}",
+ "response": {
+  "data": {
+   "mangas": {
+    "nodes": [
+     {
+      "artist": "",
+      "author": "",
+      "categories": {
+       "nodes": []
+      },
+      "chapters": {
+       "nodes": [
+        {
+         "chapterNumber": 2.0,
+         "id": 402,
+         "isBookmarked": false,
+         "isRead": false,
+         "lastPageRead": 0,
+         "mangaId": 1,
+         "name": "Group 2 Chapter 383",
+         "pageCount": -1,
+         "realUrl": "https://mangapill.com/chapters/1-20383000/berserk-chapter-383",
+         "scanlator": null,
+         "sourceOrder": 402,
+         "uploadDate": "1795921732199",
+         "url": "/chapters/1-20383000/berserk-chapter-383"
+        },
+        {
+         "chapterNumber": 2.0,
+         "id": 403,
+         "isBookmarked": false,
+         "isRead": false,
+         "lastPageRead": 0,
+         "mangaId": 1,
+         "name": "Group 2 Chapter 384",
+         "pageCount": -1,
+         "realUrl": "https://mangapill.com/chapters/1-20384000/berserk-chapter-384",
+         "scanlator": null,
+         "sourceOrder": 403,
+         "uploadDate": "1795921732199",
+         "url": "/chapters/1-20384000/berserk-chapter-384"
+        },
+        {
+         "chapterNumber": 2.0,
+         "id": 404,
+         "isBookmarked": false,
+         "isRead": false,
+         "lastPageRead": 0,
+         "mangaId": 1,
+         "name": "Group 2 Chapter 385",
+         "pageCount": -1,
+         "realUrl": "https://mangapill.com/chapters/1-20385000/berserk-chapter-385",
+         "scanlator": null,
+         "sourceOrder": 404,
+         "uploadDate": "1795921732199",
+         "url": "/chapters/1-20385000/berserk-chapter-385"
+        },
+        {
+         "chapterNumber": 2.0,
+         "id": 405,
+         "isBookmarked": false,
+         "isRead": true,
+         "lastPageRead": 0,
+         "mangaId": 1,
+         "name": "Group 2 Chapter 386",
+         "pageCount": 24,
+         "realUrl": "https://mangapill.com/chapters/1-20386000/berserk-chapter-386",
+         "scanlator": null,
+         "sourceOrder": 405,
+         "uploadDate": "1795921732199",
+         "url": "/chapters/1-20386000/berserk-chapter-386"
+        }
+       ]
+      },
+      "description": "Guts, a former mercenary now known as the \"Black Swordsman,\" is out for revenge. After a tumultuous childhood, he finally finds someone he respects and believes he can trust, only to have everything fall apart when this person takes away everything important to Guts for the purpose of fulfilling his own desires. Now marked for death, Guts becomes condemned to a fate in which he is relentlessly pursued by demonic beings. Setting out on a dreadful quest riddled with misfortune, Guts, armed with a massive sword and monstrous strength, will let nothing stop him, not even death itself, until he is finally able to take the head of the one who stripped him—and his loved one—of their humanity. [Written by MAL Rewrite] Included one-shot: Volume 14: Berserk: The Prototype",
+      "genre": [
+       "Action",
+       "Adventure",
+       "Demons",
+       "Drama",
+       "Fantasy",
+       "Horror",
+       "Supernatural",
+       "Military",
+       "Psychological",
+       "Thriller"
+      ],
+      "id": 1,
+      "inLibrary": true,
+      "inLibraryAt": "1795921844",
+      "initialized": true,
+      "realUrl": "https://mangapill.com/manga/1/berserk",
+      "source": {
+       "displayName": "MangaPill (EN)",
+       "id": "8448310129093543312"
+      },
+      "sourceId": "8448310129093543312",
+      "status": "ONGOING",
+      "thumbnailUrl": "/api/v1/manga/1/thumbnail",
+      "title": "Berserk",
+      "unreadCount": 403,
+      "url": "/manga/1/berserk"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {}
+}

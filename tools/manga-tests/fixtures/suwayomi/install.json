@@ -1,0 +1,28 @@
+{
+ "query": "mutation($id:String!,$p:UpdateExtensionPatchInput!){updateExtension(input:{id:$id,patch:$p}){extension{pkgName name lang versionName versionCodeLong isInstalled hasUpdate isObsolete contentWarning iconUrl storeIndexUrl}}}",
+ "response": {
+  "data": {
+   "updateExtension": {
+    "extension": {
+     "contentWarning": "MIXED",
+     "hasUpdate": false,
+     "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.en.mangapill",
+     "isInstalled": true,
+     "isObsolete": false,
+     "lang": "en",
+     "name": "MangaPill",
+     "pkgName": "eu.kanade.tachiyomi.extension.en.mangapill",
+     "storeIndexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+     "versionCodeLong": "106001",
+     "versionName": "1.6.1"
+    }
+   }
+  }
+ },
+ "variables": {
+  "id": "eu.kanade.tachiyomi.extension.en.mangapill",
+  "p": {
+   "install": true
+  }
+ }
+}

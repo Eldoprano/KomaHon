@@ -1,0 +1,87 @@
+{
+ "query": "{sources{nodes{id name lang displayName iconUrl supportsLatest isConfigurable contentWarning extension{pkgName name versionName}}}}",
+ "response": {
+  "data": {
+   "sources": {
+    "nodes": [
+     {
+      "contentWarning": "SAFE",
+      "displayName": "Local source",
+      "extension": {
+       "name": "Local Source fake extension",
+       "pkgName": "eu.kanade.tachiyomi.source.local",
+       "versionName": "1.2"
+      },
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.source.local",
+      "id": "0",
+      "isConfigurable": false,
+      "lang": "localsourcelang",
+      "name": "Local source",
+      "supportsLatest": true
+     },
+     {
+      "contentWarning": "MIXED",
+      "displayName": "MangaDex (EN)",
+      "extension": {
+       "name": "MangaDex",
+       "pkgName": "eu.kanade.tachiyomi.extension.all.mangadex",
+       "versionName": "1.6.5"
+      },
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangadex",
+      "id": "2499283573021220255",
+      "isConfigurable": true,
+      "lang": "en",
+      "name": "MangaDex",
+      "supportsLatest": true
+     },
+     {
+      "contentWarning": "MIXED",
+      "displayName": "MangaDex (DE)",
+      "extension": {
+       "name": "MangaDex",
+       "pkgName": "eu.kanade.tachiyomi.extension.all.mangadex",
+       "versionName": "1.6.5"
+      },
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangadex",
+      "id": "5098537545549490547",
+      "isConfigurable": true,
+      "lang": "de",
+      "name": "MangaDex",
+      "supportsLatest": true
+     },
+     {
+      "contentWarning": "MIXED",
+      "displayName": "MangaDex (ALL)",
+      "extension": {
+       "name": "MangaDex",
+       "pkgName": "eu.kanade.tachiyomi.extension.all.mangadex",
+       "versionName": "1.6.5"
+      },
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.all.mangadex",
+      "id": "6404943692147160087",
+      "isConfigurable": true,
+      "lang": "all",
+      "name": "MangaDex",
+      "supportsLatest": true
+     },
+     {
+      "contentWarning": "MIXED",
+      "displayName": "MangaPill (EN)",
+      "extension": {
+       "name": "MangaPill",
+       "pkgName": "eu.kanade.tachiyomi.extension.en.mangapill",
+       "versionName": "1.6.1"
+      },
+      "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.en.mangapill",
+      "id": "8448310129093543312",
+      "isConfigurable": false,
+      "lang": "en",
+      "name": "MangaPill",
+      "supportsLatest": true
+     }
+    ]
+   }
+  }
+ },
+ "variables": {}
+}

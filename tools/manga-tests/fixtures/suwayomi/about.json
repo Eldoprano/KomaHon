@@ -1,0 +1,15 @@
+{
+ "query": "{aboutServer{name version buildType buildTime github}}",
+ "response": {
+  "data": {
+   "aboutServer": {
+    "buildTime": "1795290719",
+    "buildType": "Stable",
+    "github": "https://github.com/Suwayomi/Suwayomi-Server",
+    "name": "Suwayomi-Server",
+    "version": "v2.4.2373"
+   }
+  }
+ },
+ "variables": {}
+}

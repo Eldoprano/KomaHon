@@ -1,0 +1,107 @@
+{
+ "query": "mutation($s:LongString!,$t:FetchSourceMangaType!,$p:Int!,$q:String,$f:[FilterChangeInput!]){ fetchSourceManga(input:{source:$s,type:$t,page:$p,query:$q,filters:$f}){hasNextPage mangas{id title url realUrl thumbnailUrl inLibrary sourceId}}}",
+ "response": {
+  "data": {
+   "fetchSourceManga": {
+    "hasNextPage": false,
+    "mangas": [
+     {
+      "id": 1,
+      "inLibrary": false,
+      "realUrl": "https://mangapill.com/manga/1/berserk",
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/1/thumbnail",
+      "title": "Berserk",
+      "url": "/manga/1/berserk"
+     },
+     {
+      "id": 2,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/2/thumbnail",
+      "title": "One Piece",
+      "url": "/manga/2/one-piece"
+     },
+     {
+      "id": 3,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/3/thumbnail",
+      "title": "Kingdom",
+      "url": "/manga/8/kingdom"
+     },
+     {
+      "id": 4,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/4/thumbnail",
+      "title": "Chainsaw Man",
+      "url": "/manga/723/chainsaw-man"
+     },
+     {
+      "id": 5,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/5/thumbnail",
+      "title": "Hunter x Hunter",
+      "url": "/manga/1828/hunter-x-hunter"
+     },
+     {
+      "id": 6,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/6/thumbnail",
+      "title": "One-Punch Man",
+      "url": "/manga/3262/one-punch-man"
+     },
+     {
+      "id": 7,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/7/thumbnail",
+      "title": "Spy X Family",
+      "url": "/manga/4143/spy-x-family"
+     },
+     {
+      "id": 8,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/8/thumbnail",
+      "title": "Vinland Saga",
+      "url": "/manga/4741/vinland-saga"
+     },
+     {
+      "id": 9,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/9/thumbnail",
+      "title": "Tokyo Revengers",
+      "url": "/manga/5085/tokyo-revengers"
+     },
+     {
+      "id": 10,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/10/thumbnail",
+      "title": "Ousama Ranking",
+      "url": "/manga/5764/ousama-ranking"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "p": 1,
+  "s": "8448310129093543312",
+  "t": "POPULAR"
+ }
+}

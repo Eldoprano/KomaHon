@@ -277,6 +277,14 @@ KINDS.suwayomi = function(self, app)
         action("Password", cfg.password and "••••••" or "none", function()
             app:input("Password", "", function(t) save("password", t) end, { password = true })
         end),
+        action("Login type", ({ basic = "Basic auth", ui_login = "Web UI login (JWT)", none = "No login" })[cfg.auth_mode or (cfg.username and "basic" or "none")],
+            function()
+                app:menu("Suwayomi login type", {
+                    { text = "Basic auth (server.conf authMode = basic_auth)", callback = function() save("auth_mode", "basic") end },
+                    { text = "Web UI login (authMode = ui_login)", callback = function() save("auth_mode", "ui_login") end },
+                    { text = "No login", callback = function() save("auth_mode", "none") end },
+                })
+            end),
         header("Status"),
         action("Test connection and load sources", #cached .. " source(s) cached", function()
             if not cfg.url then return app:message("Set the server URL first.") end

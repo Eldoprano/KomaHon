@@ -1,0 +1,90 @@
+{
+ "query": "mutation($s:LongString!,$t:FetchSourceMangaType!,$p:Int!,$q:String,$f:[FilterChangeInput!]){ fetchSourceManga(input:{source:$s,type:$t,page:$p,query:$q,filters:$f}){hasNextPage mangas{id title url realUrl thumbnailUrl inLibrary sourceId}}}",
+ "response": {
+  "data": {
+   "fetchSourceManga": {
+    "hasNextPage": false,
+    "mangas": [
+     {
+      "id": 130,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/130/thumbnail",
+      "title": "Ori no Naka no Soloist",
+      "url": "/manga/5121/ori-no-naka-no-soloist"
+     },
+     {
+      "id": 131,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/131/thumbnail",
+      "title": "Solo Glitch Player",
+      "url": "/manga/6372/solo-glitch-player"
+     },
+     {
+      "id": 132,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/132/thumbnail",
+      "title": "Solo Leveling Novel",
+      "url": "/manga/8136/solo-leveling-novel"
+     },
+     {
+      "id": 133,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/133/thumbnail",
+      "title": "Solo Leveling: Ragnarok Novel",
+      "url": "/manga/8202/solo-leveling-ragnarok-novel"
+     },
+     {
+      "id": 134,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/134/thumbnail",
+      "title": "Futari Solo Camp",
+      "url": "/manga/9176/futari-solo-camp"
+     },
+     {
+      "id": 135,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/135/thumbnail",
+      "title": "Guild no Uketsukejou desu ga, Zangyou wa Iya nanode Boss wo Solo Toubatsu Shiyou to Omoimasu",
+      "url": "/manga/7323/guild-no-uketsukejou-desu-ga-zangyou-wa-iya-nanode-boss-wo-solo-toubatsu-shiyou-to-omoimasu"
+     },
+     {
+      "id": 136,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/136/thumbnail",
+      "title": "Hitori Koukan Nikki",
+      "url": "/manga/5525/hitori-koukan-nikki"
+     },
+     {
+      "id": 137,
+      "inLibrary": false,
+      "realUrl": null,
+      "sourceId": "8448310129093543312",
+      "thumbnailUrl": "/api/v1/manga/137/thumbnail",
+      "title": "God Child",
+      "url": "/manga/6443/god-child"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "p": 1,
+  "q": "solo",
+  "s": "8448310129093543312",
+  "t": "SEARCH"
+ }
+}

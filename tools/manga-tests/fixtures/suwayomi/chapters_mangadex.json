@@ -1,0 +1,89 @@
+{
+ "query": "mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:false,fetchChapters:true}){chapters{id name url realUrl chapterNumber uploadDate scanlator sourceOrder pageCount isRead lastPageRead isBookmarked mangaId}}}",
+ "response": {
+  "data": {
+   "fetchMangaAndChapters": {
+    "chapters": [
+     {
+      "chapterNumber": 1.0,
+      "id": 406,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 138,
+      "name": "Ch.1",
+      "pageCount": 40,
+      "realUrl": "https://mangadex.org/chapter/c8c87464-f576-4adf-8484-6ee49379e69c",
+      "scanlator": "In Cnnuy We Thrust",
+      "sourceOrder": 1,
+      "uploadDate": "1793349971000",
+      "url": "/chapter/c8c87464-f576-4adf-8484-6ee49379e69c"
+     },
+     {
+      "chapterNumber": 2.0,
+      "id": 407,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 138,
+      "name": "Ch.2",
+      "pageCount": -1,
+      "realUrl": "https://mangadex.org/chapter/ac608139-9d77-4638-b141-32f72da4c797",
+      "scanlator": "In Cnnuy We Thrust",
+      "sourceOrder": 2,
+      "uploadDate": "1793432070000",
+      "url": "/chapter/ac608139-9d77-4638-b141-32f72da4c797"
+     },
+     {
+      "chapterNumber": 3.0,
+      "id": 408,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 138,
+      "name": "Ch.3",
+      "pageCount": -1,
+      "realUrl": "https://mangadex.org/chapter/538d96aa-81f8-4e59-b8af-a88018fb1b05",
+      "scanlator": "In Cnnuy We Thrust",
+      "sourceOrder": 3,
+      "uploadDate": "1793488268000",
+      "url": "/chapter/538d96aa-81f8-4e59-b8af-a88018fb1b05"
+     },
+     {
+      "chapterNumber": 4.0,
+      "id": 409,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 138,
+      "name": "Ch.4",
+      "pageCount": -1,
+      "realUrl": "https://mangadex.org/chapter/ed97bb59-0e19-4b1f-88b3-6a9b2f28d37b",
+      "scanlator": "In Cnnuy We Thrust",
+      "sourceOrder": 4,
+      "uploadDate": "1793512679000",
+      "url": "/chapter/ed97bb59-0e19-4b1f-88b3-6a9b2f28d37b"
+     },
+     {
+      "chapterNumber": 5.0,
+      "id": 410,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 138,
+      "name": "Ch.5",
+      "pageCount": -1,
+      "realUrl": "https://mangadex.org/chapter/ae0267af-0785-466b-bb80-fddf2b44abec",
+      "scanlator": "In Cnnuy We Thrust",
+      "sourceOrder": 5,
+      "uploadDate": "1795653220000",
+      "url": "/chapter/ae0267af-0785-466b-bb80-fddf2b44abec"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "id": 138
+ }
+}

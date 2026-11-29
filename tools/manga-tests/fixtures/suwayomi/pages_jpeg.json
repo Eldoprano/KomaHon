@@ -1,0 +1,43 @@
+{
+ "query": "mutation($id:Int!,$f:String){fetchChapterPages(input:{chapterId:$id,format:$f}){pages chapter{id pageCount}}}",
+ "response": {
+  "data": {
+   "fetchChapterPages": {
+    "chapter": {
+     "id": 405,
+     "pageCount": 24
+    },
+    "pages": [
+     "/api/v1/manga/1/chapter/405/page/0?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/1?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/2?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/3?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/4?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/5?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/6?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/7?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/8?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/9?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/10?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/11?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/12?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/13?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/14?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/15?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/16?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/17?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/18?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/19?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/20?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/21?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/22?format=image%2Fjpeg",
+     "/api/v1/manga/1/chapter/405/page/23?format=image%2Fjpeg"
+    ]
+   }
+  }
+ },
+ "variables": {
+  "f": "image/jpeg",
+  "id": 405
+ }
+}

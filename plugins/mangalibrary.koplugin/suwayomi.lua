@@ -1,0 +1,1013 @@
+-- Suwayomi-Server bridge: real Mihon/Keiyoushi extensions through a
+-- self-hosted server (https://github.com/Suwayomi/Suwayomi-Server).
+-- Pure module: no UI requires. All network goes through the `http` object
+-- (see CONTRACT.md); plain http:// is allowed only for the configured server.
+--
+-- Verified live against Suwayomi-Server v2.4.2373 (Extension API 1.6 schema:
+-- extension stores, contentWarning, fetchMangaAndChapters). Older servers
+-- (v2.0-v2.2: settings.extensionRepos, isNsfw, fetchManga/fetchChapters) are
+-- detected with one introspection request and use the legacy field names.
+local json = require("dkjson")
+
+local Suwayomi = {}
+Suwayomi.__index = Suwayomi
+Suwayomi.VERSION = 1
+Suwayomi.ID_PREFIX = "suwayomi:"
+Suwayomi.KEIYOUSHI_REPO = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
+Suwayomi.LOCAL_SOURCE_ID = "0"
+
+local EMPTY_OBJECT = setmetatable({}, { __jsontype = "object" })
+
+local function log(fmt, ...)
+    io.stdout:write("[Suwayomi] " .. string.format(fmt, ...) .. "\n")
+    io.stdout:flush()
+end
+
+-- Minimal RFC 4648 base64 (Basic auth header).
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local function base64(s)
+    local out = {}
+    for i = 1, #s, 3 do
+        local a, b, c = s:byte(i, i + 2)
+        local n = a * 65536 + (b or 0) * 256 + (c or 0)
+        local c1 = math.floor(n / 262144) % 64
+        local c2 = math.floor(n / 4096) % 64
+        local c3 = math.floor(n / 64) % 64
+        local c4 = n % 64
+        out[#out + 1] = B64:sub(c1 + 1, c1 + 1) .. B64:sub(c2 + 1, c2 + 1)
+            .. (b and B64:sub(c3 + 1, c3 + 1) or "=") .. (c and B64:sub(c4 + 1, c4 + 1) or "=")
+    end
+    return table.concat(out)
+end
+Suwayomi._base64 = base64
+
+local function str(v)
+    if type(v) == "string" then return v end
+    if type(v) == "number" then return tostring(v) end
+    return nil
+end
+
+local function nonempty(v)
+    v = str(v)
+    if v and v ~= "" then return v end
+    return nil
+end
+
+-- Suwayomi internal ids (manga, chapter) are GraphQL Int. Source ids are
+-- LongString (64-bit): keep them as strings, never convert to Lua numbers.
+local function int_id(v, what)
+    local s = str(v)
+    assert(s and s:match("^%d+$") and #s <= 10, "Invalid Suwayomi " .. (what or "id"))
+    return tonumber(s)
+end
+
+local function long_id(v)
+    local s = str(v)
+    assert(s and s:match("^%-?%d+$") and #s <= 20, "Invalid Suwayomi source id")
+    return s
+end
+
+-- Timestamps: Suwayomi gives LongString, usually milliseconds (uploadDate,
+-- lastReadAt) and sometimes seconds (inLibraryAt). Return unix seconds.
+local function seconds(v)
+    local n = tonumber(v)
+    if not n or n <= 0 then return nil end
+    if n > 1e11 then n = n / 1000 end
+    return math.floor(n)
+end
+Suwayomi._seconds = seconds
+
+local STATUS = {
+    ONGOING = "ongoing", COMPLETED = "completed", ON_HIATUS = "hiatus",
+    CANCELLED = "cancelled", PUBLISHING_FINISHED = "publishing_finished",
+    LICENSED = "unknown", UNKNOWN = "unknown",
+}
+
+---------------------------------------------------------------------------
+-- Client
+---------------------------------------------------------------------------
+
+-- cfg = { url = "http://host:4567[/subpath]", username =, password =,
+--         auth_mode = "basic"|"ui_login"|"none" (default: basic when a
+--         username is set), page_format = "image/jpeg"|nil (server-side
+--         conversion of page images), include_nsfw = bool }
+function Suwayomi.new(http, cfg)
+    cfg = cfg or {}
+    local url = assert(nonempty(cfg.url), "Suwayomi server URL is not set")
+    url = url:gsub("%s+", ""):gsub("/+$", "")
+    if not url:match("^https?://") then url = "http://" .. url end
+    local scheme, host, path = url:match("^(https?)://([^/?#]+)(.*)$")
+    assert(scheme and host and not host:find("@", 1, true),
+        "Suwayomi URL must look like http://host:4567 (no credentials in the URL)")
+    assert(path == "" or path:match("^/[%w%-._~/%%]*$"), "Suwayomi URL must not contain a query")
+    path = path:gsub("/api/graphql$", ""):gsub("/+$", "")
+    local self = setmetatable({}, Suwayomi)
+    self.http = http
+    self.origin = scheme .. "://" .. host
+    self.path = path
+    self.base = self.origin .. path
+    self.allow_http = scheme == "http"
+    self.username = nonempty(cfg.username)
+    self.password = str(cfg.password) or ""
+    self.auth_mode = cfg.auth_mode or (self.username and "basic" or "none")
+    assert(self.auth_mode == "basic" or self.auth_mode == "ui_login" or self.auth_mode == "none",
+        "Unknown Suwayomi auth mode")
+    self.page_format = nonempty(cfg.page_format)
+    self.include_nsfw = cfg.include_nsfw ~= false
+    self.max_bytes = cfg.max_bytes or 16 * 1024 * 1024
+    return self
+end
+
+-- Headers that must accompany every request to the server, including image
+-- requests (pages, covers, icons) made later by the downloader.
+function Suwayomi:authHeaders()
+    if self.auth_mode == "basic" and self.username then
+        return { Authorization = "Basic " .. base64(self.username .. ":" .. self.password) }
+    elseif self.auth_mode == "ui_login" and self.access_token then
+        return { Authorization = "Bearer " .. self.access_token }
+    end
+    return {}
+end
+
+-- Absolute URL for a server-relative path such as /api/v1/manga/1/thumbnail.
+-- A server configured with a subpath already includes it; a reverse proxy
+-- prefix that the server does not know about is added here.
+function Suwayomi:absolute(path)
+    path = str(path)
+    if not path or path == "" then return nil end
+    if path:match("^https?://") then return path end
+    if path:sub(1, 1) ~= "/" then path = "/" .. path end
+    if self.path ~= "" and path:sub(1, #self.path + 1) == self.path .. "/" then
+        return self.origin .. path
+    end
+    return self.base .. path
+end
+
+local function auth_error(code)
+    return "Suwayomi rejected the login (HTTP " .. tostring(code)
+        .. "); check username, password and auth mode"
+end
+
+function Suwayomi:_post(http, payload)
+    local headers = { ["Content-Type"] = "application/json", Accept = "application/json" }
+    for k, v in pairs(self:authHeaders()) do headers[k] = v end
+    local res = (http or self.http):request({
+        url = self.base .. "/api/graphql", method = "POST", headers = headers,
+        body = json.encode(payload), allow_http = self.allow_http, full = true,
+        ok_codes = { 200, 400, 401, 403, 404, 500 }, max_bytes = self.max_bytes,
+    })
+    local code = tonumber(res.code) or 200
+    local rh = res.headers or {}
+    if code == 401 or code == 403 or (code == 404 and (rh["www-authenticate"] or rh["WWW-Authenticate"])) then
+        return nil, auth_error(code), true
+    end
+    if code == 404 then
+        return nil, "No Suwayomi GraphQL API at " .. self.base .. " (HTTP 404); check the server URL"
+    end
+    local data, _, err = json.decode(res.body or "")
+    if err or type(data) ~= "table" then
+        return nil, "Suwayomi returned an invalid response (HTTP " .. code .. ")"
+    end
+    if type(data.errors) == "table" and #data.errors > 0 then
+        local msgs = {}
+        for _, e in ipairs(data.errors) do
+            local m = type(e) == "table" and tostring(e.message) or tostring(e)
+            -- Server exceptions carry a Java stack trace after the first line.
+            m = m:match("^([^\r\n]*)") or m
+            msgs[#msgs + 1] = m:gsub("^Exception while fetching data %(([^)]*)%) : ", "%1: ")
+        end
+        local msg = table.concat(msgs, "; ")
+        local unauthorized = msg:lower():find("unauthorized", 1, true) ~= nil
+        return nil, "Suwayomi: " .. msg, unauthorized
+    end
+    if type(data.data) ~= "table" then
+        return nil, "Suwayomi returned no data (HTTP " .. code .. ")"
+    end
+    return data.data
+end
+
+function Suwayomi:login(http)
+    assert(self.auth_mode == "ui_login", "login() is only used for the UI_LOGIN auth mode")
+    assert(self.username, "Suwayomi username is not set")
+    self.access_token = nil
+    local data, err = self:_post(http, {
+        query = "mutation($u:String!,$p:String!){login(input:{username:$u,password:$p}){accessToken refreshToken}}",
+        variables = { u = self.username, p = self.password },
+    })
+    if not data then
+        error(err:find("rejected the login", 1, true) and err
+            or ("Suwayomi rejected the login: " .. err:gsub("^Suwayomi: ", "")), 0)
+    end
+    local token = data.login and nonempty(data.login.accessToken)
+    assert(token and not token:find("[%z\r\n]"), "Suwayomi login returned no token")
+    self.access_token = token
+    self.refresh_token = nonempty(data.login.refreshToken)
+    self.token_time = os.time()
+    return token
+end
+
+-- Access tokens live 5 minutes by default (server.jwtTokenExpiry). Renew
+-- them well before that so page URLs handed to the downloader stay valid.
+Suwayomi.TOKEN_RENEW_AFTER = 180
+
+function Suwayomi:_renew_token(http)
+    if self.refresh_token then
+        local refresh = self.refresh_token
+        self.access_token = nil
+        local data = self:_post(http, {
+            query = "mutation($t:String!){refreshToken(input:{refreshToken:$t}){accessToken}}",
+            variables = { t = refresh },
+        })
+        local token = data and data.refreshToken and nonempty(data.refreshToken.accessToken)
+        if token and not token:find("[%z\r\n]") then
+            self.access_token, self.token_time = token, os.time()
+            return token
+        end
+    end
+    return self:login(http)
+end
+
+-- Run a GraphQL document. Raises a readable error string on failure.
+function Suwayomi:gql(query, variables, http)
+    if self.auth_mode == "ui_login" then
+        if not self.access_token then self:login(http)
+        elseif os.time() - (self.token_time or 0) > Suwayomi.TOKEN_RENEW_AFTER then self:_renew_token(http) end
+    end
+    local payload = { query = query, variables = variables or EMPTY_OBJECT }
+    local data, err, unauthorized = self:_post(http, payload)
+    if not data and unauthorized and self.auth_mode == "ui_login" then
+        self:login(http) -- token expired: one fresh login, then retry once
+        data, err = self:_post(http, payload)
+    end
+    if not data then error(err, 0) end
+    return data
+end
+
+-- One introspection request (the server rejects bigger ones) decides which
+-- schema generation we talk to.
+function Suwayomi:schema(http)
+    if self._schema then return self._schema end
+    local ok, data = pcall(self.gql, self, '{__type(name:"Mutation"){fields{name}}}', nil, http)
+    local names = {}
+    if ok and data.__type and type(data.__type.fields) == "table" then
+        for _, f in ipairs(data.__type.fields) do names[f.name] = true end
+    elseif not ok and tostring(data):find("rejected the login", 1, true) then
+        error(data, 0)
+    end
+    if not next(names) then
+        -- Introspection disabled: assume the current schema.
+        names = { addExtensionStore = true, fetchMangaAndChapters = true }
+    end
+    self._schema = {
+        stores = names.addExtensionStore == true,              -- Extension API 1.6+
+        fetch_both = names.fetchMangaAndChapters == true,
+        legacy_fetch = names.fetchManga == true and names.fetchChapters == true,
+    }
+    return self._schema
+end
+
+function Suwayomi:about(http)
+    local data = self:gql("{aboutServer{name version buildType buildTime github}}", nil, http)
+    local a = data.aboutServer or {}
+    return { name = a.name, version = a.version, build_type = a.buildType,
+        build_time = seconds(a.buildTime), github = a.github }
+end
+
+---------------------------------------------------------------------------
+-- Sources
+---------------------------------------------------------------------------
+
+local function warning_fields(modern)
+    return modern and "contentWarning" or "isNsfw"
+end
+
+local function nsfw_of(node)
+    if node.contentWarning ~= nil then return node.contentWarning == "NSFW", (tostring(node.contentWarning)):lower() end
+    if node.isNsfw ~= nil then return node.isNsfw == true, node.isNsfw and "nsfw" or "safe" end
+    return false, "unknown"
+end
+
+function Suwayomi:_source_entry(s)
+    local nsfw, warning = nsfw_of(s)
+    local ext = type(s.extension) == "table" and s.extension or {}
+    return {
+        id = long_id(s.id), name = str(s.name) or "?", display_name = str(s.displayName) or str(s.name),
+        lang = str(s.lang) or "all", icon_url = self:absolute(s.iconUrl), icon_headers = self:authHeaders(),
+        supports_latest = s.supportsLatest == true, nsfw = nsfw, content_warning = warning,
+        configurable = s.isConfigurable == true, pkg = str(ext.pkgName), extension = str(ext.name),
+        extension_version = str(ext.versionName),
+    }
+end
+
+-- opts.include_local: also list Suwayomi's "Local source" (files on the server).
+function Suwayomi:sources(opts, http)
+    opts = opts or {}
+    local modern = self:schema(http).stores
+    local data = self:gql("{sources{nodes{id name lang displayName iconUrl supportsLatest isConfigurable "
+        .. warning_fields(modern) .. " extension{pkgName name versionName}}}}", nil, http)
+    local out = {}
+    for _, s in ipairs(data.sources and data.sources.nodes or {}) do
+        local entry = self:_source_entry(s)
+        if (entry.id ~= Suwayomi.LOCAL_SOURCE_ID or opts.include_local)
+            and (self.include_nsfw or not entry.nsfw) then
+            out[#out + 1] = entry
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.lang ~= b.lang then return a.lang < b.lang end
+        return a.display_name:lower() < b.display_name:lower()
+    end)
+    return out
+end
+
+---------------------------------------------------------------------------
+-- Manga / chapter mapping
+---------------------------------------------------------------------------
+
+local MANGA_FIELDS = "id title url realUrl thumbnailUrl inLibrary sourceId"
+local DETAIL_FIELDS = MANGA_FIELDS .. " author artist description genre status initialized"
+local CHAPTER_FIELDS = "id name url realUrl chapterNumber uploadDate scanlator sourceOrder pageCount isRead lastPageRead isBookmarked mangaId"
+
+function Suwayomi:_item(m)
+    local id = tostring(int_id(m.id, "manga id"))
+    return {
+        id = id, title = str(m.title) or "Untitled",
+        url = nonempty(m.realUrl) or (self.base .. "/manga/" .. id),
+        cover_url = self:absolute(m.thumbnailUrl), cover_headers = self:authHeaders(),
+        source_url = str(m.url), in_library = m.inLibrary == true,
+        suwayomi_source = str(m.sourceId),
+    }
+end
+
+function Suwayomi:_details(m)
+    local item = self:_item(m)
+    local genres = {}
+    for _, g in ipairs(type(m.genre) == "table" and m.genre or {}) do
+        if type(g) == "string" and g ~= "" then genres[#genres + 1] = g end
+    end
+    item.author = nonempty(m.author)
+    item.artist = nonempty(m.artist)
+    item.description = nonempty(m.description)
+    item.genres = genres
+    item.status = STATUS[m.status] or "unknown"
+    return item
+end
+
+function Suwayomi:_chapter(c)
+    local id = tostring(int_id(c.id, "chapter id"))
+    local number = tonumber(c.chapterNumber)
+    if number and number < 0 then number = nil end
+    -- Number recognition can pick the wrong digits ("Group 2 Chapter 386"
+    -- -> 2). An explicit "Chapter N"/"Ch. N" in the name wins.
+    local name = str(c.name) or ""
+    local explicit = tonumber(name:lower():match("chapter%s*(%d+%.?%d*)")
+        or name:lower():match("ch%.%s*(%d+%.?%d*)"))
+    if explicit and explicit ~= number then number = explicit end
+    return {
+        id = id, title = str(c.name) or ("Chapter " .. (number or "?")),
+        url = nonempty(c.realUrl) or str(c.url), number = number,
+        date_upload = seconds(c.uploadDate), scanlator = nonempty(c.scanlator),
+        source_order = tonumber(c.sourceOrder), page_count = tonumber(c.pageCount),
+        read = c.isRead == true, last_page_read = tonumber(c.lastPageRead),
+        bookmarked = c.isBookmarked == true, manga_id = str(c.mangaId),
+    }
+end
+
+-- Newest first. Suwayomi numbers sourceOrder from the oldest chapter
+-- (1 = oldest, verified on v2.4 with MangaPill and MangaDex).
+local function sort_chapters(list)
+    table.sort(list, function(a, b)
+        local x, y = a.source_order or -1, b.source_order or -1
+        if x ~= y then return x > y end
+        return tonumber(a.id) > tonumber(b.id)
+    end)
+    return list
+end
+
+function Suwayomi:browse(source_id, kind, page, query, filters, http)
+    local data = self:gql([[mutation($s:LongString!,$t:FetchSourceMangaType!,$p:Int!,$q:String,$f:[FilterChangeInput!]){
+fetchSourceManga(input:{source:$s,type:$t,page:$p,query:$q,filters:$f}){hasNextPage mangas{]] .. MANGA_FIELDS .. "}}}",
+        { s = long_id(source_id), t = kind, p = math.max(1, math.floor(tonumber(page) or 1)),
+          q = query, f = filters }, http)
+    local r = data.fetchSourceManga or {}
+    local items, seen = {}, {}
+    for _, m in ipairs(r.mangas or {}) do
+        local item = self:_item(m)
+        if not seen[item.id] then
+            seen[item.id] = true
+            items[#items + 1] = item
+        end
+    end
+    return { items = items, has_next = r.hasNextPage == true }
+end
+
+function Suwayomi:manga(manga_id, fetch, http)
+    local id = int_id(manga_id, "manga id")
+    local schema = self:schema(http)
+    if fetch then
+        local ok, data = pcall(function()
+            if schema.fetch_both or not schema.legacy_fetch then
+                return self:gql("mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:true,fetchChapters:false}){manga{"
+                    .. DETAIL_FIELDS .. "}}}", { id = id }, http).fetchMangaAndChapters.manga
+            end
+            return self:gql("mutation($id:Int!){fetchManga(input:{id:$id}){manga{" .. DETAIL_FIELDS .. "}}}",
+                { id = id }, http).fetchManga.manga
+        end)
+        if ok and type(data) == "table" then return self:_details(data) end
+        log("details refresh failed, using server cache: %s", tostring(data))
+        local cached = self:gql("query($id:Int!){manga(id:$id){" .. DETAIL_FIELDS .. "}}", { id = id }, http).manga
+        if not (cached and cached.initialized) then error(data, 0) end
+        local d = self:_details(cached)
+        d.stale = true
+        return d
+    end
+    return self:_details(self:gql("query($id:Int!){manga(id:$id){" .. DETAIL_FIELDS .. "}}", { id = id }, http).manga)
+end
+
+-- fetch=true asks the server to refresh the list from the source first.
+function Suwayomi:chapterList(manga_id, fetch, http)
+    local id = int_id(manga_id, "manga id")
+    local rows
+    if fetch then
+        local schema = self:schema(http)
+        local ok, res = pcall(function()
+            if schema.fetch_both or not schema.legacy_fetch then
+                return self:gql("mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:false,fetchChapters:true}){chapters{"
+                    .. CHAPTER_FIELDS .. "}}}", { id = id }, http).fetchMangaAndChapters.chapters
+            end
+            return self:gql("mutation($id:Int!){fetchChapters(input:{mangaId:$id}){chapters{" .. CHAPTER_FIELDS .. "}}}",
+                { id = id }, http).fetchChapters.chapters
+        end)
+        if ok and type(res) == "table" then rows = res
+        else
+            log("chapter refresh failed, using server cache: %s", tostring(res))
+            rows = self:gql("query($id:Int!){chapters(condition:{mangaId:$id}){nodes{" .. CHAPTER_FIELDS .. "}}}",
+                { id = id }, http).chapters.nodes or {}
+            if #rows == 0 then error(res, 0) end
+        end
+    else
+        rows = self:gql("query($id:Int!){chapters(condition:{mangaId:$id}){nodes{" .. CHAPTER_FIELDS .. "}}}",
+            { id = id }, http).chapters.nodes or {}
+    end
+    local out = {}
+    for _, c in ipairs(rows) do out[#out + 1] = self:_chapter(c) end
+    return sort_chapters(out)
+end
+
+-- Page image URLs served (and cached) by the server itself.
+function Suwayomi:pageList(chapter_id, http)
+    local id = int_id(chapter_id, "chapter id")
+    local query, vars
+    if self.page_format then
+        query = "mutation($id:Int!,$f:String){fetchChapterPages(input:{chapterId:$id,format:$f}){pages chapter{id pageCount}}}"
+        vars = { id = id, f = self.page_format }
+    else
+        query = "mutation($id:Int!){fetchChapterPages(input:{chapterId:$id}){pages chapter{id pageCount}}}"
+        vars = { id = id }
+    end
+    local r = self:gql(query, vars, http).fetchChapterPages or {}
+    local headers = self:authHeaders()
+    local pages = {}
+    for _, p in ipairs(r.pages or {}) do
+        local url = self:absolute(p)
+        assert(url and not url:find("[%z\r\n]"), "Invalid Suwayomi page URL")
+        pages[#pages + 1] = { url = url, headers = headers, allow_http = self.allow_http }
+    end
+    assert(#pages > 0, "Suwayomi returned no pages for this chapter")
+    return pages
+end
+
+function Suwayomi:setInLibrary(manga_id, in_library, http)
+    local data = self:gql("mutation($id:Int!,$v:Boolean!){updateManga(input:{id:$id,patch:{inLibrary:$v}}){manga{id inLibrary}}}",
+        { id = int_id(manga_id, "manga id"), v = in_library and true or false }, http)
+    return data.updateManga and data.updateManga.manga and data.updateManga.manga.inLibrary == true
+end
+
+-- Mark chapters read/unread on the server (keeps Suwayomi/Mihon in sync).
+function Suwayomi:setChaptersRead(chapter_ids, read, http)
+    local ids = {}
+    for _, c in ipairs(chapter_ids) do ids[#ids + 1] = int_id(c, "chapter id") end
+    if #ids == 0 then return true end
+    self:gql("mutation($ids:[Int!]!,$r:Boolean!){updateChapters(input:{ids:$ids,patch:{isRead:$r}}){chapters{id}}}",
+        { ids = ids, r = read and true or false }, http)
+    return true
+end
+
+---------------------------------------------------------------------------
+-- Filters: Suwayomi FilterList <-> CONTRACT.md filters
+---------------------------------------------------------------------------
+
+-- GraphQL forbids one alias with different types across fragments, so every
+-- `default` gets its own alias (normalised back in normalise_filter).
+local FILTER_FIELDS = [[filters{__typename
+...on SelectFilter{name selectDefault:default values}
+...on SortFilter{name values sortDefault:default{index ascending}}
+...on CheckBoxFilter{name checkDefault:default}
+...on TriStateFilter{name triDefault:default}
+...on TextFilter{name textDefault:default}
+...on GroupFilter{name filters{__typename
+  ...on CheckBoxFilter{name checkDefault:default}
+  ...on TriStateFilter{name triDefault:default}}}}]]
+
+local function normalise_filter(f)
+    if type(f) ~= "table" then return f end
+    if f.default == nil then
+        f.default = f.selectDefault
+        if f.default == nil then f.default = f.sortDefault end
+        if f.default == nil then f.default = f.checkDefault end
+        if f.default == nil then f.default = f.triDefault end
+        if f.default == nil then f.default = f.textDefault end
+    end
+    if type(f.filters) == "table" then
+        for _, c in ipairs(f.filters) do normalise_filter(c) end
+    end
+    return f
+end
+
+-- Returns contract filters plus a private `_suwayomi` description per key.
+function Suwayomi.mapFilters(list)
+    local out = {}
+    for i, f in ipairs(list or {}) do
+        normalise_filter(f)
+        local pos = i - 1
+        local key = "f" .. pos
+        local t = f.__typename
+        if t == "SelectFilter" and type(f.values) == "table" and #f.values > 0 then
+            local options = {}
+            for j, v in ipairs(f.values) do options[j] = { tostring(v), tostring(j - 1) } end
+            out[#out + 1] = { key = key, name = f.name, type = "select", options = options,
+                default = (tonumber(f.default) or 0) + 1, _kind = "select", _pos = pos }
+        elseif t == "SortFilter" and type(f.values) == "table" and #f.values > 0 then
+            local options, default = {}, 1
+            local d = type(f.default) == "table" and f.default or nil
+            for j, v in ipairs(f.values) do
+                options[#options + 1] = { tostring(v) .. " ↓", (j - 1) .. ":desc" }
+                if d and d.index == j - 1 and not d.ascending then default = #options end
+                options[#options + 1] = { tostring(v) .. " ↑", (j - 1) .. ":asc" }
+                if d and d.index == j - 1 and d.ascending then default = #options end
+            end
+            out[#out + 1] = { key = key, name = f.name, type = "select", options = options,
+                default = default, _kind = "sort", _pos = pos }
+        elseif t == "CheckBoxFilter" then
+            out[#out + 1] = { key = key, name = f.name, type = "select",
+                options = { { "No", "false" }, { "Yes", "true" } }, default = f.default and 2 or 1,
+                _kind = "checkbox", _pos = pos }
+        elseif t == "TriStateFilter" then
+            out[#out + 1] = { key = key, name = f.name, type = "select",
+                options = { { "Any", "IGNORE" }, { "Include", "INCLUDE" }, { "Exclude", "EXCLUDE" } },
+                default = f.default == "INCLUDE" and 2 or f.default == "EXCLUDE" and 3 or 1,
+                _kind = "tristate", _pos = pos }
+        elseif t == "GroupFilter" and type(f.filters) == "table" then
+            local include, exclude = {}, {}
+            for j, c in ipairs(f.filters) do
+                if c.__typename == "CheckBoxFilter" then
+                    include[#include + 1] = { tostring(c.name), tostring(j - 1) }
+                elseif c.__typename == "TriStateFilter" then
+                    include[#include + 1] = { tostring(c.name), (j - 1) .. "+" }
+                    exclude[#exclude + 1] = { "Exclude: " .. tostring(c.name), (j - 1) .. "-" }
+                end
+            end
+            for _, o in ipairs(exclude) do include[#include + 1] = o end
+            if #include > 0 then
+                out[#out + 1] = { key = key, name = f.name, type = "multi", options = include,
+                    _kind = "group", _pos = pos }
+            end
+        end
+        -- Text, Header and Separator filters have no contract equivalent.
+    end
+    return out
+end
+
+-- selection = { f3 = "2", f5 = { "1", "4+" } } --> [FilterChangeInput]
+function Suwayomi.filterChanges(mapped, selection)
+    if type(selection) ~= "table" then return nil end
+    local changes = {}
+    for _, f in ipairs(mapped or {}) do
+        local v = selection[f.key]
+        if v ~= nil then
+            if f._kind == "select" and tonumber(v) then
+                changes[#changes + 1] = { position = f._pos, selectState = math.floor(tonumber(v)) }
+            elseif f._kind == "sort" and type(v) == "string" then
+                local idx, dir = v:match("^(%d+):(%a+)$")
+                if idx then
+                    changes[#changes + 1] = { position = f._pos,
+                        sortState = { index = tonumber(idx), ascending = dir == "asc" } }
+                end
+            elseif f._kind == "checkbox" then
+                changes[#changes + 1] = { position = f._pos, checkBoxState = v == true or v == "true" }
+            elseif f._kind == "tristate" and (v == "IGNORE" or v == "INCLUDE" or v == "EXCLUDE") then
+                changes[#changes + 1] = { position = f._pos, triState = v }
+            elseif f._kind == "group" and type(v) == "table" then
+                for _, sel in ipairs(v) do
+                    local j, mark = tostring(sel):match("^(%d+)([+-]?)$")
+                    if j then
+                        local child = { position = tonumber(j) }
+                        if mark == "" then child.checkBoxState = true
+                        else child.triState = mark == "+" and "INCLUDE" or "EXCLUDE" end
+                        changes[#changes + 1] = { position = f._pos, groupChange = child }
+                    end
+                end
+            end
+        end
+    end
+    return #changes > 0 and changes or nil
+end
+
+function Suwayomi:sourceFilters(source_id, http)
+    local data = self:gql("query($id:LongString!){source(id:$id){" .. FILTER_FIELDS .. "}}",
+        { id = long_id(source_id) }, http)
+    return Suwayomi.mapFilters(data.source and data.source.filters)
+end
+
+-- Extension settings (Mihon "source preferences", e.g. MangaDex data saver
+-- or image quality). Returns { { position=, type="switch"|"checkbox"|"text"|
+-- "list"|"multi", key=, title=, summary=, value=, default=, options={{label,
+-- value}...} }... } for visible preferences.
+local PREF_FIELDS = [[preferences{__typename
+...on SwitchPreference{key title summary visible switchValue:currentValue switchDefault:default}
+...on CheckBoxPreference{key title summary visible checkValue:currentValue checkDefault:default}
+...on EditTextPreference{key title summary visible textValue:currentValue textDefault:default}
+...on ListPreference{key title summary visible entries entryValues listValue:currentValue listDefault:default}
+...on MultiSelectListPreference{key title summary visible entries entryValues multiValue:currentValue multiDefault:default}}]]
+
+local PREF_KIND = {
+    SwitchPreference = { "switch", "switchValue", "switchDefault", "switchState" },
+    CheckBoxPreference = { "checkbox", "checkValue", "checkDefault", "checkBoxState" },
+    EditTextPreference = { "text", "textValue", "textDefault", "editTextState" },
+    ListPreference = { "list", "listValue", "listDefault", "listState" },
+    MultiSelectListPreference = { "multi", "multiValue", "multiDefault", "multiSelectState" },
+}
+
+local function map_preferences(list)
+    local out = {}
+    for i, p in ipairs(list or {}) do
+        local kind = PREF_KIND[p.__typename]
+        if kind and p.visible ~= false then
+            local entry = { position = i - 1, type = kind[1], key = str(p.key), title = str(p.title),
+                summary = str(p.summary), default = p[kind[3]] }
+            entry.value = p[kind[2]]
+            if entry.value == nil then entry.value = entry.default end
+            if type(p.entries) == "table" then
+                entry.options = {}
+                for j, label in ipairs(p.entries) do
+                    entry.options[j] = { tostring(label), tostring(p.entryValues and p.entryValues[j] or label) }
+                end
+            end
+            out[#out + 1] = entry
+        end
+    end
+    return out
+end
+Suwayomi._map_preferences = map_preferences
+
+function Suwayomi:preferences(source_id, http)
+    local data = self:gql("query($id:LongString!){source(id:$id){" .. PREF_FIELDS .. "}}",
+        { id = long_id(source_id) }, http)
+    return map_preferences(data.source and data.source.preferences)
+end
+
+-- pref: an entry from preferences() (needs position and type).
+function Suwayomi:setPreference(source_id, pref, value, http)
+    local field
+    for _, kind in pairs(PREF_KIND) do if kind[1] == pref.type then field = kind[4] end end
+    assert(field and tonumber(pref.position), "Unknown Suwayomi preference")
+    local change = { position = math.floor(tonumber(pref.position)) }
+    if pref.type == "switch" or pref.type == "checkbox" then change[field] = value == true
+    elseif pref.type == "multi" then
+        assert(type(value) == "table", "Multi-select preference needs a list")
+        change[field] = value
+    else change[field] = tostring(value) end
+    local data = self:gql("mutation($s:LongString!,$c:SourcePreferenceChangeInput!){updateSourcePreference(input:{source:$s,change:$c}){"
+        .. PREF_FIELDS .. "}}", { s = long_id(source_id), c = change }, http)
+    return map_preferences(data.updateSourcePreference and data.updateSourcePreference.preferences)
+end
+
+---------------------------------------------------------------------------
+-- Source adapter (CONTRACT.md v2)
+---------------------------------------------------------------------------
+
+-- src: an entry from client:sources(). opts.filters: fetch the source's
+-- filter list now (one request) so the adapter exposes `filters`.
+function Suwayomi:makeSource(src, opts)
+    opts = opts or {}
+    local client = self
+    local sid = long_id(src.id)
+    local adapter = {
+        id = Suwayomi.ID_PREFIX .. sid,
+        name = src.display_name or src.name or ("Suwayomi " .. sid),
+        lang = src.lang or "all",
+        version = Suwayomi.VERSION,
+        nsfw = src.nsfw == true,
+        supports_latest = src.supports_latest == true,
+        base_url = client.base,
+        icon_url = src.icon_url, icon_headers = src.icon_headers,
+        description = "Mihon extension " .. tostring(src.extension or src.name)
+            .. (src.extension_version and (" " .. src.extension_version) or "") .. " via Suwayomi",
+        suwayomi = client, suwayomi_source_id = sid,
+    }
+    if opts.filters then
+        local ok, mapped = pcall(client.sourceFilters, client, sid)
+        if ok then adapter.filters = mapped else log("filters unavailable for %s: %s", sid, tostring(mapped)) end
+    end
+    function adapter:loadFilters(http)
+        self.filters = client:sourceFilters(sid, http)
+        return self.filters
+    end
+    function adapter:popular(http, page)
+        return client:browse(sid, "POPULAR", page, nil, nil, http)
+    end
+    function adapter:latest(http, page)
+        return client:browse(sid, "LATEST", page, nil, nil, http)
+    end
+    function adapter:search(http, query, page, filters)
+        local changes = Suwayomi.filterChanges(self.filters, filters)
+        if (query == nil or query == "") and not changes then
+            return client:browse(sid, "POPULAR", page, nil, nil, http)
+        end
+        return client:browse(sid, "SEARCH", page, query or "", changes, http)
+    end
+    function adapter:details(http, manga)
+        return client:manga(manga.id, true, http)
+    end
+    function adapter:chapters(http, manga)
+        return client:chapterList(manga.id, true, http)
+    end
+    function adapter:pages(http, chapter)
+        return client:pageList(chapter.id, http)
+    end
+    return adapter
+end
+
+-- Adapters for every installed source (optionally filtered by languages).
+function Suwayomi:makeSources(langs, http)
+    local wanted
+    if type(langs) == "table" and #langs > 0 then
+        wanted = {}
+        for _, l in ipairs(langs) do wanted[l] = true end
+        wanted.all = true
+    end
+    local out = {}
+    for _, s in ipairs(self:sources(nil, http)) do
+        if not wanted or wanted[s.lang] then out[#out + 1] = self:makeSource(s) end
+    end
+    return out
+end
+
+-- Search several sources; a failing source is reported, not fatal.
+-- source_ids: list of Suwayomi source ids (nil = all installed sources).
+-- Returns { { source_id=, name=, lang=, items={...}, has_next=, error= }... }
+function Suwayomi:globalSearch(query, source_ids, opts, http)
+    opts = opts or {}
+    local by_id, list = {}, {}
+    local all = self:sources(nil, http)
+    for _, s in ipairs(all) do by_id[s.id] = s end
+    if source_ids then
+        for _, id in ipairs(source_ids) do
+            id = tostring(id):gsub("^" .. Suwayomi.ID_PREFIX, "")
+            list[#list + 1] = by_id[id] or { id = id, name = id, display_name = id, lang = "?" }
+        end
+    else list = all end
+    local results, started = {}, os.time()
+    for i, s in ipairs(list) do
+        local ok, r = pcall(self.browse, self, s.id, "SEARCH", 1, query or "", nil, http)
+        local entry = { source_id = s.id, adapter_id = Suwayomi.ID_PREFIX .. s.id,
+            name = s.display_name or s.name, lang = s.lang }
+        if ok then entry.items, entry.has_next = r.items, r.has_next
+        else entry.items, entry.error = {}, tostring(r) end
+        results[#results + 1] = entry
+        log("global search [%d/%d] %s: %s (elapsed %ds)", i, #list, tostring(entry.name),
+            ok and (#entry.items .. " results") or ("error: " .. entry.error), os.time() - started)
+        if opts.on_progress then opts.on_progress(i, #list, entry) end
+    end
+    return results
+end
+
+---------------------------------------------------------------------------
+-- Extensions and repositories
+---------------------------------------------------------------------------
+
+function Suwayomi:_extension_entry(e)
+    local nsfw, warning = nsfw_of(e)
+    return {
+        pkgName = str(e.pkgName), pkg = str(e.pkgName), name = str(e.name) or str(e.pkgName),
+        lang = str(e.lang) or "all", version = str(e.versionName),
+        version_code = tonumber(e.versionCodeLong or e.versionCode),
+        installed = e.isInstalled == true, has_update = e.hasUpdate == true,
+        obsolete = e.isObsolete == true, nsfw = nsfw, content_warning = warning,
+        icon_url = self:absolute(e.iconUrl), icon_headers = self:authHeaders(),
+        repo = str(e.storeIndexUrl) or str(e.repo),
+    }
+end
+
+function Suwayomi:_extension_fields()
+    if self:schema().stores then
+        return "pkgName name lang versionName versionCodeLong isInstalled hasUpdate isObsolete contentWarning iconUrl storeIndexUrl"
+    end
+    return "pkgName name lang versionName versionCode isInstalled hasUpdate isObsolete isNsfw iconUrl repo"
+end
+
+local function sort_extensions(list)
+    table.sort(list, function(a, b)
+        local ra = a.has_update and 0 or a.installed and 1 or 2
+        local rb = b.has_update and 0 or b.installed and 1 or 2
+        if ra ~= rb then return ra < rb end
+        if a.name:lower() ~= b.name:lower() then return a.name:lower() < b.name:lower() end
+        return a.pkg < b.pkg
+    end)
+    return list
+end
+
+-- opts.cached = true: list what the server already knows, without
+-- re-downloading the repository index.
+-- Returns list sorted: updates first, then installed, then available.
+function Suwayomi:extensions(opts, http)
+    opts = opts or {}
+    self:schema(http)
+    local rows
+    if opts.cached then
+        rows = self:gql("{extensions{nodes{" .. self:_extension_fields() .. "}}}", nil, http).extensions.nodes
+    else
+        rows = self:gql("mutation{fetchExtensions(input:{}){extensions{" .. self:_extension_fields() .. "}}}",
+            nil, http).fetchExtensions.extensions
+    end
+    local out = {}
+    for _, e in ipairs(rows or {}) do
+        local entry = self:_extension_entry(e)
+        if entry.pkg and (self.include_nsfw or not entry.nsfw) then out[#out + 1] = entry end
+    end
+    return sort_extensions(out)
+end
+
+function Suwayomi:_patch_extension(pkg, patch, http)
+    assert(type(pkg) == "string" and pkg:match("^[%w_.]+$"), "Invalid extension package name")
+    self:schema(http)
+    local data = self:gql("mutation($id:String!,$p:UpdateExtensionPatchInput!){updateExtension(input:{id:$id,patch:$p}){extension{"
+        .. self:_extension_fields() .. "}}}", { id = pkg, p = patch }, http)
+    local e = data.updateExtension and data.updateExtension.extension
+    if type(e) ~= "table" then
+        -- Uninstalling an extension whose store entry vanished removes the row.
+        if patch.uninstall then return nil end
+        error("Suwayomi does not know extension " .. pkg .. "; refresh the extension list", 0)
+    end
+    return self:_extension_entry(e)
+end
+
+-- Installing downloads the APK on the server and converts it; can take a while.
+function Suwayomi:installExtension(pkg, http)
+    log("installing extension %s", tostring(pkg))
+    local e = self:_patch_extension(pkg, { install = true }, http)
+    assert(e and e.installed, "Suwayomi could not install " .. tostring(pkg))
+    return e
+end
+
+function Suwayomi:updateExtension(pkg, http)
+    log("updating extension %s", tostring(pkg))
+    local e = self:_patch_extension(pkg, { update = true }, http)
+    assert(e and e.installed, "Suwayomi could not update " .. tostring(pkg))
+    return e
+end
+
+function Suwayomi:uninstallExtension(pkg, http)
+    log("uninstalling extension %s", tostring(pkg))
+    local e = self:_patch_extension(pkg, { uninstall = true }, http)
+    assert(not (e and e.installed), "Suwayomi could not uninstall " .. tostring(pkg))
+    return true
+end
+
+local function valid_repo(url)
+    return type(url) == "string" and url:match("^https://[%w%-._~:/?#@!$&'()*+,;=%%]+$") ~= nil
+end
+
+-- Returns a list of repository URLs, plus detailed entries
+-- { url=, name=, badge=, legacy= } as a second value.
+function Suwayomi:repos(http)
+    if self:schema(http).stores then
+        local data = self:gql("{extensionStores{nodes{indexUrl name badgeLabel isLegacy}}}", nil, http)
+        local urls, detail = {}, {}
+        for _, s in ipairs(data.extensionStores and data.extensionStores.nodes or {}) do
+            urls[#urls + 1] = s.indexUrl
+            detail[#detail + 1] = { url = s.indexUrl, name = s.name, badge = s.badgeLabel, legacy = s.isLegacy == true }
+        end
+        return urls, detail
+    end
+    local data = self:gql("{settings{extensionRepos}}", nil, http)
+    local urls, detail = {}, {}
+    for _, u in ipairs(data.settings and data.settings.extensionRepos or {}) do
+        urls[#urls + 1] = u
+        detail[#detail + 1] = { url = u }
+    end
+    return urls, detail
+end
+
+-- Adds a repository. Modern servers canonicalise the URL (Keiyoushi's
+-- index.min.json becomes .../index.pb); the stored URL is returned.
+function Suwayomi:addRepo(url, http)
+    assert(valid_repo(url), "Extension repository must be an https:// URL")
+    if self:schema(http).stores then
+        local data = self:gql("mutation($u:String!){addExtensionStore(input:{indexUrl:$u}){extensionStore{indexUrl name}}}",
+            { u = url }, http)
+        return data.addExtensionStore.extensionStore.indexUrl
+    end
+    local urls = self:repos(http)
+    for _, u in ipairs(urls) do if u == url then return url end end
+    urls[#urls + 1] = url
+    self:_set_legacy_repos(urls, http)
+    return url
+end
+
+function Suwayomi:removeRepo(url, http)
+    if self:schema(http).stores then
+        self:gql("mutation($u:String!){removeExtensionStore(input:{indexUrl:$u}){extensionStore{indexUrl}}}",
+            { u = url }, http)
+        return true
+    end
+    local keep = {}
+    for _, u in ipairs(self:repos(http)) do if u ~= url then keep[#keep + 1] = u end end
+    self:_set_legacy_repos(keep, http)
+    return true
+end
+
+function Suwayomi:_set_legacy_repos(list, http)
+    self:gql("mutation($r:[String!]!){setSettings(input:{settings:{extensionRepos:$r}}){settings{extensionRepos}}}",
+        { r = list }, http)
+end
+
+-- Make the server's repository list equal `list`. Entries already present
+-- (by original or canonical URL) are left alone; others are added; stores
+-- not in the list are removed. Returns the resulting URL list.
+function Suwayomi:setRepos(list, http)
+    for _, u in ipairs(list) do assert(valid_repo(u), "Extension repository must be an https:// URL: " .. tostring(u)) end
+    if not self:schema(http).stores then
+        self:_set_legacy_repos(list, http)
+        return (self:repos(http))
+    end
+    local current = self:repos(http)
+    local present, keep = {}, {}
+    for _, u in ipairs(current) do present[u] = true end
+    for _, u in ipairs(list) do
+        if present[u] then keep[u] = true
+        else
+            local canonical = self:addRepo(u, http)
+            keep[canonical] = true
+            present[canonical] = true
+        end
+    end
+    for _, u in ipairs(current) do
+        if not keep[u] then self:removeRepo(u, http) end
+    end
+    return (self:repos(http))
+end
+
+---------------------------------------------------------------------------
+-- Library import
+---------------------------------------------------------------------------
+
+-- Returns { categories = { {id=, name=, order=, default=} },
+--           entries = { { key=, source=, source_name=, manga={Details},
+--                         favorite=true, date_added=, categories={names},
+--                         unread=, read={[chapter_id]=true}, last_page={...} } } }
+-- `key`/`source` follow the library model in CONTRACT.md.
+-- opts.chapters = true also returns each manga's chapter list and read state.
+function Suwayomi:library(opts, http)
+    opts = opts or {}
+    local cats = self:gql("{categories{nodes{id name order default}}}", nil, http)
+    local categories, cat_name = {}, {}
+    for _, c in ipairs(cats.categories and cats.categories.nodes or {}) do
+        categories[#categories + 1] = { id = c.id, name = c.name, order = c.order, default = c.default == true }
+        cat_name[c.id] = c.name
+    end
+    table.sort(categories, function(a, b) return (a.order or 0) < (b.order or 0) end)
+    local chapter_part = opts.chapters and (" chapters{nodes{" .. CHAPTER_FIELDS .. "}}") or ""
+    local data = self:gql("{mangas(condition:{inLibrary:true}){nodes{" .. DETAIL_FIELDS
+        .. " inLibraryAt unreadCount source{id displayName} categories{nodes{id name}}" .. chapter_part .. "}}}", nil, http)
+    local entries = {}
+    for _, m in ipairs(data.mangas and data.mangas.nodes or {}) do
+        local details = self:_details(m)
+        local source_id = str(m.sourceId) or (m.source and str(m.source.id)) or "0"
+        local names = {}
+        for _, c in ipairs(m.categories and m.categories.nodes or {}) do
+            if c.id ~= 0 and c.name ~= "Default" then names[#names + 1] = c.name or cat_name[c.id] end
+        end
+        local entry = {
+            key = Suwayomi.ID_PREFIX .. source_id .. ":" .. details.id,
+            source = Suwayomi.ID_PREFIX .. source_id,
+            source_name = m.source and m.source.displayName,
+            manga = details, favorite = true, date_added = seconds(m.inLibraryAt),
+            categories = names, unread = tonumber(m.unreadCount),
+        }
+        if opts.chapters then
+            local list, read, last_page = {}, {}, {}
+            for _, c in ipairs(m.chapters and m.chapters.nodes or {}) do
+                local ch = self:_chapter(c)
+                list[#list + 1] = ch
+                if ch.read then read[ch.id] = true end
+                if not ch.read and (ch.last_page_read or 0) > 0 then last_page[ch.id] = ch.last_page_read + 1 end
+            end
+            entry.chapters, entry.read, entry.last_page = sort_chapters(list), read, last_page
+        end
+        entries[#entries + 1] = entry
+    end
+    return { categories = categories, entries = entries }
+end
+
+return Suwayomi

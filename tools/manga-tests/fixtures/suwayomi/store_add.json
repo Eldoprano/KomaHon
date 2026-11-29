@@ -1,0 +1,16 @@
+{
+ "query": "mutation($u:String!){addExtensionStore(input:{indexUrl:$u}){extensionStore{indexUrl name}}}",
+ "response": {
+  "data": {
+   "addExtensionStore": {
+    "extensionStore": {
+     "indexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+     "name": "Keiyoushi"
+    }
+   }
+  }
+ },
+ "variables": {
+  "u": "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
+ }
+}

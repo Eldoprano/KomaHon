@@ -1,0 +1,160 @@
+{
+ "query": "query($id:LongString!){source(id:$id){preferences{__typename ...on SwitchPreference{key title summary visible switchValue:currentValue switchDefault:default} ...on CheckBoxPreference{key title summary visible checkValue:currentValue checkDefault:default} ...on EditTextPreference{key title summary visible textValue:currentValue textDefault:default} ...on ListPreference{key title summary visible entries entryValues listValue:currentValue listDefault:default} ...on MultiSelectListPreference{key title summary visible entries entryValues multiValue:currentValue multiDefault:default}}}}",
+ "response": {
+  "data": {
+   "source": {
+    "preferences": [
+     {
+      "__typename": "ListPreference",
+      "entries": [
+       "Original",
+       "Medium",
+       "Low"
+      ],
+      "entryValues": [
+       "",
+       ".512.jpg",
+       ".256.jpg"
+      ],
+      "key": "thumbnailQuality_en",
+      "listDefault": "",
+      "listValue": "",
+      "summary": "%s",
+      "title": "Cover quality",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "tryUsingFirstVolumeCover_en",
+      "summary": "May need to manually refresh entries already in library. Otherwise, clear database to have new covers to show up.",
+      "switchDefault": false,
+      "switchValue": false,
+      "title": "Attempt to use the first volume cover as cover",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "dataSaverV5_en",
+      "summary": "Enables smaller, more compressed images",
+      "switchDefault": false,
+      "switchValue": false,
+      "title": "Data saver",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "usePort443_en",
+      "summary": "Enable to only request image servers that use port 443. This allows users with stricter firewall restrictions to access MangaDex images",
+      "switchDefault": false,
+      "switchValue": false,
+      "title": "Use HTTPS port 443 only",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "altTitlesInDesc_en",
+      "summary": "Include a manga's alternative titles at the end of its description",
+      "switchDefault": false,
+      "switchValue": false,
+      "title": "Alternative titles in description",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "preferExtensionLangTitle_en",
+      "summary": "If there is an alternative title available which matches the extension language, it will be used",
+      "switchDefault": true,
+      "switchValue": true,
+      "title": "Use alternative titles",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "finalChapterInDesc_en",
+      "summary": "Include a manga's final chapter number at the end of its description",
+      "switchDefault": true,
+      "switchValue": true,
+      "title": "Final chapter in description",
+      "visible": true
+     },
+     {
+      "__typename": "SwitchPreference",
+      "key": "includeUnavailable_en",
+      "summary": "Include chapters that have been marked as unavailable by the source in the chapter list",
+      "switchDefault": false,
+      "switchValue": false,
+      "title": "Show unavailable chapters",
+      "visible": true
+     },
+     {
+      "__typename": "MultiSelectListPreference",
+      "entries": [
+       "Safe",
+       "Suggestive",
+       "Erotica",
+       "Pornographic"
+      ],
+      "entryValues": [
+       "safe",
+       "suggestive",
+       "erotica",
+       "pornographic"
+      ],
+      "key": "contentRating_en",
+      "multiDefault": [
+       "safe",
+       "suggestive"
+      ],
+      "multiValue": [
+       "safe",
+       "suggestive"
+      ],
+      "summary": "Show content with the selected ratings by default",
+      "title": "Default content rating",
+      "visible": true
+     },
+     {
+      "__typename": "MultiSelectListPreference",
+      "entries": [
+       "Japanese",
+       "Chinese",
+       "Korean"
+      ],
+      "entryValues": [
+       "ja",
+       "zh",
+       "ko"
+      ],
+      "key": "originalLanguage_en",
+      "multiDefault": [],
+      "multiValue": [],
+      "summary": "Only show content that was originally published in the selected languages in both latest and browse",
+      "title": "Filter original languages",
+      "visible": true
+     },
+     {
+      "__typename": "EditTextPreference",
+      "key": "blockedGroups_en",
+      "summary": "Chapters from blocked groups will not show up in Latest or Manga feed. Enter as a Comma-separated list of group UUIDs",
+      "textDefault": null,
+      "textValue": "",
+      "title": "Block groups by UUID",
+      "visible": true
+     },
+     {
+      "__typename": "EditTextPreference",
+      "key": "blockedUploader_en",
+      "summary": "Chapters from blocked uploaders will not show up in Latest or Manga feed. Enter as a Comma-separated list of uploader UUIDs",
+      "textDefault": null,
+      "textValue": "",
+      "title": "Block uploader by UUID",
+      "visible": true
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "id": "2499283573021220255"
+ }
+}

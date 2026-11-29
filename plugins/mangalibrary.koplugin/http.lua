@@ -92,7 +92,7 @@ local function request(url, headers, body, path, max_bytes, opts)
     assert((initial.scheme == "https" or (opts.allow_http and initial.scheme == "http"))
         and initial.host and not initial.user,
         "Manga Library requires HTTPS URLs without embedded credentials")
-    local deadline = socket.gettime() + 60
+    local deadline = socket.gettime() + (tonumber(opts.timeout) or 60)
     for _ = 1, 5 do
         local parsed = assert(urlutil.parse(url))
         assert((parsed.scheme == "https" or (opts.allow_http and parsed.scheme == "http"))

@@ -1,0 +1,269 @@
+{
+ "query": "query($id:LongString!){source(id:$id){filters{__typename ...on SelectFilter{name selectDefault:default values} ...on SortFilter{name values sortDefault:default{index ascending}} ...on CheckBoxFilter{name checkDefault:default} ...on TriStateFilter{name triDefault:default} ...on TextFilter{name textDefault:default} ...on GroupFilter{name filters{__typename ...on CheckBoxFilter{name checkDefault:default} ...on TriStateFilter{name triDefault:default}}}}}}",
+ "response": {
+  "data": {
+   "source": {
+    "filters": [
+     {
+      "__typename": "HeaderFilter"
+     },
+     {
+      "__typename": "SeparatorFilter"
+     },
+     {
+      "__typename": "SelectFilter",
+      "name": "Status",
+      "selectDefault": 0,
+      "values": [
+       "All",
+       "Publishing",
+       "Finished",
+       "On Hiatus",
+       "Discontinued",
+       "Not yet Published"
+      ]
+     },
+     {
+      "__typename": "SelectFilter",
+      "name": "Type",
+      "selectDefault": 0,
+      "values": [
+       "All",
+       "Manga",
+       "Novel",
+       "One-Shot",
+       "Doujinshi",
+       "Manhwa",
+       "Manhua",
+       "Oel"
+      ]
+     },
+     {
+      "__typename": "GroupFilter",
+      "filters": [
+       {
+        "__typename": "TriStateFilter",
+        "name": "Action",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Adventure",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Cars",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Comedy",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Dementia",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Demons",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Drama",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Ecchi",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Fantasy",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Game",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Harem",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Hentai",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Historical",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Horror",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Josei",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Kids",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Magic",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Martial Arts",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Mecha",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Military",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Music",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Mystery",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Parody",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Police",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Psychological",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Romance",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Samurai",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "School",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Sci-Fi",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Seinen",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Shoujo",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Shoujo Ai",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Shounen",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Shounen Ai",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Slice of Life",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Space",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Sports",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Super Power",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Supernatural",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Thriller",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Vampire",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Yaoi",
+        "triDefault": "IGNORE"
+       },
+       {
+        "__typename": "TriStateFilter",
+        "name": "Yuri",
+        "triDefault": "IGNORE"
+       }
+      ],
+      "name": "Genres"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "id": "8448310129093543312"
+ }
+}

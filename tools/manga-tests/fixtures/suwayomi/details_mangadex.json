@@ -1,0 +1,39 @@
+{
+ "query": "mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:true,fetchChapters:false}){manga{id title url realUrl thumbnailUrl inLibrary sourceId author artist description genre status initialized}}}",
+ "response": {
+  "data": {
+   "fetchMangaAndChapters": {
+    "manga": {
+     "artist": "Mukasa",
+     "author": "Kuneru Deburu",
+     "description": "Before I knew it, I had become Leonhardt, the fat villainous noble from the game I was obsessed with. But a miserable ending exactly like the game is an absolute no go! \n\nEven for my number one favorite, the tragically ill-fated beautiful heroine Celia — if it's me, I'll love her and protect her to the very end, and I'll definitely see us through to a happy ending together!\n\nThanks to the protection of the Great Fire Spirit Ifrit and my efforts since childhood, both my magic and swordsmanship have powered up! Before long, for some reason, I ended up awakening as an unforeseen \"Strongest Fire User\"!",
+     "genre": [
+      "Adaptation",
+      "Web Comic",
+      "Action",
+      "Adventure",
+      "Fantasy",
+      "Isekai",
+      "Romance",
+      "Magic",
+      "Reincarnation",
+      "Seinen",
+      "Japanese"
+     ],
+     "id": 138,
+     "inLibrary": false,
+     "initialized": true,
+     "realUrl": "https://mangadex.org/title/a03552f1-89d3-47df-8292-844ebe5354fe/the-world-s-strongest-fire-mage",
+     "sourceId": "2499283573021220255",
+     "status": "ONGOING",
+     "thumbnailUrl": "/api/v1/manga/138/thumbnail",
+     "title": "The World's Strongest Fire Mage",
+     "url": "/manga/a03552f1-89d3-47df-8292-844ebe5354fe"
+    }
+   }
+  }
+ },
+ "variables": {
+  "id": 138
+ }
+}

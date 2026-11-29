@@ -1,0 +1,252 @@
+{
+ "query": "{__type(name:\"Mutation\"){fields{name}}}",
+ "response": {
+  "data": {
+   "__type": {
+    "fields": [
+     {
+      "name": "createBackup"
+     },
+     {
+      "name": "restoreBackup"
+     },
+     {
+      "name": "createCategory"
+     },
+     {
+      "name": "deleteCategory"
+     },
+     {
+      "name": "deleteCategoryMeta"
+     },
+     {
+      "name": "deleteCategoryMetas"
+     },
+     {
+      "name": "setCategoryMeta"
+     },
+     {
+      "name": "setCategoryMetas"
+     },
+     {
+      "name": "updateCategories"
+     },
+     {
+      "name": "updateCategory"
+     },
+     {
+      "name": "updateCategoryOrder"
+     },
+     {
+      "name": "updateMangaCategories"
+     },
+     {
+      "name": "updateMangasCategories"
+     },
+     {
+      "name": "deleteChapterMeta"
+     },
+     {
+      "name": "deleteChapterMetas"
+     },
+     {
+      "name": "fetchChapterPages"
+     },
+     {
+      "name": "setChapterMeta"
+     },
+     {
+      "name": "setChapterMetas"
+     },
+     {
+      "name": "updateChapter"
+     },
+     {
+      "name": "updateChapters"
+     },
+     {
+      "name": "clearDownloader"
+     },
+     {
+      "name": "deleteDownloadedChapter"
+     },
+     {
+      "name": "deleteDownloadedChapters"
+     },
+     {
+      "name": "dequeueChapterDownload"
+     },
+     {
+      "name": "dequeueChapterDownloads"
+     },
+     {
+      "name": "enqueueChapterDownload"
+     },
+     {
+      "name": "enqueueChapterDownloads"
+     },
+     {
+      "name": "reorderChapterDownload"
+     },
+     {
+      "name": "reorderChapterDownloads"
+     },
+     {
+      "name": "startDownloader"
+     },
+     {
+      "name": "stopDownloader"
+     },
+     {
+      "name": "fetchExtensions"
+     },
+     {
+      "name": "installExternalExtension"
+     },
+     {
+      "name": "updateExtension"
+     },
+     {
+      "name": "updateExtensions"
+     },
+     {
+      "name": "addExtensionStore"
+     },
+     {
+      "name": "removeExtensionStore"
+     },
+     {
+      "name": "clearCachedImages"
+     },
+     {
+      "name": "resetWebUIUpdateStatus"
+     },
+     {
+      "name": "updateWebUI"
+     },
+     {
+      "name": "connectKoSyncAccount"
+     },
+     {
+      "name": "logoutKoSyncAccount"
+     },
+     {
+      "name": "pullKoSyncProgress"
+     },
+     {
+      "name": "pushKoSyncProgress"
+     },
+     {
+      "name": "deleteMangaMeta"
+     },
+     {
+      "name": "deleteMangaMetas"
+     },
+     {
+      "name": "fetchMangaAndChapters"
+     },
+     {
+      "name": "setMangaMeta"
+     },
+     {
+      "name": "setMangaMetas"
+     },
+     {
+      "name": "updateManga"
+     },
+     {
+      "name": "updateMangas"
+     },
+     {
+      "name": "deleteGlobalMeta"
+     },
+     {
+      "name": "deleteGlobalMetas"
+     },
+     {
+      "name": "setGlobalMeta"
+     },
+     {
+      "name": "setGlobalMetas"
+     },
+     {
+      "name": "resetSettings"
+     },
+     {
+      "name": "setSettings"
+     },
+     {
+      "name": "startSync"
+     },
+     {
+      "name": "deleteSourceMeta"
+     },
+     {
+      "name": "deleteSourceMetas"
+     },
+     {
+      "name": "fetchSourceManga"
+     },
+     {
+      "name": "setSourceMeta"
+     },
+     {
+      "name": "setSourceMetas"
+     },
+     {
+      "name": "updateSourcePreference"
+     },
+     {
+      "name": "bindTrack"
+     },
+     {
+      "name": "bindTrackRecord"
+     },
+     {
+      "name": "fetchTrack"
+     },
+     {
+      "name": "loginTrackerCredentials"
+     },
+     {
+      "name": "loginTrackerOAuth"
+     },
+     {
+      "name": "logoutTracker"
+     },
+     {
+      "name": "trackProgress"
+     },
+     {
+      "name": "unbindTrack"
+     },
+     {
+      "name": "updateTrack"
+     },
+     {
+      "name": "updateCategoryManga"
+     },
+     {
+      "name": "updateLibrary"
+     },
+     {
+      "name": "updateLibraryManga"
+     },
+     {
+      "name": "updateStop"
+     },
+     {
+      "name": "login"
+     },
+     {
+      "name": "refreshToken"
+     },
+     {
+      "name": "clearCookiesAndCache"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {}
+}

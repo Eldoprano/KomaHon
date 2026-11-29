@@ -134,7 +134,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
                         signal(progress_cb, i - 1, #pages,
                             string.format("Page %d: retry %d/%d in %ds (%s)",
                                 i, next_attempt, max_attempts, delay, tostring(reason)))
-                    end)
+                    end, { allow_http = page.allow_http == true })
                 guard()
                 extension = image_type(path .. ".part", Download.MAX_PAGE_BYTES)
                 size, crc = Zip.fingerprint(path .. ".part", Download.MAX_PAGE_BYTES, guard)

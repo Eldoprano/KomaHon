@@ -1,0 +1,18 @@
+{
+ "query": "{categories{nodes{id name order default}}}",
+ "response": {
+  "data": {
+   "categories": {
+    "nodes": [
+     {
+      "default": true,
+      "id": 0,
+      "name": "Default",
+      "order": 0
+     }
+    ]
+   }
+  }
+ },
+ "variables": {}
+}

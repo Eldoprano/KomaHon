@@ -1,0 +1,104 @@
+{
+ "query": "mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:false,fetchChapters:true}){chapters{id name url realUrl chapterNumber uploadDate scanlator sourceOrder pageCount isRead lastPageRead isBookmarked mangaId}}}",
+ "response": {
+  "data": {
+   "fetchMangaAndChapters": {
+    "chapters": [
+     {
+      "chapterNumber": 1.0,
+      "id": 1,
+      "isBookmarked": false,
+      "isRead": true,
+      "lastPageRead": 0,
+      "mangaId": 1,
+      "name": "Chapter 1",
+      "pageCount": 92,
+      "realUrl": "https://mangapill.com/chapters/1-10001000/berserk-chapter-1",
+      "scanlator": null,
+      "sourceOrder": 1,
+      "uploadDate": "1795921732199",
+      "url": "/chapters/1-10001000/berserk-chapter-1"
+     },
+     {
+      "chapterNumber": 2.0,
+      "id": 2,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 1,
+      "name": "Chapter 2",
+      "pageCount": -1,
+      "realUrl": "https://mangapill.com/chapters/1-10002000/berserk-chapter-2",
+      "scanlator": null,
+      "sourceOrder": 2,
+      "uploadDate": "1795921732199",
+      "url": "/chapters/1-10002000/berserk-chapter-2"
+     },
+     {
+      "chapterNumber": 3.0,
+      "id": 3,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 1,
+      "name": "Chapter 3",
+      "pageCount": -1,
+      "realUrl": "https://mangapill.com/chapters/1-10003000/berserk-chapter-3",
+      "scanlator": null,
+      "sourceOrder": 3,
+      "uploadDate": "1795921732199",
+      "url": "/chapters/1-10003000/berserk-chapter-3"
+     },
+     {
+      "chapterNumber": 2.0,
+      "id": 403,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 1,
+      "name": "Group 2 Chapter 384",
+      "pageCount": -1,
+      "realUrl": "https://mangapill.com/chapters/1-20384000/berserk-chapter-384",
+      "scanlator": null,
+      "sourceOrder": 403,
+      "uploadDate": "1795921732199",
+      "url": "/chapters/1-20384000/berserk-chapter-384"
+     },
+     {
+      "chapterNumber": 2.0,
+      "id": 404,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 1,
+      "name": "Group 2 Chapter 385",
+      "pageCount": -1,
+      "realUrl": "https://mangapill.com/chapters/1-20385000/berserk-chapter-385",
+      "scanlator": null,
+      "sourceOrder": 404,
+      "uploadDate": "1795921732199",
+      "url": "/chapters/1-20385000/berserk-chapter-385"
+     },
+     {
+      "chapterNumber": 2.0,
+      "id": 405,
+      "isBookmarked": false,
+      "isRead": false,
+      "lastPageRead": 0,
+      "mangaId": 1,
+      "name": "Group 2 Chapter 386",
+      "pageCount": -1,
+      "realUrl": "https://mangapill.com/chapters/1-20386000/berserk-chapter-386",
+      "scanlator": null,
+      "sourceOrder": 405,
+      "uploadDate": "1795921732199",
+      "url": "/chapters/1-20386000/berserk-chapter-386"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {
+  "id": 1
+ }
+}

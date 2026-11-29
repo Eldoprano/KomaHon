@@ -1,0 +1,18 @@
+{
+ "query": "{extensionStores{nodes{indexUrl name badgeLabel isLegacy}}}",
+ "response": {
+  "data": {
+   "extensionStores": {
+    "nodes": [
+     {
+      "badgeLabel": "KEI",
+      "indexUrl": "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+      "isLegacy": false,
+      "name": "Keiyoushi"
+     }
+    ]
+   }
+  }
+ },
+ "variables": {}
+}

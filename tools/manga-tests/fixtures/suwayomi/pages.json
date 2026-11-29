@@ -1,0 +1,42 @@
+{
+ "query": "mutation($id:Int!){fetchChapterPages(input:{chapterId:$id}){pages chapter{id pageCount}}}",
+ "response": {
+  "data": {
+   "fetchChapterPages": {
+    "chapter": {
+     "id": 405,
+     "pageCount": 24
+    },
+    "pages": [
+     "/api/v1/manga/1/chapter/405/page/0",
+     "/api/v1/manga/1/chapter/405/page/1",
+     "/api/v1/manga/1/chapter/405/page/2",
+     "/api/v1/manga/1/chapter/405/page/3",
+     "/api/v1/manga/1/chapter/405/page/4",
+     "/api/v1/manga/1/chapter/405/page/5",
+     "/api/v1/manga/1/chapter/405/page/6",
+     "/api/v1/manga/1/chapter/405/page/7",
+     "/api/v1/manga/1/chapter/405/page/8",
+     "/api/v1/manga/1/chapter/405/page/9",
+     "/api/v1/manga/1/chapter/405/page/10",
+     "/api/v1/manga/1/chapter/405/page/11",
+     "/api/v1/manga/1/chapter/405/page/12",
+     "/api/v1/manga/1/chapter/405/page/13",
+     "/api/v1/manga/1/chapter/405/page/14",
+     "/api/v1/manga/1/chapter/405/page/15",
+     "/api/v1/manga/1/chapter/405/page/16",
+     "/api/v1/manga/1/chapter/405/page/17",
+     "/api/v1/manga/1/chapter/405/page/18",
+     "/api/v1/manga/1/chapter/405/page/19",
+     "/api/v1/manga/1/chapter/405/page/20",
+     "/api/v1/manga/1/chapter/405/page/21",
+     "/api/v1/manga/1/chapter/405/page/22",
+     "/api/v1/manga/1/chapter/405/page/23"
+    ]
+   }
+  }
+ },
+ "variables": {
+  "id": 405
+ }
+}
