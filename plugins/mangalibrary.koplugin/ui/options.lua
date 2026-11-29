@@ -347,7 +347,7 @@ KINDS.suwayomi = function(self, app)
             end, function(r)
                 self.status = nil
                 app.settings:saveSetting("suwayomi_sources", r.sources)
-                app.settings:saveSetting("suwayomi_extensions", r.ext)
+                app.extensions:storeSuwayomiExtensions(r.ext)
                 app:save()
                 app:loadSources()
                 local version = type(r.about) == "table" and (r.about.version or r.about.name) or tostring(r.about)

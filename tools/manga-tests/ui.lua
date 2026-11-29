@@ -224,5 +224,18 @@ do
     check(#new == 1 and new[1].number == 3, "only the really new chapter counts as new")
     app.library[key] = nil
 end
+-- The Suwayomi catalogue (~1700 rows) must not bloat the settings file.
+do
+    app.settings:saveSetting("suwayomi", { url = "http://server.lan:4567" })
+    app.extensions:storeSuwayomiExtensions({
+        { pkg = "a", pkgName = "a", name = "A", installed = true, icon_headers = { Authorization = "Basic secret" } },
+        { pkg = "b", pkgName = "b", name = "B" },
+        { pkg = "c", pkgName = "c", name = "C", has_update = true, installed = true } })
+    local stored = app.settings:readSetting("suwayomi_extensions")
+    check(#stored == 2 and stored[1].pkg == "a" and stored[1].icon_headers == nil, "only installed extensions stored, no auth headers")
+    check(#app.extensions:suwayomiExtensions() == 3, "full catalogue kept in memory")
+    app.settings:delSetting("suwayomi"); app.settings:delSetting("suwayomi_extensions")
+    package.loaded["mangalibrary.suwayomi_extensions_all"] = nil
+end
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)

@@ -781,7 +781,7 @@ function App:installSuwayomiSource(entry, cb)
             extensions = installed and client:extensions({ cached = true }, http) or nil }
     end, function(result)
         self.settings:saveSetting("suwayomi_sources", result.sources)
-        if result.extensions then self.settings:saveSetting("suwayomi_extensions", result.extensions) end
+        if result.extensions and self.extensions then self.extensions:storeSuwayomiExtensions(result.extensions) end
         self:loadSources()
         if self.extensions then self.extensions:invalidate() end
         if not self.sources[entry.source] then

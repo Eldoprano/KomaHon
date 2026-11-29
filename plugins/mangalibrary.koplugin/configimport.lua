@@ -809,6 +809,7 @@ function CI.apply(app, parsed, opts)
         local cur = settings:readSetting("suwayomi") or {}
         if cur.url ~= c.suwayomi.url then
             settings:delSetting("suwayomi_sources"); settings:delSetting("suwayomi_extensions")
+            package.loaded["mangalibrary.suwayomi_extensions_all"] = nil
         end
         settings:saveSetting("suwayomi", c.suwayomi)
         reload = true

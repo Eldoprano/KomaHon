@@ -455,7 +455,7 @@ function Extensions:list()
                 origin = meta[id] and "repo" or "extension", repo_installed = true })
         end
     end
-    for _, item in ipairs(settings(self):readSetting("suwayomi_extensions") or {}) do
+    for _, item in ipairs(self:suwayomiExtensions()) do
         rows[#rows + 1] = { id = "suwayomi-ext:" .. tostring(item.pkgName or item.name), name = item.name,
             lang = item.lang, version = item.versionName or item.version, nsfw = item.nsfw or item.isNsfw,
             installed = item.installed or item.isInstalled, has_update = (item.has_update or item.hasUpdate) and true or false,
@@ -467,6 +467,34 @@ function Extensions:list()
         return (a.name or ""):lower() < (b.name or ""):lower()
     end)
     return rows
+end
+
+-- The Suwayomi catalogue has ~1700 extensions: a full copy in the settings
+-- file (rewritten on every save) is far too slow on an e-reader. Only the
+-- installed ones and their updates are stored; the full list lives in
+-- memory until KOReader restarts (Browse → Extensions → refresh fetches it).
+local SUWA_ALL = "mangalibrary.suwayomi_extensions_all"
+local SUWA_FIELDS = { "pkgName", "pkg", "name", "lang", "version", "version_code", "installed", "has_update",
+    "obsolete", "nsfw", "content_warning", "icon_url", "repo" }
+
+function Extensions:storeSuwayomiExtensions(list)
+    if type(list) ~= "table" then return end
+    package.loaded[SUWA_ALL] = list
+    local slim = {}
+    for _, e in ipairs(list) do
+        if e.installed or e.has_update or e.isInstalled then
+            local row = {}
+            for _, k in ipairs(SUWA_FIELDS) do row[k] = e[k] end
+            slim[#slim + 1] = row
+        end
+    end
+    settings(self):saveSetting("suwayomi_extensions", slim)
+end
+
+function Extensions:suwayomiExtensions()
+    local all = package.loaded[SUWA_ALL]
+    if type(all) == "table" and settings(self):readSetting("suwayomi") then return all end
+    return settings(self):readSetting("suwayomi_extensions") or {}
 end
 
 --- Number of installed extensions with an update (cached until the next
@@ -549,7 +577,7 @@ function Extensions:refreshRepos(cb)
         settings(self):saveSetting("repo_index_cache", result.items)
         settings(self):saveSetting("repo_index_status", result.status)
         settings(self):saveSetting("repo_index_checked", os.time())
-        if result.suwa_ext then settings(self):saveSetting("suwayomi_extensions", result.suwa_ext) end
+        if result.suwa_ext then self:storeSuwayomiExtensions(result.suwa_ext) end
         if result.suwa_src then settings(self):saveSetting("suwayomi_sources", result.suwa_src) end
         save(self)
         self.app:loadSources()
@@ -749,7 +777,7 @@ function Extensions:suwayomiAction(row, action, cb)
         else client:uninstallExtension(pkg) end
         return { ext = client:extensions(), src = client:sources() }
     end, function(result)
-        settings(self):saveSetting("suwayomi_extensions", result.ext)
+        self:storeSuwayomiExtensions(result.ext)
         settings(self):saveSetting("suwayomi_sources", result.src)
         save(self)
         self.app:loadSources()
