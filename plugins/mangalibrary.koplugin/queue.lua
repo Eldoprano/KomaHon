@@ -11,7 +11,7 @@ local LibraryFile = dofile(HERE .. "libraryfile.lua")
 
 local Queue = {}
 Queue.__index = Queue
-Queue.MAX_ITEMS = 100
+Queue.MAX_ITEMS = 300
 Queue.MAX_NEXT = 20
 Queue.MAX_VOLUME_CHAPTERS = Volume.MAX_CHAPTERS
 Queue.MAX_SECONDS = Download.MAX_SECONDS + 120

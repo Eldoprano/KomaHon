@@ -83,6 +83,7 @@ function App:init()
     end)
     self.http_direct = HTTP.new() -- for code already inside a background job
     self.extensions = Extensions.new(self)
+    self:loadChapterFiles()
     self:loadSources()
     self:migrate()
     self.covers = CoverCache.new(DataStorage:getDataDir() .. "/cache/mangalibrary-covers", function()
@@ -94,7 +95,27 @@ function App:init()
         root = function() return self:downloadDir() end,
         on_change = function(items) self:onQueueChange(items) end,
     }
+    -- The queue checkpoints on every downloaded page; route that through the
+    -- coalesced save instead of rewriting the settings file each time.
+    self.queue._save = function(q)
+        self.settings:saveSetting("download_queue", q.items)
+        self.settings:saveSetting("download_queue_sequence", q.sequence)
+        self:save()
+        if q.on_change then q.on_change(q.items) end
+    end
     self.queue:start()
+end
+
+-- Enqueue without ever raising into a tap handler (queue full, bad data).
+function App:enqueue(source, manga, chapter)
+    local ok, job, added = pcall(self.queue.enqueue, self.queue, source, manga, chapter)
+    if ok then return job, added end
+    if not self.queue_full_warned then
+        self.queue_full_warned = true
+        UIManager:scheduleIn(5, function() self.queue_full_warned = false end)
+        self:message("Could not queue more chapters:\n" .. tostring(job))
+    end
+    return nil, false
 end
 
 -- Older (September) builds stored entries without `favorite`. Everything they
@@ -133,11 +154,81 @@ function App:setPref(key, value)
     self:save()
 end
 
+-- Saving rewrites the settings file, which is slow on e-readers with a big
+-- library. Writes are coalesced (2 s) and chapter lists live in one file per
+-- manga, rewritten only when the list itself changes. KOReader's FlushSettings
+-- (suspend, exit) and leaving the reader force an immediate flush.
 function App:save()
+    self.dirty = true
+    if self.save_scheduled then return end
+    self.save_scheduled = true
+    UIManager:scheduleIn(2, function()
+        self.save_scheduled = false
+        self:flush()
+    end)
+end
+
+function App:chapterDir()
+    local dir = DataStorage:getSettingsDir() .. "/mangalibrary-chapters"
+    if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
+    return dir
+end
+local function chapter_file(dir, key)
+    local name = key:gsub("[^%w_.-]", "_")
+    if #name > 180 then name = name:sub(1, 120) .. "_" .. #key .. "_" .. name:sub(-50) end
+    return dir .. "/" .. name .. ".lua"
+end
+function App:loadChapterFiles()
+    self.chapters_saved = setmetatable({}, { __mode = "v" })
+    local dir = self:chapterDir()
+    for key, entry in pairs(self.library) do
+        if entry.chapters then
+            -- Older format kept chapters inline: written out on next flush.
+        else
+            local fn = loadfile(chapter_file(dir, key))
+            if fn then
+                setfenv(fn, {})
+                local ok, chapters = pcall(fn)
+                if ok and type(chapters) == "table" then
+                    entry.chapters = chapters
+                    self.chapters_saved[key] = chapters
+                end
+            end
+        end
+    end
+end
+
+function App:flush()
+    self.save_scheduled = false
+    local dump = require("dump")
+    local dir = self:chapterDir()
+    local stash = {}
+    for key, entry in pairs(self.library) do
+        local chapters = entry.chapters
+        if chapters then
+            if self.chapters_saved[key] ~= chapters then
+                local path = chapter_file(dir, key)
+                local f = io.open(path .. ".part", "wb")
+                if f then
+                    f:write("return ", dump(chapters), "\n")
+                    f:close()
+                    os.rename(path .. ".part", path)
+                    self.chapters_saved[key] = chapters
+                end
+            end
+            stash[key] = chapters
+            entry.chapters = nil
+        end
+    end
     self.settings:saveSetting("library", self.library)
     self.settings:saveSetting("categories", self.categories)
     self.settings:saveSetting("prefs", self.prefs)
-    self.settings:flush()
+    local ok, err = pcall(self.settings.flush, self.settings)
+    for key, chapters in pairs(stash) do
+        if self.library[key] then self.library[key].chapters = chapters end
+    end
+    self.dirty = false
+    if not ok then logger.warn("mangalibrary: saving settings failed", err) end
 end
 
 function App:downloadDir()
@@ -324,7 +415,7 @@ function App:refreshNickelStatus(entry)
     end
 end
 
-function App:markRead(entry, ids, value)
+function App:markRead(entry, ids, value, opts)
     entry.read = entry.read or {}
     entry.read_manual = entry.read_manual or {}
     for _, id in ipairs(ids) do
@@ -334,7 +425,7 @@ function App:markRead(entry, ids, value)
         if value and entry.last_page then entry.last_page[id] = nil end
     end
     self:save()
-    if value then self:onChaptersRead(entry, ids) end
+    if value then self:onChaptersRead(entry, ids, opts) end
 end
 function App:toggleBookmark(entry, ids, value)
     entry.bookmarks = entry.bookmarks or {}
@@ -343,7 +434,7 @@ function App:toggleBookmark(entry, ids, value)
 end
 
 -- Trackers and delete-after-read hook for chapters marked read anywhere.
-function App:onChaptersRead(entry, ids)
+function App:onChaptersRead(entry, ids, opts)
     if self:pref("tracker_auto_update") and entry.trackers and next(entry.trackers) then
         local highest
         for _, chapter in ipairs(entry.chapters or {}) do
@@ -353,7 +444,8 @@ function App:onChaptersRead(entry, ids)
         end
         if highest then self:updateTrackers(entry, highest) end
     end
-    if self:pref("delete_after_read") then
+    -- Only chapters finished in the reader are deleted (never bulk mark-read).
+    if self:pref("delete_after_read") and opts and opts.from_reader then
         -- Never delete the file that is open in the reader; do it on close.
         local now_ids = {}
         for _, id in ipairs(ids) do
@@ -501,8 +593,8 @@ function App:mergeFetched(entry, details, chapters)
     end
     local new = {}
     if type(chapters) == "table" then
+        local first_fetch = entry.chapters == nil or entry.fetched == nil or next(entry.fetched) == nil
         entry.fetched = entry.fetched or {}
-        local first_fetch = entry.chapters == nil
         local t = now()
         for _, chapter in ipairs(chapters) do
             local id = tostring(chapter.id)
@@ -564,7 +656,7 @@ function App:updateLibrary(category, on_progress)
                     local limit = self:pref("auto_download_limit")
                     local list = App.sortChapters(fresh, false)
                     for i = 1, math.min(#list, limit) do
-                        self.queue:enqueue(self.sources[current.source], current.manga, list[i])
+                        self:enqueue(self.sources[current.source], current.manga, list[i])
                     end
                 end
             end
@@ -620,7 +712,7 @@ function App:downloadChapters(entry, chapters)
     local added = 0
     for _, chapter in ipairs(App.sortChapters(chapters, false)) do
         if not self:isDownloaded(entry, chapter.id) then
-            local _, is_new = self.queue:enqueue(source, entry.manga, chapter)
+            local _, is_new = self:enqueue(source, entry.manga, chapter)
             if is_new then added = added + 1 end
         end
     end
@@ -659,7 +751,13 @@ function App:onQueueChange(items)
             p.dialog.text = string.format("Downloading %s… %d/%d pages", job.chapter.title or "chapter", job.done or 0, job.total)
         end
     end
-    self:notifyTop("queue")
+    if not self.queue_notify_scheduled then
+        self.queue_notify_scheduled = true
+        UIManager:scheduleIn(1.5, function()
+            self.queue_notify_scheduled = false
+            self:notifyTop("queue")
+        end)
+    end
 end
 
 function App:notifyTop(reason)
@@ -691,7 +789,7 @@ function App:downloadAhead(entry, chapter)
     end
     if #list > 0 then
         local source = self.sources[entry.source]
-        if source then for _, c in ipairs(list) do self.queue:enqueue(source, entry.manga, c) end end
+        if source then for _, c in ipairs(list) do self:enqueue(source, entry.manga, c) end end
     end
 end
 
@@ -705,12 +803,20 @@ function App:openChapter(entry, chapter)
     -- Not downloaded: download now (priority) and open when finished.
     local source = self.sources[entry.source]
     if not source then return self:message("Source not installed: " .. tostring(entry.source)) end
-    local job = self.queue:enqueue(source, entry.manga, chapter)
+    local job = self:enqueue(source, entry.manga, chapter)
+    if not job then return end
     if self.queue.prioritize then self.queue:prioritize(job.id) end
-    local dialog = InfoMessage:new{ text = "Downloading " .. (chapter.title or "chapter") .. "…\nTap to keep browsing; it will open when ready.",
+    if self.queue:isPaused() then
+        self:confirm("Downloads are paused. Resume downloads to read this chapter?", "Resume", function()
+            self.queue:resume()
+        end)
+    end
+    local dialog = InfoMessage:new{ text = "Downloading " .. (chapter.title or "chapter") .. "…\nIt opens when ready. Tap to keep browsing (the download continues).",
         dismissable = true }
-    self.pending_open = { key = self:entryKey(entry), chapter_id = tostring(chapter.id), dialog = dialog }
-    dialog.dismiss_callback = function() if self.pending_open then self.pending_open.dialog = nil end end
+    local pending = { key = self:entryKey(entry), chapter_id = tostring(chapter.id), dialog = dialog }
+    self.pending_open = pending
+    -- Dismissing means "not now": never jump into the reader later.
+    dialog.dismiss_callback = function() if self.pending_open == pending then self.pending_open = nil end end
     UIManager:show(dialog)
 end
 
@@ -719,6 +825,7 @@ function App:top() return self.stack[#self.stack] end
 
 function App:_show(screen)
     screen.closed = false
+    screen.hidden_by_push = false
     screen.on_back = screen.on_back or function() self:pop() end
     if screen.covers_fullscreen ~= false then
         screen:rebuild()
@@ -799,6 +906,7 @@ end
 
 function App:exitToSystem()
     local function quit()
+        self:flush()
         self:closeAll()
         self.queue:stop()
         local FileManager = require("apps/filemanager/filemanager")

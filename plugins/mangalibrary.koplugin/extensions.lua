@@ -188,7 +188,8 @@ end
 
 local function sha256_hex(data)
     local sha2 = require("ffi/sha2")
-    return sha2.bin2hex and sha2.bin2hex(sha2.sha256(data)) or sha2.sha256(data)
+    -- ffi/sha2's sha256 already returns lowercase hex.
+    return sha2.sha256(data)
 end
 
 function Extensions:install(row, cb)

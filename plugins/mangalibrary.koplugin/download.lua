@@ -128,15 +128,32 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
             os.remove(path .. ".ok")
             os.remove(path .. ".part")
             local ok, err = pcall(function()
-                http:download(page.url, path .. ".part", page.headers, Download.MAX_PAGE_BYTES,
-                    function(next_attempt, max_attempts, delay, reason)
+                -- Some sites list mirror image servers; try them in order.
+                local urls = { page.url }
+                for _, u in ipairs(type(page.fallback_urls) == "table" and page.fallback_urls or {}) do
+                    if type(u) == "string" and u:match("^https?://") then urls[#urls + 1] = u end
+                end
+                local last_err
+                for attempt, url in ipairs(urls) do
+                    os.remove(path .. ".part")
+                    local got, why = pcall(function()
+                        http:download(url, path .. ".part", page.headers, Download.MAX_PAGE_BYTES,
+                            function(next_attempt, max_attempts, delay, reason)
+                                guard()
+                                signal(progress_cb, i - 1, #pages,
+                                    string.format("Page %d: retry %d/%d in %ds (%s)",
+                                        i, next_attempt, max_attempts, delay, tostring(reason)))
+                            end, { allow_http = page.allow_http == true })
                         guard()
-                        signal(progress_cb, i - 1, #pages,
-                            string.format("Page %d: retry %d/%d in %ds (%s)",
-                                i, next_attempt, max_attempts, delay, tostring(reason)))
-                    end, { allow_http = page.allow_http == true })
-                guard()
-                extension = image_type(path .. ".part", Download.MAX_PAGE_BYTES)
+                        extension = image_type(path .. ".part", Download.MAX_PAGE_BYTES)
+                    end)
+                    if got then last_err = nil; break end
+                    last_err = why
+                    if attempt < #urls then
+                        signal(progress_cb, i - 1, #pages, string.format("Page %d: trying mirror %d", i, attempt + 1))
+                    end
+                end
+                if last_err then error(last_err, 0) end
                 size, crc = Zip.fingerprint(path .. ".part", Download.MAX_PAGE_BYTES, guard)
                 assert(total_bytes + size <= Download.MAX_CHAPTER_BYTES, "Chapter exceeds the 512 MiB limit")
                 assert(os.rename(path .. ".part", path))

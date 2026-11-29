@@ -19,6 +19,12 @@ local Screen = Device.screen
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local ICONS = HERE .. "../icons/"
 
+-- Image cache shared by every screen (see cached_bb).
+local shared = package.loaded["mangalibrary.bbcache"]
+if not shared then
+    shared = { map = {}, frame = 0, tick = 0, count = 0 }
+    package.loaded["mangalibrary.bbcache"] = shared
+end
 local Kit = {}
 Kit.BLACK, Kit.WHITE = Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE
 Kit.GRAY = Blitbuffer.COLOR_GRAY
@@ -86,6 +92,7 @@ end
 
 function Kit.Screen:rebuild()
     self:clear()
+    shared.frame = shared.frame + 1
     self:build()
 end
 
@@ -184,13 +191,32 @@ function Kit.Screen:icon(name, x, y, size, opts)
 end
 -- Decoded, scaled covers are cached (LRU) so page turns and refreshes on slow
 -- e-readers do not decode JPEGs again.
-local bb_cache, bb_order, BB_MAX = {}, {}, 48
+-- One cache for every screen (each screen file loads its own copy of Kit).
+-- Entries drawn by the build in progress are never freed, so the visible
+-- page cannot lose an image it is still showing.
+local BB_MAX = 48
+local function evict()
+    while shared.count > BB_MAX do
+        local victim, oldest
+        for key, e in pairs(shared.map) do
+            if e.frame ~= shared.frame and (not oldest or e.tick < oldest) then victim, oldest = key, e.tick end
+        end
+        if not victim then return end
+        pcall(shared.map[victim].bb.free, shared.map[victim].bb)
+        shared.map[victim] = nil
+        shared.count = shared.count - 1
+    end
+end
 local function cached_bb(path, w, h)
     local attr = lfs.attributes(path)
     if not attr or attr.mode ~= "file" then return nil end
     local key = path .. "|" .. w .. "x" .. h .. "|" .. tostring(attr.modification)
-    local hit = bb_cache[key]
-    if hit then return hit end
+    shared.tick = shared.tick + 1
+    local hit = shared.map[key]
+    if hit then
+        hit.tick, hit.frame = shared.tick, shared.frame
+        return hit.bb
+    end
     local RenderImage = require("ui/renderimage")
     local ok, bb = pcall(RenderImage.renderImageFile, RenderImage, path, false)
     if not ok or not bb then return nil end
@@ -199,12 +225,9 @@ local function cached_bb(path, w, h)
     local tw, th = math.max(1, math.floor(iw * scale + 0.5)), math.max(1, math.floor(ih * scale + 0.5))
     local ok2, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, bb, tw, th, true)
     if not ok2 or not scaled then pcall(bb.free, bb); return nil end
-    bb_cache[key] = scaled
-    bb_order[#bb_order + 1] = key
-    while #bb_order > BB_MAX do
-        local old = table.remove(bb_order, 1)
-        if bb_cache[old] then pcall(bb_cache[old].free, bb_cache[old]); bb_cache[old] = nil end
-    end
+    shared.map[key] = { bb = scaled, tick = shared.tick, frame = shared.frame }
+    shared.count = shared.count + 1
+    evict()
     return scaled
 end
 Kit.cached_bb = cached_bb

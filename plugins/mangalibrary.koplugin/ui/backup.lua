@@ -101,6 +101,41 @@ function BackupScreen:resolver()
     end
 end
 
+-- Apply a synced library to the live one, in place: existing entry objects
+-- are updated (open screens and the download queue hold them), files and
+-- history stay local, and entries added while the sync ran are kept.
+local LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true }
+function BackupScreen.applySynced(app, before, synced)
+    for key in pairs(before) do
+        local entry = app.library[key]
+        if entry and synced[key] == nil then
+            if entry.downloads and next(entry.downloads) then
+                entry.favorite = false -- removed elsewhere; keep the files
+            else
+                app.library[key] = nil
+            end
+        end
+    end
+    for key, incoming in pairs(synced) do
+        local entry = app.library[key]
+        if not entry then
+            app.library[key] = incoming
+        else
+            for field, value in pairs(incoming) do
+                if not LOCAL_ONLY[field] then entry[field] = value end
+            end
+            for field in pairs(entry) do
+                if incoming[field] == nil and not LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched" then
+                    entry[field] = nil
+                end
+            end
+            if incoming.history and (not entry.history or (incoming.history.time or 0) > (entry.history.time or 0)) then
+                entry.history = incoming.history
+            end
+        end
+    end
+end
+
 -- Merge restored entries into the live library (never replaces the table:
 -- the download queue shares it).
 function BackupScreen:merge(restored)
@@ -210,6 +245,8 @@ function BackupScreen:sync()
     self.busy = true
     self:say("Syncing with " .. cfg.url .. "…")
     local library, categories = app.library, app.categories
+    local before = {}
+    for k in pairs(app.library) do before[k] = true end
     local resolve = self:resolver()
     local state = app.settings:readSetting("sync_state") or {}
     local foreign = DataStorage:getSettingsDir() .. "/mangalibrary-sync-foreign.lua"
@@ -227,8 +264,7 @@ function BackupScreen:sync()
             result = result or {}
             -- Replace contents in place: the download queue shares these tables.
             if type(result.library) == "table" then
-                for k in pairs(app.library) do if result.library[k] == nil then app.library[k] = nil end end
-                for k, v in pairs(result.library) do app.library[k] = v end
+                BackupScreen.applySynced(app, before, result.library)
             end
             if type(result.categories) == "table" then
                 for i = #app.categories, 1, -1 do app.categories[i] = nil end

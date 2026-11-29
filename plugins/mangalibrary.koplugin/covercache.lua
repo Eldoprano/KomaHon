@@ -151,10 +151,8 @@ function Cache:start(items)
             end
         end
     end
-    if #missing == 0 then
-        if self.on_update then self.on_update() end
-        return true
-    end
+    -- Everything is cached already: the screen drew it, nothing to repaint.
+    if #missing == 0 then return true end
     local pid = ffiutil.runInSubProcess(function()
         local http = self.client_factory and self.client_factory() or HTTP.new()
         local started = os.time()

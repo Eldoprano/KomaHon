@@ -14,8 +14,10 @@ local Reading = {}
 -- Called from the manga UI.
 function Reading.open(app, entry, chapter, record)
     local key = app:entryKey(entry)
+    app.pending_open = nil
     app.reading = { key = key, chapter_id = tostring(chapter.id), path = record.path,
         member = record.volume_member }
+    app.last_reading = app.reading
     app.return_stack = app.stack
     -- Hide manga screens while reading; they are restored afterwards.
     for i = #app.stack, 1, -1 do UIManager:close(app.stack[i]) end
@@ -28,7 +30,9 @@ function Reading.open(app, entry, chapter, record)
     local resume = entry.last_page and entry.last_page[tostring(chapter.id)]
     if ReaderUI.instance then
         -- Seamless switch when already reading (next chapter).
-        ReaderUI.instance:switchDocument(record.path, true)
+        ReaderUI.instance:switchDocument(record.path, true, function(ui)
+            Reading.configure(app, ui, page or resume)
+        end)
         return true
     end
     ReaderUI:showReader(record.path, nil, nil, nil, function(ui)
@@ -68,9 +72,14 @@ end
 function Reading.configure(app, ui, page)
     local _, entry = current(app, ui)
     local mode = Reading.applyMode(app, ui, entry)
-    Reader.configure(ui, page, { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom"),
-        scroll = mode == "webtoon" or mode == "vertical" })
+    Reader.configure(ui, page, Reading.readerOpts(app, mode))
     Reading.hook(app, ui)
+end
+
+function Reading.readerOpts(app, mode)
+    return { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom"),
+        scroll = mode == "webtoon" or mode == "vertical",
+        fit = (mode == "webtoon" or app:pref("reader_fit") == "width") and "pagewidth" or "page" }
 end
 
 -- Installs end-of-chapter + close hooks on this ReaderUI instance.
@@ -98,7 +107,7 @@ function Reading.onPageUpdate(app, ui, page)
     if not okc then total = nil end
     if total and page >= total and not (entry.read and entry.read[reading.chapter_id]) and not reading.member then
         -- Reaching the last page counts as read (Mihon does the same).
-        app:markRead(entry, { reading.chapter_id }, true)
+        app:markRead(entry, { reading.chapter_id }, true, { from_reader = true })
     end
     -- Throttle writes: history is saved when the page settles or on close.
     if reading.save_scheduled then return end
@@ -113,7 +122,7 @@ function Reading.endOfChapter(app, ui)
     local reading, entry = current(app, ui)
     if not reading then return end
     if not (entry.read and entry.read[reading.chapter_id]) then
-        app:markRead(entry, { reading.chapter_id }, true)
+        app:markRead(entry, { reading.chapter_id }, true, { from_reader = true })
     end
     local chapter = app:chapterById(entry, reading.chapter_id) or { id = reading.chapter_id }
     local next_chapter = app:nextChapter(entry, chapter)
@@ -124,12 +133,15 @@ function Reading.endOfChapter(app, ui)
         if record then
             app.reading = { key = reading.key, chapter_id = tostring(next_chapter.id), path = record.path,
                 member = record.volume_member }
+            app.last_reading = app.reading
             app:recordHistory(entry, next_chapter.id, nil)
             pcall(app.downloadAhead, app, entry, next_chapter)
-            ui:switchDocument(record.path, true)
+            ui:switchDocument(record.path, true, function(new_ui)
+                Reading.configure(app, new_ui, nil)
+            end)
         else
-            app.return_to = "chapter"
             app.pending_next = { key = reading.key, chapter = next_chapter }
+            app.return_pending = true
             ui:onHome()
         end
     end
@@ -173,15 +185,18 @@ function Reading.gotoChapter(app, ui, delta)
         return true
     end
     if delta > 0 and not (entry.read and entry.read[reading.chapter_id]) then
-        app:markRead(entry, { reading.chapter_id }, true)
+        app:markRead(entry, { reading.chapter_id }, true, { from_reader = true })
     end
     local record = app:isDownloaded(entry, target.id)
     if record then
         app.reading = { key = reading.key, chapter_id = tostring(target.id), path = record.path,
             member = record.volume_member }
+        app.last_reading = app.reading
         app:recordHistory(entry, target.id, nil)
         pcall(app.downloadAhead, app, entry, target)
-        ui:switchDocument(record.path, true)
+        ui:switchDocument(record.path, true, function(new_ui)
+            Reading.configure(app, new_ui, nil)
+        end)
     else
         app.pending_next = { key = reading.key, chapter = target }
         app.return_pending = true
@@ -207,8 +222,7 @@ function Reading.menuItems(app, ui)
                 entry.viewer = mode; app:save()
                 Reading.applyMode(app, ui, entry)
                 local Reader2 = dofile(HERE .. "reader.lua")
-                Reader2.configure(ui, nil, { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom"),
-                    scroll = mode == "webtoon" or mode == "vertical" })
+                Reader2.configure(ui, nil, Reading.readerOpts(app, mode))
             end }
     end
     return {
@@ -240,6 +254,7 @@ function Reading.onReaderReady(app, ui)
             app.reading = { key = key, chapter_id = tostring(id), path = record.path, member = record.volume_member,
                 adopted = true }
             reading, entry = app.reading, found
+            app.last_reading = reading
         end
     end
     if not reading then return end
@@ -247,8 +262,7 @@ function Reading.onReaderReady(app, ui)
     -- After a seamless switchDocument the after_open callback does not run.
     if not ui._mangalibrary_hooked then
         local mode = Reading.applyMode(app, ui, entry)
-        Reader.configure(ui, nil, { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom"),
-            scroll = mode == "webtoon" or mode == "vertical" })
+        Reader.configure(ui, nil, Reading.readerOpts(app, mode))
         Reading.hook(app, ui)
     end
 end
@@ -259,6 +273,11 @@ function Reading.onCloseDocument(app, ui)
     if reading.page then app:recordHistory(entry, reading.chapter_id, reading.page) end
     -- Return to the manga UI (adopted files only when the UI is the home screen).
     if not reading.adopted or app:pref("start_in_manga") then app.return_pending = true end
+    -- The chapter is closed now: forget it so pending deletes can run and a
+    -- later document is not mistaken for it.
+    app.last_reading = reading
+    if app.reading == reading then app.reading = nil end
+    app:flush()
     UIManager:nextTick(function() app:flushPendingDeletes() end)
 end
 
@@ -268,12 +287,20 @@ function Reading.restore(app)
     app.return_pending = false
     local stack = app.return_stack or {}
     app.return_stack = nil
+    local function open_pending()
+        if not app.pending_next then return end
+        local p = app.pending_next
+        app.pending_next = nil
+        local entry = app.library[p.key]
+        if entry then app:openChapter(entry, p.chapter) end
+    end
     if #stack == 0 then
-        local reading = app.reading
+        local reading = app.reading or app.last_reading
         local entry = reading and app.library[reading.key]
         UIManager:nextTick(function()
             app:showTab("library")
             if entry then app:open("manga", { entry = entry }) end
+            open_pending()
         end)
         return true
     end
@@ -281,12 +308,7 @@ function Reading.restore(app)
     local top = app:top()
     UIManager:nextTick(function()
         app:_show(top)
-        if app.pending_next then
-            local p = app.pending_next
-            app.pending_next = nil
-            local entry = app.library[p.key]
-            if entry then app:openChapter(entry, p.chapter) end
-        end
+        open_pending()
     end)
     return true
 end

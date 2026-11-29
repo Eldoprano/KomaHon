@@ -76,7 +76,7 @@ function Reader.configure(ui, page, opts)
     opts = opts or {}
     ui.disable_double_tap = opts.double_tap_zoom == false
     if not opts.scroll then
-        ui.zooming:onSetZoomMode("page") -- full uncropped page, fitted to screen
+        ui.zooming:onSetZoomMode(opts.fit or "page") -- whole page (or width), fitted to screen
     end
     if page then ui.paging:onGotoPage(page) end
     -- Manga is read right-to-left: the left side of the screen moves forward.

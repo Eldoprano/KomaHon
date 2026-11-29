@@ -76,10 +76,16 @@ function Manga:onReaderReady()
     if not ok then logger.warn("mangalibrary onReaderReady", err) end
 end
 function Manga:onPageUpdate(page)
-    if os.getenv("MANGA_DEBUG") then print("DBG onPageUpdate", page, self.app.reading and self.app.reading.path, self.ui.document and self.ui.document.file) end
     if self.ui and self.ui.document then
         local ok, err = pcall(Reading.onPageUpdate, self.app, self.ui, page)
         if not ok then logger.warn("mangalibrary onPageUpdate", err) end
+    end
+end
+-- KOReader broadcasts FlushSettings before suspend, power off and exit.
+function Manga:onFlushSettings()
+    if self.app.dirty then
+        local ok, err = pcall(self.app.flush, self.app)
+        if not ok then logger.warn("mangalibrary flush", err) end
     end
 end
 function Manga:onCloseDocument()

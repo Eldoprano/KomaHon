@@ -33,7 +33,7 @@ function SourceScreen:onCloseWidget()
     Kit.Screen.onCloseWidget(self)
 end
 
-function SourceScreen:loadMore()
+function SourceScreen:loadMore(advance)
     local app, source = self.app, self.source
     if self.loading or not self.has_next then return end
     self.loading, self.error = true, nil
@@ -47,6 +47,7 @@ function SourceScreen:loadMore()
             return source:popular(http, page)
         end, function(result)
             self.loading, self.job = false, nil
+            if self.advance_when_loaded then advance, self.advance_when_loaded = true, false end
             result = type(result) == "table" and result or {}
             local seen = {}
             for _, item in ipairs(self.items) do seen[tostring(item.id)] = true end
@@ -61,8 +62,9 @@ function SourceScreen:loadMore()
             self.remote_page = page
             self.has_next = result.has_next and added > 0
             if self.closed then return end
-            -- Jump to the first page that has the new results.
-            if page > 1 and self.per_page and added > 0 then
+            -- Jump to the new results only when the user asked for the next
+            -- page (not for a background prefetch).
+            if advance and page > 1 and self.per_page and added > 0 then
                 self.page = math.min(self.page + 1, math.ceil(#self.items / self.per_page))
             end
             self:refresh()
@@ -139,7 +141,7 @@ function SourceScreen:build()
         if self.loading then self:centerMessage("Loading…", y, area_h)
         elseif self.error then
             self:centerMessage("Could not load:\n" .. self.error, y, area_h, { icon = "error", button = "Retry",
-                cb = function() self.has_next = true; self:loadMore() end })
+                cb = function() self.has_next = true; self:loadMore(true) end })
         else self:centerMessage("No results.", y, area_h) end
     end
     local label
@@ -155,7 +157,7 @@ function SourceScreen:goPage(p)
     if p > (self.total_pages or 1) then
         if self.has_next or self.error then
             self.has_next = true
-            self:loadMore()
+            if self.loading then self.advance_when_loaded = true else self:loadMore(true) end
         end
         return
     end

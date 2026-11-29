@@ -8,6 +8,7 @@ require("ui/bidi").setup("en")
 local UIManager = require("ui/uimanager")
 local DataStorage = require("datastorage")
 os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua"); os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua.old")
+os.execute("rm -rf '" .. DataStorage:getSettingsDir() .. "/mangalibrary-chapters'")
 local Manga = dofile(root .. "/plugins/mangalibrary.koplugin/main.lua")
 local registered
 local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function(_, v) registered = v end } } }
@@ -102,5 +103,33 @@ check(app.queue:list()[1].id == job2.id, "prioritize moves job to front")
 app.queue:pause(); check(app.queue:isPaused(), "pause"); app.queue:resume(); check(not app.queue:isPaused(), "resume")
 check(app.queue:cancelAll() == 2, "cancel all")
 check(app:jobFor(entry, "3").status == "cancelled", "job lookup")
+-- Saves: chapters live in per-manga files, the settings file stays small,
+-- and a reload brings both back.
+app:flush()
+local stored = require("luasettings"):open(app.settings.file):readSetting("library")[app:entryKey(entry)]
+check(stored.chapters == nil and entry.chapters and #entry.chapters >= 3, "chapters kept out of the settings file")
+local saved_chapters = entry.chapters
+entry.chapters = nil
+app:loadChapterFiles()
+check(entry.chapters and #entry.chapters == #saved_chapters, "chapters reload from their own file")
+-- Queue overflow never raises into a tap handler.
+local real = app.queue.enqueue
+app.queue.enqueue = function() error("queue full") end
+local messaged
+local real_message = app.message
+app.message = function() messaged = true end
+check(app:enqueue(source, entry.manga, entry.chapters[1]) == nil and messaged, "full queue shows a message")
+app.queue.enqueue, app.message = real, real_message
+-- Delete after read applies only to chapters finished in the reader.
+app:setPref("delete_after_read", true)
+local deleted = 0
+local real_delete = app.deleteDownloads
+app.deleteDownloads = function() deleted = deleted + 1 end
+app:markRead(entry, { "1" }, true)
+check(deleted == 0, "manual mark read keeps downloads")
+app:markRead(entry, { "2" }, true, { from_reader = true })
+check(deleted == 1, "reader mark read deletes")
+app.deleteDownloads = real_delete
+app:setPref("delete_after_read", false)
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)
