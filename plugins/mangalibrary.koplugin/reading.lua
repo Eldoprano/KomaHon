@@ -125,6 +125,7 @@ function Reading.endOfChapter(app, ui)
             app.reading = { key = reading.key, chapter_id = tostring(next_chapter.id), path = record.path,
                 member = record.volume_member }
             app:recordHistory(entry, next_chapter.id, nil)
+            pcall(app.downloadAhead, app, entry, next_chapter)
             ui:switchDocument(record.path, true)
         else
             app.return_to = "chapter"
@@ -179,6 +180,7 @@ function Reading.gotoChapter(app, ui, delta)
         app.reading = { key = reading.key, chapter_id = tostring(target.id), path = record.path,
             member = record.volume_member }
         app:recordHistory(entry, target.id, nil)
+        pcall(app.downloadAhead, app, entry, target)
         ui:switchDocument(record.path, true)
     else
         app.pending_next = { key = reading.key, chapter = target }
@@ -257,6 +259,7 @@ function Reading.onCloseDocument(app, ui)
     if reading.page then app:recordHistory(entry, reading.chapter_id, reading.page) end
     -- Return to the manga UI (adopted files only when the UI is the home screen).
     if not reading.adopted or app:pref("start_in_manga") then app.return_pending = true end
+    UIManager:nextTick(function() app:flushPendingDeletes() end)
 end
 
 -- Called when a FileManager comes up after the reader closed.

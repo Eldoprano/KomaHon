@@ -39,6 +39,7 @@ local DEFAULT_PREFS = {
     start_in_manga = true,          -- open Manga Library when KOReader starts
     auto_download_new = false, auto_download_limit = 5,
     delete_after_read = false,
+    download_ahead = 0,             -- chapters to fetch ahead while reading
     update_only_ongoing = false, update_skip_unread = false,
     update_on_open = false, last_library_update = 0,
     reader_mode = "ltr",            -- ltr | rtl | vertical | webtoon
@@ -353,7 +354,16 @@ function App:onChaptersRead(entry, ids)
         if highest then self:updateTrackers(entry, highest) end
     end
     if self:pref("delete_after_read") then
-        self:deleteDownloads(entry, ids, true)
+        -- Never delete the file that is open in the reader; do it on close.
+        local now_ids = {}
+        for _, id in ipairs(ids) do
+            id = tostring(id)
+            if self.reading and self.reading.chapter_id == id and self.library[self.reading.key] == entry then
+                self.pending_delete = self.pending_delete or {}
+                self.pending_delete[#self.pending_delete + 1] = { key = self.reading.key, id = id }
+            else now_ids[#now_ids + 1] = id end
+        end
+        if #now_ids > 0 then self:deleteDownloads(entry, now_ids, true) end
     end
 end
 
@@ -658,7 +668,35 @@ function App:notifyTop(reason)
 end
 
 -- Reading -------------------------------------------------------------------------
+function App:flushPendingDeletes()
+    local list = self.pending_delete
+    self.pending_delete = nil
+    for _, p in ipairs(list or {}) do
+        local entry = self.library[p.key]
+        if entry and not (self.reading and self.reading.chapter_id == p.id) then
+            self:deleteDownloads(entry, { p.id }, true)
+        end
+    end
+end
+
+-- Mihon's "Download ahead": queue the next unread chapters while reading.
+function App:downloadAhead(entry, chapter)
+    local n = tonumber(self:pref("download_ahead")) or 0
+    if n <= 0 then return end
+    local list, found = {}, false
+    for _, c in ipairs(App.sortChapters(entry.chapters or {}, false)) do
+        if found and #list < n and not (entry.read and entry.read[tostring(c.id)])
+            and not self:isDownloaded(entry, c.id) then list[#list + 1] = c end
+        if tostring(c.id) == tostring(chapter.id) then found = true end
+    end
+    if #list > 0 then
+        local source = self.sources[entry.source]
+        if source then for _, c in ipairs(list) do self.queue:enqueue(source, entry.manga, c) end end
+    end
+end
+
 function App:openChapter(entry, chapter)
+    pcall(self.downloadAhead, self, entry, chapter)
     local record = self:isDownloaded(entry, chapter.id)
     if record then
         local Reading = dofile(HERE .. "reading.lua")

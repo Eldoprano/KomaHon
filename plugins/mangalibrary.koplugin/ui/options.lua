@@ -197,7 +197,16 @@ KINDS.settings = function(self, app)
         radio(next_policy, set_next, "ask", "At chapter end: ask"),
         radio(next_policy, set_next, "always", "At chapter end: open next chapter"),
         header("Downloads"),
-        toggle(app, "delete_after_read", "Delete chapters after reading"),
+        toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
+        action("Download ahead while reading", (app:pref("download_ahead") or 0) == 0 and "Off" or (app:pref("download_ahead") .. " chapters"), function()
+            app:menu("Download ahead", {
+                { text = "Off", callback = function() app:setPref("download_ahead", 0); self:refresh() end },
+                { text = "2 chapters", callback = function() app:setPref("download_ahead", 2); self:refresh() end },
+                { text = "3 chapters", callback = function() app:setPref("download_ahead", 3); self:refresh() end },
+                { text = "5 chapters", callback = function() app:setPref("download_ahead", 5); self:refresh() end },
+                { text = "10 chapters", callback = function() app:setPref("download_ahead", 10); self:refresh() end },
+            })
+        end, "download"),
         action("Download queue", nil, function() app:open("downloads") end, "download"),
         header("Tracking"),
         action("Tracking services", "AniList, MyAnimeList, Kitsu, MangaUpdates", function()

@@ -6,7 +6,7 @@ local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
 
 local Global = Kit.Screen:extend{ name = "mangalibrary_globalsearch", swipe_back = false }
-Global.CONCURRENCY = 3
+Global.CONCURRENCY = 2 -- forks are cheap, but e-readers have little RAM
 
 function Global:setup()
     self.page = 1
