@@ -115,6 +115,9 @@ function Suwayomi.new(http, cfg)
     self.page_format = nonempty(cfg.page_format)
     self.include_nsfw = cfg.include_nsfw ~= false
     self.max_bytes = cfg.max_bytes or 16 * 1024 * 1024
+    -- avif_proxy: the server has tools/suwayomi-vps/suwayomi-jpeg-proxy
+    -- under /jpeg/ (AVIF pages, e.g. Hitomi, become JPEG for KOReader).
+    self.avif_proxy = cfg.avif_proxy == true
     return self
 end
 
@@ -141,6 +144,17 @@ function Suwayomi:absolute(path)
         return self.origin .. path
     end
     return self.base .. path
+end
+
+-- Image URL as the e-reader should fetch it, plus the direct URL as a
+-- fallback when it goes through the AVIF converter.
+function Suwayomi:imageUrl(path)
+    local url = self:absolute(path)
+    local api = self.base .. "/api/v1/"
+    if self.avif_proxy and url and url:sub(1, #api) == api then
+        return self.base .. "/jpeg" .. url:sub(#self.base + 1), url
+    end
+    return url
 end
 
 local function auth_error(code)
@@ -334,7 +348,7 @@ function Suwayomi:_item(m)
     return {
         id = id, title = str(m.title) or "Untitled",
         url = nonempty(m.realUrl) or (self.base .. "/manga/" .. id),
-        cover_url = self:absolute(m.thumbnailUrl), cover_headers = self:authHeaders(),
+        cover_url = (self:imageUrl(m.thumbnailUrl)), cover_headers = self:authHeaders(),
         source_url = str(m.url), in_library = m.inLibrary == true,
         suwayomi_source = str(m.sourceId),
     }
@@ -470,9 +484,10 @@ function Suwayomi:pageList(chapter_id, http)
     local headers = self:authHeaders()
     local pages = {}
     for _, p in ipairs(r.pages or {}) do
-        local url = self:absolute(p)
+        local url, direct = self:imageUrl(p)
         assert(url and not url:find("[%z\r\n]"), "Invalid Suwayomi page URL")
-        pages[#pages + 1] = { url = url, headers = headers, allow_http = self.allow_http }
+        pages[#pages + 1] = { url = url, headers = headers, allow_http = self.allow_http,
+            fallback_urls = direct and { direct } or nil }
     end
     assert(#pages > 0, "Suwayomi returned no pages for this chapter")
     return pages

@@ -165,10 +165,17 @@ with a `suwayomi` block); after that:
 - Exported/synced back, the ids are the extension's URLs again, so the
   phone sees the progress.
 
-Extensions removed from Keiyoushi (NHentai, Hitomi) need the repository the
-phone uses: add it on the server (Browse → Extensions → Suwayomi server →
-repositories). E-Hentai/ExHentai and merged entries are built into
-Komikku/TachiyomiSY and have no extension.
+Extensions removed from Keiyoushi need another repository on the server
+(Browse → Extensions → Suwayomi server → repositories). The reference server
+also has Cursed Yūzōnō (`https://github.com/yuzono/cursed-manga-repo/raw/repo/index.pb`:
+NHentai, Hitomi, E-Hentai, Pururin, Hentai2Read, Hentai20). Komikku's built-in
+E-Hentai/ExHentai (source ids 6901/6902) and merged entries have no extension.
+
+Some sources only serve AVIF (Hitomi), which KOReader cannot decode. With
+`"avif_proxy": true` in the `suwayomi` settings, pages and covers go through
+`tools/suwayomi-vps/suwayomi-jpeg-proxy` (Caddy `handle_path /jpeg/*`),
+which turns AVIF into JPEG on the fly (~0.1 s a page) and passes everything
+else through; the direct URL stays as a fallback.
 
 ### Reference deployment (Debian VPS, 2 GB RAM)
 
@@ -180,7 +187,10 @@ Unit files and the updater script are in `tools/suwayomi-vps/`.
   560 MB resident.
 - `server.conf`: `authMode = BASIC_AUTH`, Keiyoushi in `extensionStores`,
   `kcefEnabled = false`, library updates off (the e-reader does its own).
-- Caddy: `suwayomi.<domain> { encode gzip; reverse_proxy 127.0.0.1:4567 }`.
+- Caddy: `suwayomi.<domain>` with `handle_path /jpeg/* { reverse_proxy 127.0.0.1:4568 }`
+  and everything else to 127.0.0.1:4567.
+- `suwayomi-jpeg-proxy.service` (needs `libavif-bin`): AVIF → JPEG on
+  127.0.0.1:4568; the client's login is passed to Suwayomi, which checks it.
 - `suwayomi-update-extensions.timer`: every 6 h runs
   `/usr/local/bin/suwayomi-update-extensions`, which refreshes the
   repositories and updates every installed extension with a new version

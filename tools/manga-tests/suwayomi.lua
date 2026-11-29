@@ -242,6 +242,15 @@ local jp = jc:pageList("405")
 check(jp[1].url:find("?format=image%2Fjpeg", 1, true) and http.calls[#http.calls].variables.f == "image/jpeg",
     "server-side JPEG conversion")
 
+local ac = Suwayomi.new(http, { url = CFG.url, username = "reader", password = "x", avif_proxy = true })
+local ap = ac:pageList("405")
+check(ap[1].url == "http://kobo-server.lan:4567/jpeg/api/v1/manga/1/chapter/405/page/0"
+    and ap[1].fallback_urls[1] == "http://kobo-server.lan:4567/api/v1/manga/1/chapter/405/page/0", "AVIF proxy URL, direct as fallback")
+check(ac:_item({ id = 1, title = "x", url = "/m", thumbnailUrl = "/api/v1/manga/1/thumbnail" }).cover_url
+    == "http://kobo-server.lan:4567/jpeg/api/v1/manga/1/thumbnail", "covers through the AVIF proxy")
+check(ac:imageUrl("https://cdn.test/x.jpg") == "https://cdn.test/x.jpg", "outside images untouched")
+check(pages[1].fallback_urls == nil, "no proxy unless configured")
+
 local D = c:makeSource(dex, { filters = true })
 check(D.filters and #D.filters == 11, "MangaDex filters mapped")
 local byname = {}

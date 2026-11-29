@@ -300,6 +300,10 @@ function CI.sanitize(doc)
                     if enum("basic", "ui_login", "none")(s.auth_mode) then cfg.auth_mode = s.auth_mode
                     else warn("suwayomi: auth_mode must be basic, ui_login or none") end
                 end
+                if s.avif_proxy ~= nil then
+                    if type(s.avif_proxy) == "boolean" then cfg.avif_proxy = s.avif_proxy
+                    else warn("suwayomi: avif_proxy must be true or false") end
+                end
                 config.suwayomi = cfg
             end
         end
@@ -864,7 +868,8 @@ function CI.exportTable(app)
     if #repos > 0 then doc.extension_repos = repos end
     local suwa = s:readSetting("suwayomi")
     if type(suwa) == "table" and suwa.url then
-        doc.suwayomi = { url = suwa.url, username = suwa.username, password = suwa.password, auth_mode = suwa.auth_mode }
+        doc.suwayomi = { url = suwa.url, username = suwa.username, password = suwa.password, auth_mode = suwa.auth_mode,
+            avif_proxy = suwa.avif_proxy }
     end
     local enabled = {}
     for id, on in pairs(s:readSetting("enabled_catalog") or {}) do if on then enabled[#enabled + 1] = id end end
