@@ -34,6 +34,7 @@ local DEFAULT_PREFS = {
     library_sort = "alpha", library_sort_desc = false,
     library_filter = {},            -- downloaded/unread/started/bookmarked/completed = true|false
     show_unread_badge = true, show_download_badge = true, show_lang_badge = false,
+    color_covers = false,           -- keep covers in colour (colour screens only)
     show_category_tabs = true, show_category_counts = true,
     chapter_sort = "number", chapter_sort_desc = true,
     chapter_filter = {},            -- unread/downloaded/bookmarked
@@ -96,6 +97,7 @@ function App:init()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
     end)
     self.covers.backfill = function(limit) return self:missingCovers(limit) end
+    self:applyColorCovers()
     self.covers.busy = function() return Async.running > 0 or (self.queue and self.queue.worker ~= nil) end
     self.queue = Queue.new{
         settings = self.settings, library = self.library, sources = self.sources,
@@ -471,8 +473,10 @@ function App:isDownloaded(entry, chapter_id)
 end
 function App:unreadCount(entry)
     local count = 0
+    local hidden = self:excludedScanlators(entry)
     for _, chapter in ipairs(entry.chapters or {}) do
-        if not (entry.read and entry.read[tostring(chapter.id)]) then count = count + 1 end
+        if not (entry.read and entry.read[tostring(chapter.id)])
+            and not self:scanlatorHidden(entry, chapter, hidden) then count = count + 1 end
     end
     return count
 end
@@ -503,6 +507,10 @@ end
 function App:coverPath(entry)
     local key = self:entryKey(entry)
     return self.covers:path(entry.manga and entry.manga.cover_url, key and ("entry:" .. key) or nil)
+end
+
+function App:applyColorCovers()
+    CoverCache.color = self:pref("color_covers") == true
 end
 
 -- Library covers still missing, for the cover cache's background batches.
@@ -730,7 +738,7 @@ function App:nextToRead(entry)
 end
 
 function App:_nextToRead(entry)
-    local chapters = App.sortChapters(entry.chapters or {}, false)
+    local chapters = self:visibleChapters(entry, App.sortChapters(entry.chapters or {}, false))
     if entry.history and entry.history.chapter_id then
         local id = entry.history.chapter_id
         if not (entry.read and entry.read[id]) and self:chapterById(entry, id) then
@@ -745,8 +753,50 @@ end
 function App:nextChapter(entry, chapter)
     local chapters = App.sortChapters(entry.chapters or {}, false)
     for i, row in ipairs(chapters) do
-        if tostring(row.id) == tostring(chapter.id) then return chapters[i + 1] end
+        if tostring(row.id) == tostring(chapter.id) then
+            for j = i + 1, #chapters do
+                if not self:scanlatorHidden(entry, chapters[j]) then return chapters[j] end
+            end
+            return nil
+        end
     end
+end
+
+-- Mihon's per-manga scanlator filter (`excludedScanlators` in backups and
+-- sync): chapters from excluded groups are hidden everywhere.
+function App:excludedScanlators(entry)
+    local list = entry.mihon and entry.mihon.excluded_scanlators
+    if type(list) ~= "table" or #list == 0 then return nil end
+    local set = {}
+    for _, name in ipairs(list) do set[name] = true end
+    return set
+end
+
+function App:scanlatorHidden(entry, chapter, set)
+    set = set or self:excludedScanlators(entry)
+    return set ~= nil and chapter.scanlator ~= nil and set[chapter.scanlator] == true
+end
+
+function App:visibleChapters(entry, list)
+    local set = self:excludedScanlators(entry)
+    if not set then return list end
+    local out = {}
+    for _, c in ipairs(list) do
+        if not self:scanlatorHidden(entry, c, set) then out[#out + 1] = c end
+    end
+    return out
+end
+
+function App:setScanlatorShown(entry, name, shown)
+    entry.mihon = entry.mihon or {}
+    local list = {}
+    for _, n in ipairs(entry.mihon.excluded_scanlators or {}) do
+        if n ~= name then list[#list + 1] = n end
+    end
+    if not shown then list[#list + 1] = name end
+    table.sort(list)
+    entry.mihon.excluded_scanlators = #list > 0 and list or nil
+    self:save(entry)
 end
 
 -- Background jobs -----------------------------------------------------------

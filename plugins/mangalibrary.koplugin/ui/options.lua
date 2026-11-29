@@ -82,7 +82,7 @@ end
 KINDS.chapters = function(self, app)
     local get = function() return app:pref("chapter_sort_desc") end
     local set = function(v) app:setPref("chapter_sort_desc", v) end
-    return "Chapters: filter and sort", {
+    local rows = {
         header("Filter"),
         filter_toggle(app, "chapter_filter", "unread", "Unread"),
         filter_toggle(app, "chapter_filter", "downloaded", "Downloaded"),
@@ -91,6 +91,34 @@ KINDS.chapters = function(self, app)
         radio(get, set, true, "Newest first"),
         radio(get, set, false, "Oldest first"),
     }
+    -- Translation groups of this manga (Mihon's scanlator filter, per manga).
+    local entry = self.entry
+    if entry then
+        local counts, names = {}, {}
+        for _, c in ipairs(entry.chapters or {}) do
+            local name = c.scanlator
+            if name and name ~= "" then
+                if not counts[name] then names[#names + 1] = name end
+                counts[name] = (counts[name] or 0) + 1
+            end
+        end
+        if #names >= 2 then
+            table.sort(names, function(a, b) return counts[a] > counts[b] or (counts[a] == counts[b] and a < b) end)
+            rows[#rows + 1] = header("Translation groups")
+            for _, name in ipairs(names) do
+                rows[#rows + 1] = { title = name, subtitle = counts[name] .. " chapter" .. (counts[name] == 1 and "" or "s"),
+                    check = function()
+                        local hidden = app:excludedScanlators(entry)
+                        return not (hidden and hidden[name])
+                    end,
+                    cb = function()
+                        local hidden = app:excludedScanlators(entry)
+                        app:setScanlatorShown(entry, name, hidden and hidden[name] or false)
+                    end }
+            end
+        end
+    end
+    return "Chapters: filter and sort", rows
 end
 
 KINDS.languages = function(self, app)
@@ -167,6 +195,9 @@ KINDS.settings = function(self, app)
     return "Settings", {
         header("General"),
         toggle(app, "start_in_manga", "Open Manga Library when KOReader starts"),
+        toggle(app, "color_covers", "Colour covers",
+            "For colour screens. Off: saved covers are grayscale and smaller. Applies to newly saved covers.",
+            function() app:applyColorCovers() end),
         action("Download folder", app:downloadDir(), function()
             app:input("Download folder (absolute path)", app:downloadDir(), function(path)
                 if path:sub(1, 1) ~= "/" or path == "/" or path:find("/%.%./") then

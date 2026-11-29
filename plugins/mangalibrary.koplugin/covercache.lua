@@ -24,6 +24,7 @@ Cache.FAIL_SECONDS = 30 * 60   -- don't retry a failed cover for this long
 Cache.THUMB_W = 360            -- width of thumbnails made from chapter pages
 Cache.KEEP_W = 450             -- library covers wider than this are shrunk (grid cards are ~230 px)
 Cache.KEEP_SHRINK_BYTES = 80 * 1024
+Cache.color = false            -- app pref "color_covers": keep colour in shrunk covers
 
 local function key(url)
     return string.format("%08x%08x", Zip.crc32(url), Zip.crc32(url:reverse()))
@@ -136,7 +137,8 @@ function Cache.writeThumb(data, out, max_w)
     -- Grayscale screens: a gray JPEG is smaller and looks the same.
     local part = out .. ".part"
     local ok_dev, Device = pcall(require, "device")
-    local gray = ok_dev and Device and Device.hasColorScreen and not Device:hasColorScreen()
+    local gray = not Cache.color
+        or (ok_dev and Device and Device.hasColorScreen and not Device:hasColorScreen())
     local ok, err
     if gray then
         local ffi = require("ffi")

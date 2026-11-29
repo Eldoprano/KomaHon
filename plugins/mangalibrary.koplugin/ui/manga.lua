@@ -69,7 +69,7 @@ function MangaScreen:chapters()
                 title = record.title or record.volume_member or (record.path or ""):match("([^/]+)%.%w+$") or tostring(id) }
         end
     end
-    local list = app.sortChapters(source or {}, app:pref("chapter_sort_desc"))
+    local list = app:visibleChapters(entry, app.sortChapters(source or {}, app:pref("chapter_sort_desc")))
     local filter = app:pref("chapter_filter") or {}
     if not next(filter) then return list end
     local out = {}
@@ -110,7 +110,7 @@ function MangaScreen:build()
         y = self:topBar{ title = app:sourceName(entry.source), back = function() app:pop() end,
             actions = {
                 { icon = "download", cb = function() self:downloadMenu() end },
-                { icon = "filter", cb = function() app:open("options", { kind = "chapters" }) end },
+                { icon = "filter", cb = function() app:open("options", { kind = "chapters", entry = entry }) end },
                 { icon = "menu", cb = function() self:overflow() end },
             } }
     end
@@ -187,7 +187,8 @@ function MangaScreen:build()
             m.w - 2 * m.pad, { size = 11, color = Kit.DARK })
     end
     if #chapters == 0 and not self.loading and entry.chapters then
-        self:centerMessage("No chapters" .. (next(app:pref("chapter_filter") or {}) and " match the filter." or "."),
+        self:centerMessage("No chapters" .. ((next(app:pref("chapter_filter") or {}) or app:excludedScanlators(entry))
+            and " match the filter." or "."),
             list_y, list_bottom - list_y)
     end
     self:pager(self.page, total, list_bottom, function(p) self:goPage(p) end)

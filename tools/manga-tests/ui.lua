@@ -301,5 +301,23 @@ do
     app.library[app:entryKey(e)] = nil
     os.execute("rm -rf " .. dir)
 end
+-- Translation groups (Mihon's excludedScanlators).
+do
+    local e = app:entry("mangadex", { id = "scan1", title = "Groups" }, true)
+    e.chapters = { { id = "1", number = 1, scanlator = "A" }, { id = "2", number = 1, scanlator = "B" },
+        { id = "3", number = 2, scanlator = "A" }, { id = "4", number = 2, scanlator = "B" } }
+    e.read = {}
+    check(app:unreadCount(e) == 4, "all groups count")
+    app:setScanlatorShown(e, "B", false)
+    check(e.mihon.excluded_scanlators[1] == "B", "stored like Mihon")
+    check(app:unreadCount(e) == 2, "hidden group not counted")
+    check(#app:visibleChapters(e, e.chapters) == 2, "hidden group not listed")
+    check(app:nextChapter(e, e.chapters[1]).id == "3", "next chapter skips the hidden group")
+    local nxt = app:nextToRead(e)
+    check(nxt and nxt.scanlator == "A", "next to read from a shown group")
+    app:setScanlatorShown(e, "B", true)
+    check(e.mihon.excluded_scanlators == nil and app:unreadCount(e) == 4, "shown again")
+    app.library[app:entryKey(e)] = nil
+end
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)

@@ -68,6 +68,11 @@ Placeholder covers and pages; captured headlessly at 758x1024 and scaled down.
   **global search** across sources; **Extensions** to install sources;
   **Migrate** a manga to another source, keeping read chapters, categories
   and trackers.
+- **Read online**: tapping a chapter opens it once its first pages are in;
+  the rest arrive while you read. Such chapters are removed after a day
+  unless you tap the download button. The download button keeps chapters.
+- **Chapter filters**: unread, downloaded, bookmarked, and per manga which
+  translation groups to show (synced with Mihon's scanlator filter).
 - **Downloads**: queue with progress, pause/resume, reorder, cancel, retry;
   download ahead while reading; optional delete after reading. Partial
   downloads resume after a restart.
@@ -104,10 +109,11 @@ Placeholder covers and pages; captured headlessly at 758x1024 and scaled down.
   here. They are kept and synced back unchanged.
 - The Kobo still boots into its own home screen; opening the app takes one
   tap on the NickelMenu entry.
-- No live feedback while dragging a zoomed page; the view moves after the
-  finger lifts.
-- Covers are cached as files but decoded again on each visit; no disk cache
-  of decoded bitmaps.
+- Covers are cached as files (library covers kept, small and grayscale
+  unless *Colour covers* is on) but decoded again on each visit; no disk
+  cache of decoded bitmaps.
+- Reading online reopens the chapter when you reach pages that arrived
+  after it opened (a short reload).
 - Native Lua sources break when a site changes its markup or adds Cloudflare.
   The Suwayomi route is more robust.
 - Untested on devices other than the Kobo Glo.

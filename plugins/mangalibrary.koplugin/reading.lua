@@ -217,7 +217,7 @@ end
 function Reading.gotoChapter(app, ui, delta)
     local reading, entry = current(app, ui)
     if not reading then return false end
-    local list = app.sortChapters(entry.chapters or {}, false)
+    local list = app:visibleChapters(entry, app.sortChapters(entry.chapters or {}, false))
     local index
     for i, c in ipairs(list) do if tostring(c.id) == reading.chapter_id then index = i end end
     local target = index and list[index + delta]
