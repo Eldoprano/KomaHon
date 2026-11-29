@@ -93,6 +93,7 @@ function App:init()
         local top = self:top()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
     end)
+    self.covers.backfill = function(limit) return self:missingCovers(limit) end
     self.queue = Queue.new{
         settings = self.settings, library = self.library, sources = self.sources,
         root = function() return self:downloadDir() end,
@@ -472,6 +473,50 @@ function App:unreadCount(entry)
     end
     return count
 end
+-- Cover fields for an entry, as the cover cache expects them. Library manga
+-- keep their covers; a downloaded chapter's first page stands in when the
+-- cover cannot be fetched.
+function App:coverItem(entry, item)
+    item = item or {}
+    local manga = entry.manga or {}
+    item.cover_url, item.cover_headers = manga.cover_url, manga.cover_headers
+    item.cover_keep = entry.favorite and true or nil
+    local key = self:entryKey(entry)
+    item.cover_alt = key and ("entry:" .. key) or nil
+    -- The chapter fallback only matters while the real cover is missing.
+    if self.covers:realPath(item.cover_url) then item.cover_cbz = nil; return item end
+    local best, best_n
+    for id, record in pairs(entry.downloads or {}) do
+        if type(record) == "table" and record.path and self:isDownloaded(entry, id) then
+            local chapter = self:chapterById(entry, id)
+            local n = tonumber(chapter and chapter.number) or math.huge
+            if not best or n < best_n then best, best_n = record.path, n end
+        end
+    end
+    item.cover_cbz = best
+    return item
+end
+
+function App:coverPath(entry)
+    local key = self:entryKey(entry)
+    return self.covers:path(entry.manga and entry.manga.cover_url, key and ("entry:" .. key) or nil)
+end
+
+-- Library covers still missing, for the cover cache's background batches.
+function App:missingCovers(limit)
+    local out = {}
+    for _, entry in pairs(self.library) do
+        if entry.favorite and entry.manga then
+            local item = self:coverItem(entry)
+            if self.covers:wants(item) then
+                out[#out + 1] = item
+                if #out >= limit then break end
+            end
+        end
+    end
+    return out
+end
+
 function App:downloadedCount(entry)
     local count = 0
     for id in pairs(entry.downloads or {}) do

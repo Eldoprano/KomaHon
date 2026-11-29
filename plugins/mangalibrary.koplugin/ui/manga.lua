@@ -28,7 +28,7 @@ function MangaScreen:onShown()
     if not self.loading and ((entry.chapters == nil or stale) and self.app:isOnline() or nothing) then
         self:fetch()
     end
-    local cover = { cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers }
+    local cover = self.app:coverItem(entry)
     self.cover_item = cover
     self.app.covers:start({ cover })
 end
@@ -43,9 +43,8 @@ function MangaScreen:fetch()
             if err then self.error = err else self.entry = entry end
             if not self.closed then
                 self:refresh()
-                if self.entry.manga.cover_url and not app.covers:path(self.entry.manga.cover_url) then
-                    app.covers:start({ { cover_url = self.entry.manga.cover_url, cover_headers = self.entry.manga.cover_headers } })
-                end
+                local cover = app:coverItem(self.entry)
+                if app.covers:wants(cover) then app.covers:start({ cover }) end
             end
         end)
     end)
@@ -216,12 +215,12 @@ function MangaScreen:buildHeader(y)
     local cover_h = math.floor(cover_w * 1.45)
     local cy = y + m.pad
     self:rect(m.pad, cy, cover_w, cover_h, Kit.FAINT)
-    if not self:image(app.covers:path(manga.cover_url), m.pad, cy, cover_w, cover_h) then
+    if not self:image(app:coverPath(self.entry), m.pad, cy, cover_w, cover_h) then
         self:icon("book", m.pad + math.floor((cover_w - S(40)) / 2), cy + math.floor((cover_h - S(40)) / 2), S(40))
     end
     self:border(m.pad, cy, cover_w, cover_h, 1, Kit.GRAY)
     -- Tap the cover to see it full screen.
-    local cover_path = app.covers:path(manga.cover_url)
+    local cover_path = app:coverPath(self.entry)
     if cover_path then
         self:hit(m.pad, cy, cover_w, cover_h, function()
             local ImageViewer = require("ui/widget/imageviewer")

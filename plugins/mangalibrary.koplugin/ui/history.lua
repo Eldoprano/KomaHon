@@ -48,10 +48,10 @@ function History:build()
         local entry = row.entry
         local ry = y + (i - first) * row_h
         local thumb_w = math.floor((row_h - S(12)) / 1.45)
-        local item = { cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers }
+        local item = app:coverItem(entry)
         visible[#visible + 1] = item
         self:rect(m.pad, ry + S(6), thumb_w, row_h - S(12), Kit.FAINT)
-        self:image(app.covers:path(entry.manga.cover_url), m.pad, ry + S(6), thumb_w, row_h - S(12))
+        self:image(app:coverPath(entry), m.pad, ry + S(6), thumb_w, row_h - S(12))
         local x = m.pad * 2 + thumb_w
         local tw = m.w - x - S(96)
         self:text(entry.manga.title or "", x, ry + S(12), tw, { size = 15, bold = true })

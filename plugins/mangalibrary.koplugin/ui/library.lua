@@ -137,13 +137,12 @@ end
 
 function Library:itemFor(entry)
     local app = self.app
-    local item = { title = entry.manga.title, entry = entry,
-        cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers,
-        cover_path = app.covers:path(entry.manga.cover_url),
+    local item = app:coverItem(entry, { title = entry.manga.title, entry = entry,
+        cover_path = app:coverPath(entry),
         unread = app:pref("show_unread_badge") and app:unreadCount(entry) or nil,
         downloaded = app:pref("show_download_badge") and app:downloadedCount(entry) or nil,
         lang = app:pref("show_lang_badge") and app.sources[entry.source] and app.sources[entry.source].lang or nil,
-        selected = self.selected[entry._key] }
+        selected = self.selected[entry._key] })
     return item
 end
 

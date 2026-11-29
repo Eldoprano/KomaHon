@@ -72,10 +72,10 @@ function Updates:build()
             local read = entry.read and entry.read[id]
             if self.selected[skey] then self:rect(0, ry, m.w, row_h, Kit.LIGHT) end
             local thumb_w = math.floor((row_h - S(10)) / 1.4)
-            local item = { cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers }
+            local item = app:coverItem(entry)
             visible[#visible + 1] = item
             self:rect(m.pad, ry + S(5), thumb_w, row_h - S(10), Kit.FAINT)
-            self:image(app.covers:path(entry.manga.cover_url), m.pad, ry + S(5), thumb_w, row_h - S(10))
+            self:image(app:coverPath(entry), m.pad, ry + S(5), thumb_w, row_h - S(10))
             local x = m.pad * 2 + thumb_w
             local tw = m.w - x - S(56)
             self:text(entry.manga.title or "", x, ry + S(9), tw, { size = 15, bold = not read, color = read and Kit.MID or Kit.BLACK })

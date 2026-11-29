@@ -78,6 +78,81 @@ UIManager:run()
 assert(copied and background:path(fetched.cover_url) == fetched.cover_path,
     "Background cover was not published")
 background:stop()
+
+-- Library covers: offline thumbnail from a downloaded chapter, pinning into
+-- keep/, and background batches that never repaint the screen.
+do
+    local Zip = dofile(root .. "/plugins/mangalibrary.koplugin/zip.lua")
+    local dir = "/tmp/mangalibrary-cover-keep-" .. tostring({}):gsub("[^%w]", "")
+    local cbz = dir .. "-chapter.cbz"
+    Zip.write(cbz, { { name = "001.png", path = root .. "/resources/koreader.png" } })
+    local updates, online = 0, false
+    local cache = Cache.new(dir, function() updates = updates + 1 end, function()
+        return { download = function(_, _, path)
+            if not online then error("offline") end
+            local source = assert(io.open(root .. "/resources/koreader.png", "rb"))
+            local target = assert(io.open(path, "wb"))
+            assert(target:write(source:read("*a")))
+            source:close(); target:close()
+        end }
+    end)
+    -- Drive the poller by hand: UIManager:run() returns at once when no
+    -- widget is shown.
+    local ffiutil = require("ffi/util")
+    local function run_until(cond)
+        local deadline = os.time() + 8
+        while not cond() and os.time() <= deadline do
+            ffiutil.usleep(200000)
+            if cache.worker then
+                UIManager:unschedule(cache.worker.poll)
+                cache:_poll()
+            end
+        end
+    end
+    -- Offline: the first chapter page becomes the cover.
+    local item = { cover_url = "https://example.invalid/a.jpg", cover_alt = "entry:a",
+        cover_cbz = cbz, cover_keep = true }
+    assert(cache:wants(item))
+    assert(cache:start({ item }))
+    run_until(function() return cache.worker == nil end)
+    assert(item.cover_path and item.cover_path:find("/keep/", 1, true), "chapter thumbnail missing")
+    assert(Cache.image_type(item.cover_path) == "jpg")
+    assert(cache:path(item.cover_url, item.cover_alt) == item.cover_path)
+    assert(updates == 1, "visible cover should repaint once")
+    assert(not cache:wants(item), "failed URL must not be retried at once")
+    -- Online again (failure window over): the real cover replaces it.
+    cache.failed = {}
+    online = true
+    assert(cache:wants(item))
+    assert(cache:start({ item }))
+    run_until(function() return cache.worker == nil end)
+    assert(cache:realPath(item.cover_url) == item.cover_path and item.cover_path:find("/keep/", 1, true))
+    -- A browse cover lands in the prunable folder, then moves to keep/ once
+    -- the manga is in the library.
+    local browse = { cover_url = "https://example.invalid/b.jpg" }
+    -- After it arrives, the idle worker fills one library cover in the background.
+    local later = { cover_url = "https://example.invalid/c.jpg", cover_keep = true }
+    local asked = 0
+    cache.backfill = function(limit)
+        asked = asked + 1
+        assert(limit == Cache.MAX_IMAGES)
+        return asked == 1 and { later } or {}
+    end
+    local before = updates
+    assert(cache:start({ browse }))
+    run_until(function() return cache:realPath(later.cover_url) ~= nil and cache.worker == nil end)
+    local bpath = cache:realPath(browse.cover_url)
+    assert(bpath and not bpath:find("/keep/", 1, true), "browse cover should be prunable")
+    assert(cache:realPath(later.cover_url):find("/keep/", 1, true), "background cover not kept")
+    assert(updates == before + 1, "background batch must not repaint")
+    assert(asked >= 1)
+    browse.cover_keep = true
+    browse.cover_path = nil
+    cache:start({ browse })
+    assert(browse.cover_path:find("/keep/", 1, true) and cache:realPath(browse.cover_url) == browse.cover_path)
+    cache:stop()
+    os.execute("rm -rf '" .. dir .. "' '" .. cbz .. "'")
+end
 local went_back = false
 grid.on_back = function()
     went_back = true
@@ -97,4 +172,4 @@ if list_screenshot then require("device").screen.bb:writePNG(list_screenshot) en
 assert(list.layout_info.columns == 1 and #list.cards == 1)
 assert(#list.drawables >= 3, "List should draw manga, chapter and progress")
 UIManager:close(list)
-print("Grid smoke passed: native render, pagination, tap zones, close, background cover cache")
+print("Grid smoke passed: native render, pagination, tap zones, close, background cover cache, kept covers, chapter thumbnails")
