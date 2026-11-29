@@ -39,7 +39,7 @@ local DEFAULT_PREFS = {
     chapter_sort = "number", chapter_sort_desc = true,
     chapter_filter = {},            -- unread/downloaded/bookmarked
     downloaded_only = false, incognito = false,
-    start_in_manga = true,          -- open Manga Library when KOReader starts
+    start_in_manga = true,          -- open KomaHon when KOReader starts
     show_continue_button = true,    -- play button on library covers
     sync_auto = true,               -- SyncYomi: sync on open, after reading, on Wi-Fi
     auto_download_new = false, auto_download_limit = 5,

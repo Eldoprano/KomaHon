@@ -1,4 +1,4 @@
 return {
-    fullname = "Manga Library",
-    description = "Browse native manga sources, download resumable CBZ chapters over Wi-Fi, and optionally track chapter progress on AniList.",
+    fullname = "KomaHon",
+    description = "KomaHon: a Mihon-style manga app. Browse sources, read online or download chapters, keep a library in sync with Mihon.",
 }

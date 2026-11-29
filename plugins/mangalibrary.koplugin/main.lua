@@ -1,4 +1,4 @@
--- Manga Library: a Mihon/Tachiyomi-style manga app inside KOReader.
+-- KomaHon: a Mihon/Tachiyomi-style manga app inside KOReader.
 -- The plugin instance is thin; the shared App (app.lua) lives for the whole
 -- KOReader process and survives switching between file browser and reader.
 local Dispatcher = require("dispatcher")
@@ -19,7 +19,7 @@ package.loaded["mangalibrary.boot"] = boot
 
 function Manga:onDispatcherRegisterActions()
     Dispatcher:registerAction("mangalibrary_open", { category = "none", event = "MangaLibraryOpen",
-        title = "Manga Library", general = true })
+        title = "KomaHon", general = true })
     Dispatcher:registerAction("mangalibrary_next_chapter", { category = "none", event = "MangaNextChapter",
         title = "Manga: next chapter", reader = true })
     Dispatcher:registerAction("mangalibrary_prev_chapter", { category = "none", event = "MangaPrevChapter",
@@ -54,12 +54,12 @@ end
 function Manga:addToMainMenu(items)
     local reader_items = self.ui and self.ui.document and Reading.menuItems(self.app, self.ui)
     if reader_items then
-        table.insert(reader_items, 1, { text = "Open Manga Library", callback = function()
+        table.insert(reader_items, 1, { text = "Open KomaHon", callback = function()
             Reading.backToManga(self.app, self.ui) end, separator = true })
         items.mangalibrary = { text = "Manga", sorting_hint = "navi", sub_item_table = reader_items }
         return
     end
-    items.mangalibrary = { text = "Manga Library", sorting_hint = "search",
+    items.mangalibrary = { text = "KomaHon", sorting_hint = "search",
         callback = function() self.app:home() end }
 end
 

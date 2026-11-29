@@ -11,7 +11,7 @@ function More:build()
     -- Logo header
     local logo_h = S(96)
     self:icon("library", math.floor((m.w - S(48)) / 2), S(14), S(48))
-    self:text("Manga Library", 0, S(66), m.w, { size = 16, bold = true, align = "center" })
+    self:text("KomaHon", 0, S(66), m.w, { size = 16, bold = true, align = "center" })
     y = logo_h
     self:rect(0, y, m.w, 1, Kit.LIGHT)
     local pending = 0
@@ -32,10 +32,10 @@ function More:build()
         { divider = true },
         { icon = "settings", title = "Settings", cb = function() app:open("options", { kind = "settings" }) end },
         { icon = "info", title = "About", cb = function()
-            app:message("Manga Library " .. app.VERSION .. " for KOReader\nInspired by Mihon/Tachiyomi.\n\n" ..
+            app:message("KomaHon " .. app.VERSION .. " for KOReader\nInspired by Mihon/Tachiyomi.\n\n" ..
                 #app:sourceList() .. " sources · " .. #app:favorites() .. " manga in library")
         end },
-        { icon = "folder", title = "KOReader file browser", subtitle = "Leave Manga Library (it stays a tap away in the menu)",
+        { icon = "folder", title = "KOReader file browser", subtitle = "Leave KomaHon (it stays a tap away in the menu)",
           cb = function() app:closeAll() end },
         { icon = "exit", title = "Exit KOReader", subtitle = require("device"):isKobo() and "Return to Kobo's home screen" or nil,
           cb = function() app:exitToSystem() end },

@@ -85,13 +85,13 @@ local function request(url, headers, body, path, max_bytes, opts)
     opts = opts or {}
     -- LuaSocket replaces our TLS constructor when a global proxy is active.
     -- Refuse that route rather than silently bypass our hostname verification.
-    assert(not http.PROXY, "Manga Library requires a direct connection; disable KOReader's HTTP proxy")
+    assert(not http.PROXY, "KomaHon requires a direct connection; disable KOReader's HTTP proxy")
     assert(not url:find("[%z\r\n]"), "Invalid URL")
     local initial = assert(urlutil.parse(url), "Invalid URL")
     -- Plain HTTP is only for servers the user configured (e.g. a LAN Suwayomi).
     assert((initial.scheme == "https" or (opts.allow_http and initial.scheme == "http"))
         and initial.host and not initial.user,
-        "Manga Library requires HTTPS URLs without embedded credentials")
+        "KomaHon requires HTTPS URLs without embedded credentials")
     local deadline = socket.gettime() + (tonumber(opts.timeout) or 60)
     for _ = 1, 5 do
         local parsed = assert(urlutil.parse(url))

@@ -213,13 +213,13 @@ end
 --- Validate a decoded JSON settings document. Returns config, warnings.
 -- Raises (with a user-facing message, never secrets) when it is not ours.
 function CI.sanitize(doc)
-    if type(doc) ~= "table" then error("Not a Manga Library settings file", 0) end
+    if type(doc) ~= "table" then error("Not a KomaHon settings file", 0) end
     local version = doc.mangalibrary_config
-    if version == nil then error('Not a Manga Library settings file (no "mangalibrary_config": 1)', 0) end
+    if version == nil then error('Not a KomaHon settings file (no "mangalibrary_config": 1)', 0) end
     version = int(version)
     if not version or version < 1 then error("Invalid settings file version", 0) end
     if version > CI.VERSION then
-        error("This settings file was made by a newer Manga Library (format " .. version .. "). Update the plugin.", 0)
+        error("This settings file was made by a newer KomaHon (format " .. version .. "). Update the plugin.", 0)
     end
     local warnings = {}
     local function warn(s) warnings[#warnings + 1] = s end
@@ -557,7 +557,7 @@ function CI.parse(bytes)
     local ok, backup, Backup = pcall(decode_backup, bytes)
     if not ok then
         if is_gzip then error(backup, 0) end
-        error("Not recognized: expected a Manga Library settings file (.json), a Mihon backup (.tachibk) " ..
+        error("Not recognized: expected a KomaHon settings file (.json), a Mihon backup (.tachibk) " ..
             "or a text file with a link to one", 0)
     end
     local prefs = Backup.preferences(backup)

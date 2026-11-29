@@ -194,7 +194,7 @@ KINDS.settings = function(self, app)
     local set_next = function(v) app:setPref("open_next_at_end", v) end
     return "Settings", {
         header("General"),
-        toggle(app, "start_in_manga", "Open Manga Library when KOReader starts"),
+        toggle(app, "start_in_manga", "Open KomaHon when KOReader starts"),
         toggle(app, "color_covers", "Colour covers",
             "For colour screens. Off: saved covers are grayscale and smaller. Applies to newly saved covers.",
             function() app:applyColorCovers() end),
@@ -270,8 +270,8 @@ KINDS.settings = function(self, app)
         action("Send logs", not app:hasLogServer() and "No log server in this build"
             or app:lastLogCode() and ("Last code: " .. app:lastLogCode())
             or "Crash log and device info for a bug report", function() app:sendLogs() end, "error"),
-        action("About", "Manga Library " .. app.VERSION, function()
-            app:message("Manga Library " .. app.VERSION .. "\nA Mihon-style manga app for KOReader.\n\n" ..
+        action("About", "KomaHon " .. app.VERSION, function()
+            app:message("KomaHon " .. app.VERSION .. "\nA Mihon-style manga app for KOReader.\n\n" ..
                 "Sources: " .. #app:sourceList() .. " installed\nLibrary: " .. #app:favorites() .. " manga")
         end, "info"),
     }

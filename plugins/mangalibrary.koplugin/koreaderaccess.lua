@@ -1,5 +1,5 @@
 -- Access to KOReader's native file-manager controls from the dedicated grid.
--- The file manager remains alive behind Manga Library's full-screen widget.
+-- The file manager remains alive behind KomaHon's full-screen widget.
 local Access = {}
 
 function Access.openSettings(ui)

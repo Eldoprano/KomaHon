@@ -87,7 +87,7 @@ check(contains(parsed.warnings, "unknown_top") and contains(parsed.warnings, "ko
     and not contains(parsed.warnings, "_comment"), "warnings for unknown keys")
 no_secrets(table.concat(parsed.warnings, "\n"), "warnings")
 fails(function() CI.parse('{"mangalibrary_config": 99}') end, "newer", "newer format")
-fails(function() CI.parse('{"hello": 1}') end, "Not a Manga Library", "foreign JSON")
+fails(function() CI.parse('{"hello": 1}') end, "Not a KomaHon", "foreign JSON")
 fails(function() CI.parse('{"mangalibrary_config": 1, ') end, "JSON", "broken JSON")
 fails(function() CI.parse('[1,2,3]') end, nil, "JSON list")
 progress("PASS JSON config parsing/validation")

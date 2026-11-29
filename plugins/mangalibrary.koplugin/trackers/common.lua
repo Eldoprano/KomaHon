@@ -83,7 +83,7 @@ local SAFE = {
     "TLS certificate validation failed; check the Kobo date and Wi%-Fi",
     "Response exceeds size limit",
     "Request time limit reached",
-    "Manga Library requires a direct connection; disable KOReader's HTTP proxy",
+    "KomaHon requires a direct connection; disable KOReader's HTTP proxy",
     "Too many HTTPS redirects",
     "Incomplete HTTP response",
 }
