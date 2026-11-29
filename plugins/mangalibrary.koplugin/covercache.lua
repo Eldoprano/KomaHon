@@ -74,7 +74,7 @@ local function prune(dir)
     local files, total = {}, 0
     for name in lfs.dir(dir) do
         -- Leftovers of killed downloads.
-        if name:match("%.part$") or name:match("%.small$") then
+        if name:match("%.part$") or name:match("%.small$") or name:match("%.failed$") then
             local attr = lfs.attributes(dir .. "/" .. name)
             if attr and os.time() - (attr.modification or 0) > 3600 then os.remove(dir .. "/" .. name) end
         end
@@ -272,11 +272,21 @@ function Cache:_poll()
         self.worker = nil
         UIManager:allowStandby()
         local now = os.time()
+        -- Only covers the child tried and could not get count as failed;
+        -- the rest of a stopped or timed-out batch is simply tried again.
         for _, item in ipairs(worker.items) do
-            if type(item.cover_url) == "string" and not self:realPath(item.cover_url) then
-                self.failed[item.cover_url] = now
+            local mark = item.cover_fail_mark
+            local f = mark and io.open(mark, "r")
+            if f then
+                local kind = f:read("*a"); f:close()
+                os.remove(mark)
+                -- Network trouble: a 2-minute window instead of the full one.
+                local t = kind == "net" and now - math.max(0, Cache.FAIL_SECONDS - 120) or now
+                if type(item.cover_url) == "string" and not self:realPath(item.cover_url) then
+                    self.failed[item.cover_url] = t
+                end
+                if item.cover_cbz and not item.cover_path then self.failed["cbz:" .. item.cover_cbz] = t end
             end
-            if item.cover_cbz and not item.cover_path then self.failed["cbz:" .. item.cover_cbz] = now end
         end
         if self.pending then
             local next_items = self.pending
@@ -312,7 +322,11 @@ function Cache:start(items, background)
             local url = type(item.cover_url) == "string" and item.cover_url:match("^https?://")
                 and not self:_failed(item.cover_url) and item.cover_url or nil
             visible[#visible + 1] = item
-            missing[#missing + 1] = { url = url,
+            local prefix = url and ((item.cover_keep and self.keep_dir or self.dir) .. "/" .. key(url))
+            -- The child leaves this marker when the cover really failed.
+            item.cover_fail_mark = (prefix or (item.cover_alt and self.keep_dir .. "/" .. key(item.cover_alt))
+                or (self.dir .. "/none")) .. ".failed"
+            missing[#missing + 1] = { url = url, fail_mark = item.cover_fail_mark,
                 headers = item.cover_headers,
                 prefix = url and ((item.cover_keep and self.keep_dir or self.dir) .. "/" .. key(url)),
                 keep = item.cover_keep,
@@ -339,6 +353,7 @@ function Cache:start(items, background)
         for index, cover in ipairs(list) do
             if os.time() - started >= Cache.MAX_SECONDS then break end
             local ok, err = false, "no cover URL"
+            local url_err
             if cover.url then
                 local part = cover.prefix .. ".part"
                 ok, err = pcall(function()
@@ -351,7 +366,7 @@ function Cache:start(items, background)
                     assert(os.rename(part, final))
                     if cover.keep then Cache.shrinkKept(final, cover.prefix) end
                 end)
-                if not ok then os.remove(part) end
+                if not ok then os.remove(part); url_err = err end
             end
             if not ok and cover.cbz then
                 local cbz_ok, cbz_err = pcall(Cache.thumbFromCbz, cover.cbz, cover.alt_prefix .. ".jpg")
@@ -359,6 +374,16 @@ function Cache:start(items, background)
                 else
                     os.remove(cover.alt_prefix .. ".jpg.part")
                     err = tostring(err) .. "; chapter page: " .. tostring(cbz_err)
+                end
+            end
+            if url_err or not ok then
+                -- Tried and failed (even if a chapter page stands in for it).
+                -- A dead network is not the cover's fault: retried sooner.
+                local e = tostring(url_err or err)
+                local mark = io.open(cover.fail_mark, "w")
+                if mark then
+                    mark:write((e:find("Wi%-Fi") or e:find("timeout") or e:find("[Tt]imed out")) and "net" or "bad")
+                    mark:close()
                 end
             end
             if not ok then

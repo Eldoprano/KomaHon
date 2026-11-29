@@ -4,6 +4,7 @@
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
+local UIManager = require("ui/uimanager")
 
 local Library = Kit.Screen:extend{ name = "mangalibrary_library" }
 
@@ -170,6 +171,7 @@ function Library:buildGrid(entries, y, area_h)
         })
     end
     self.visible = visible
+    self:coversForVisible()
 end
 
 -- Open the chapter Mihon's Resume button would open, straight from the cover.
@@ -214,6 +216,20 @@ function Library:buildList(entries, y, area_h)
             function() self:toggleSelect(item.entry) end)
     end
     self.visible = visible
+    self:coversForVisible()
+end
+
+-- A filter, sort, search or category change shows other manga: fetch the
+-- covers those need (a repaint with the same manga changes nothing).
+function Library:coversForVisible()
+    local ids = {}
+    for i, item in ipairs(self.visible or {}) do ids[i] = tostring(item.cover_url or item.cover_alt or i) end
+    local sig = table.concat(ids, "\n")
+    if sig == self.covers_sig then return end
+    self.covers_sig = sig
+    UIManager:nextTick(function()
+        if not self.closed and self.visible then self.app.covers:start(self.visible) end
+    end)
 end
 
 function Library:onShown()

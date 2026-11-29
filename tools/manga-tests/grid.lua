@@ -150,6 +150,21 @@ do
     browse.cover_path = nil
     cache:start({ browse })
     assert(browse.cover_path:find("/keep/", 1, true) and cache:realPath(browse.cover_url) == browse.cover_path)
+    -- A batch stopped for the next page (or out of time) has not failed:
+    -- the covers it did not get to are asked for again at once.
+    cache.backfill = function() return {} end
+    local slow = { cover_url = "https://example.invalid/slow.jpg" }
+    local real_factory = cache.client_factory
+    cache.client_factory = function()
+        return { download = function() require("ffi/util").sleep(5); error("too slow") end }
+    end
+    assert(cache:start({ slow }))
+    local other = { cover_url = "https://example.invalid/other.jpg" }
+    cache.client_factory = real_factory
+    assert(cache:start({ other })) -- stops the slow batch
+    run_until(function() return cache.worker == nil and cache:realPath(other.cover_url) ~= nil end)
+    assert(not cache:_failed(slow.cover_url), "a stopped batch must not mark its covers as failed")
+    assert(cache:wants(slow), "the stopped cover is asked for again")
     cache:stop()
     os.execute("rm -rf '" .. dir .. "' '" .. cbz .. "'")
 end
