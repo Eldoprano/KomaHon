@@ -46,7 +46,7 @@ function Browse:build()
             self:refresh()
         end, { fill = true })
     local nav_y = m.h - m.nav_h
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local rows
     if self.tab == 1 then rows = self:sourceRows()
     elseif self.tab == 2 then rows = self:extensionRows()

@@ -136,7 +136,7 @@ function BackupScreen:restore(path)
     app:job(function()
         local Backup = dofile(app.HERE .. "backup.lua")
         local backup = Backup.read(path)
-        return Backup.toLibrary(backup, { resolve_source = resolve,
+        return Backup.toLibrary(backup, { resolve_source = resolve, keep_unresolved = true,
             suwayomi_fallback = app.settings:readSetting("suwayomi") ~= nil })
     end, function(result)
         local added, updated = self:merge(result)
@@ -147,10 +147,15 @@ function BackupScreen:restore(path)
         if n > 0 then
             local names = {}
             for id, info in pairs(unknown) do
-                names[#names + 1] = "• " .. tostring(type(info) == "table" and (info.name or id) or info)
+                local name = tostring(type(info) == "table" and (info.name or info.id or id) or info)
+                local count = type(info) == "table" and info.count
+                names[#names + 1] = "• " .. name .. (count and (" (" .. count .. " manga)") or "")
             end
-            self:say("\n" .. n .. " source(s) have no match here; their manga were kept with the original links:\n" ..
-                table.concat(names, "\n") .. "\n\nInstall matching extensions (or connect Suwayomi), then use Browse → Migrate.")
+            table.sort(names)
+            self:say("\n" .. n .. " source(s) are not on this device:\n" .. table.concat(names, "\n") ..
+                "\n\nTheir manga are in your library with what you had read, but cannot load new chapters" ..
+                " or pages yet. Install a matching source in Browse → Extensions (or connect Suwayomi)," ..
+                " or move them to another source in Browse → Migrate.")
         end
         self.busy, self.done, self.status = false, true, nil
         if not self.closed then self:refresh() end

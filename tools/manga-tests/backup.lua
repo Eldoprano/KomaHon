@@ -228,6 +228,21 @@ check(seen_hook, "resolve_source receives decimal id + source name")
 local f = conv2.library["suwayomi:" .. FOREIGN .. ":/title/abc?x=1"]
 check(f and f.chapters[1].id == "/read/c1" and f.read["/read/c3"], "unknown source keeps Mihon urls as ids")
 check(f.trackers.mangaupdates.remote_id == 123456789012, "MangaUpdates id > 2^31")
+-- Restore keeps manga of sources this device lacks (as "mihon:<id>"),
+-- lists the source, and exports them back unchanged.
+do
+    local kept = Backup.toLibrary(decoded, { keep_unresolved = true })
+    local k = kept.library["mihon:" .. FOREIGN .. ":/title/abc?x=1"]
+    check(k and k.favorite and k.read["/read/c3"] and k.chapters[1].id == "/read/c1",
+        "unknown-source manga kept in the library with its read state")
+    check(#kept.unknown_sources == 1 and kept.unknown_sources[1].kept and kept.unknown_sources[1].count == 1,
+        "kept source still listed for the user")
+    check(#kept.unresolved_manga == 0, "nothing left unresolved when kept")
+    local back = Backup.fromLibrary({ ["mihon:" .. FOREIGN .. ":/title/abc?x=1"] = k }, {}, {})
+    local bm = back.backupManga[1]
+    check(bm and tostring(bm.source) == FOREIGN and bm.url == "/title/abc?x=1",
+        "kept manga export with their Mihon source and URL")
+end
 local conv3 = Backup.toLibrary(decoded, { suwayomi_fallback = true })
 check(conv3.library["suwayomi:" .. FOREIGN .. ":/title/abc?x=1"], "suwayomi_fallback option")
 -- Added on the Kobo through Suwayomi: ids are the extension's own URLs and

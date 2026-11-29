@@ -46,7 +46,7 @@ function Kit.metrics()
         pad = S(12), gap = S(8),
         -- Bars are tall and keep their buttons off the screen edges: the
         -- bezel of e-readers makes taps right at the edge hard.
-        top_h = S(62), nav_h = S(72), tab_h = S(40), row_h = S(58), edge = S(18),
+        top_h = S(62), nav_h = S(72), tab_h = S(40), row_h = S(58), edge = S(18), pager_h = S(52),
         icon = S(26), small_icon = S(20),
     }
 end
@@ -325,15 +325,15 @@ function Kit.Screen:bottomNav(active, on_tab, badges)
     for i, tab in ipairs(Kit.TABS) do
         local x = math.floor((i - 1) * tw)
         local is_active = tab.id == active
-        local isz = m.small_icon + S(2)
+        local isz = S(30) -- sized for the tall bar (m.nav_h)
         if is_active then
-            self:rrect(math.floor(x + tw / 2 - isz * 1.3), y + S(9), math.floor(isz * 2.6), isz + S(6), Kit.LIGHT, S(14))
+            self:rrect(math.floor(x + tw / 2 - isz * 1.15), y + S(6), math.floor(isz * 2.3), isz + S(6), Kit.LIGHT, S(16))
         end
-        self:icon(tab.icon, math.floor(x + (tw - isz) / 2), y + S(12), isz)
-        self:text(tab.label, x, y + S(12) + isz + S(3), math.floor(tw), { size = 11, bold = is_active, align = "center" })
+        self:icon(tab.icon, math.floor(x + (tw - isz) / 2), y + S(9), isz)
+        self:text(tab.label, x, y + S(9) + isz + S(2), math.floor(tw), { size = 12, bold = is_active, align = "center" })
         local badge = badges and badges[tab.id]
         if badge and badge ~= 0 then
-            self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.4), y + S(7), true)
+            self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.35), y + S(4), true)
         end
         self:hit(x, y, math.ceil(tw), m.nav_h, function()
             -- Tapping the active tab again (within a second) is Mihon's
@@ -420,19 +420,30 @@ function Kit.Screen:tabStrip(tabs, active, y, on_select, opts)
 end
 
 -- Pager row: "‹  2 / 5  ›". Returns its height.
-function Kit.Screen:pager(page, total, y, on_page, extra_label)
+function Kit.Screen:pager(page, total, y, on_page, extra_label, opts)
+    -- « ‹  page / total  › »  — big buttons away from the screen edges.
+    -- opts.no_last: the last page is not known yet (sources that page on).
     local m = self.m
-    local h = S(36)
+    local h = m.pager_h
+    total = math.max(1, total)
     self:rect(0, y, m.w, 1, Kit.LIGHT)
-    local label = extra_label or string.format("%d / %d", page, math.max(1, total))
-    self:text(label, 0, y, m.w, { size = 13, h = h, align = "center", color = Kit.DARK })
+    local label = extra_label or string.format("%d / %d", page, total)
+    self:text(label, 0, y, m.w, { size = 15, bold = true, h = h, align = "center" })
+    local bw, bh, gap = S(54), S(38), S(10)
+    local by = y + math.floor((h - bh) / 2)
+    local function btn(glyph, x, target)
+        self:border(x, by, bw, bh, S(2), Kit.BLACK, S(8))
+        self:text(glyph, x, by - S(2), bw, { size = 24, bold = true, h = bh, align = "center" })
+        -- The tap area covers the whole bar height around the button.
+        self:hit(x - gap / 2, y, bw + gap, h, function() on_page(target) end)
+    end
     if page > 1 then
-        self:icon("back", m.pad, y + math.floor((h - m.small_icon) / 2), m.small_icon)
-        self:hit(0, y, math.floor(m.w * 0.35), h, function() on_page(page - 1) end)
+        btn("«", m.edge, 1)
+        btn("‹", m.edge + bw + gap, page - 1)
     end
     if page < total then
-        self:text("›", m.w - m.pad - S(20), y, S(20), { size = 22, bold = true, h = h, align = "center" })
-        self:hit(math.floor(m.w * 0.65), y, math.ceil(m.w * 0.35), h, function() on_page(page + 1) end)
+        btn("›", m.w - m.edge - 2 * bw - gap, page + 1)
+        if not (opts and opts.no_last) then btn("»", m.w - m.edge - bw, total) end
     end
     return h
 end

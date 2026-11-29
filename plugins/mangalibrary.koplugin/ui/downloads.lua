@@ -34,7 +34,7 @@ function Downloads:build()
     for _, job in ipairs(active) do rows[#rows + 1] = { job = job } end
     if #finished > 0 then rows[#rows + 1] = { header = "Finished, failed and cancelled" } end
     for i = #finished, 1, -1 do rows[#rows + 1] = { job = finished[i] } end
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local bottom = m.h - pager_h
     local row_h, head_h = S(68), S(30)
     local pages, cur, used = {}, {}, 0

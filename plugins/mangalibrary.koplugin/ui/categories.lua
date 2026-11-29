@@ -30,7 +30,7 @@ function Categories:build()
         back = function() app:pop() end,
         actions = { { icon = "add", cb = function() self:create() end } } }
     local footer_h = assigning and S(60) or 0
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local bottom = m.h - footer_h - pager_h
     local row_h = S(56)
     local per = math.max(1, math.floor((bottom - y) / row_h))

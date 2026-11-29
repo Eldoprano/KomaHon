@@ -112,9 +112,10 @@ Work carefully; this is my device and my books are on it.
    extract it into .adds/ so that .adds/koreader/koreader.sh exists.
 5. NickelMenu: if .adds/nm exists, it is installed. Otherwise download
    KoboRoot.tgz from the latest release at
-   https://github.com/pgaskin/NickelMenu/releases, copy it to
-   .kobo/KoboRoot.tgz, and create .adds/nm/koreader containing this line:
-   menu_item:main:KOReader:cmd_spawn:quiet:exec /mnt/onboard/.adds/koreader/koreader.sh
+   https://github.com/pgaskin/NickelMenu/releases and copy it to
+   .kobo/KoboRoot.tgz. Do not add a separate KOReader menu entry: the
+   KomaHon entry starts KOReader, and KOReader's file browser is inside
+   KomaHon (More → KOReader file browser).
 6. In .kobo/Kobo/Kobo eReader.conf, make sure the [FeatureSettings] section
    has this line (add it if missing; if an ExcludeSyncFolders line already
    exists, show it to me and ask before changing it):
@@ -147,12 +148,9 @@ Work carefully; this is my device and my books are on it.
 5. **Install NickelMenu** (skip this if `.adds/nm/` already exists). Download
    `KoboRoot.tgz` from
    [NickelMenu's releases](https://github.com/pgaskin/NickelMenu/releases) and
-   put it in `.kobo/` on the Kobo. Then create a text file `.adds/nm/koreader`
-   with this line:
-
-   ```text
-   menu_item:main:KOReader:cmd_spawn:quiet:exec /mnt/onboard/.adds/koreader/koreader.sh
-   ```
+   put it in `.kobo/` on the Kobo. No separate KOReader entry is needed:
+   KomaHon starts KOReader, and KOReader's file browser is inside KomaHon
+   (**More → KOReader file browser**).
 
 6. **Keep the Kobo from listing KOReader's files as books.** Open
    `.kobo/Kobo/Kobo eReader.conf` in a plain-text editor. Under

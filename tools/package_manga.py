@@ -63,8 +63,8 @@ def main():
             write_plugin_file(dst, file, ".adds/koreader/plugins/mangalibrary.koplugin/" + file.relative_to(PLUGIN).as_posix(), rev)
         dst.write(PLUGIN / "kobo" / "nickelmenu", ".adds/nm/manga-library")
         dst.write(NICKEL, ".kobo/KoboRoot.tgz")
-        dst.writestr(".adds/nm/koreader",
-            "menu_item:main:KOReader:cmd_spawn:quiet:exec /mnt/onboard/.adds/koreader/koreader.sh\n")
+        # No separate KOReader entry: KomaHon's entry starts KOReader, and
+        # its file browser is under More, so the menu has one obvious choice.
     Path(str(bundle) + ".part").replace(bundle)
     artifacts = [OFFICIAL, NICKEL, OUT / "mangalibrary-plugin.zip", OUT / "kobo-manga-update.zip", bundle]
     with (OUT / "SHA256SUMS").open("w") as stream:

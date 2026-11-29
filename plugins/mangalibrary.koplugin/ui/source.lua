@@ -138,7 +138,7 @@ function SourceScreen:build()
         if mode == "search" then return self:searchPrompt() end
         if mode ~= self.mode then self.mode = mode; self.query = nil; self:reset() end
     end, { fill = true })
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local area_h = m.h - pager_h - y
     local g = Kit.coverGrid(m.w, area_h, app:pref("library_columns") ~= 0 and app:pref("library_columns") or nil, m.pad, m.gap)
     self.per_page = g.per_page
@@ -173,7 +173,8 @@ function SourceScreen:build()
     elseif self.error and #self.items > 0 then label = "Error: tap › to retry"
     else label = string.format("%d / %d%s", self.page, total, self.has_next and "+" or "") end
     local pager_y = m.h - pager_h
-    self:pager(self.page, self.has_next and total + 1 or total, pager_y, function(p) self:goPage(p) end, label)
+    self:pager(self.page, self.has_next and total + 1 or total, pager_y, function(p) self:goPage(p) end, label,
+        { no_last = self.has_next })
 end
 
 function SourceScreen:goPage(p)

@@ -75,10 +75,15 @@ function MangaScreen:chapters()
     local out = {}
     for _, c in ipairs(list) do
         local id = tostring(c.id)
-        local ok = true
-        if filter.unread and entry.read and entry.read[id] then ok = false end
-        if filter.downloaded and not app:isKept(entry, id) then ok = false end
-        if filter.bookmarked and not (entry.bookmarks and entry.bookmarks[id]) then ok = false end
+        -- true: only chapters that have it; false: only those that do not.
+        local function test(key, has)
+            local want = filter[key]
+            if want == nil then return true end
+            return (want == true) == (has and true or false)
+        end
+        local ok = test("unread", not (entry.read and entry.read[id]))
+            and test("downloaded", app:isKept(entry, id))
+            and test("bookmarked", entry.bookmarks and entry.bookmarks[id])
         if ok then out[#out + 1] = c end
     end
     return out
@@ -106,6 +111,20 @@ function MangaScreen:build()
                 { icon = "delete", cb = function() self:deleteSelected() end },
                 { icon = "menu", cb = function() self:selectionMenu() end },
             } }
+    elseif self.list_mode then
+        -- All chapters, full screen: no header, sort and filter at hand.
+        local desc = app:pref("chapter_sort_desc")
+        y = self:topBar{ title = entry.manga.title or "", subtitle = #(entry.chapters or {}) .. " chapters",
+            back = function() self:showAllChapters(false) end,
+            actions = {
+                { icon = desc and "arrow_down" or "arrow_up", cb = function()
+                    app:setPref("chapter_sort_desc", not desc)
+                    self.page = 1
+                    self:refresh()
+                end },
+                { icon = "filter", cb = function() app:open("options", { kind = "chapters", entry = entry }) end },
+                { icon = "menu", cb = function() self:overflow() end },
+            } }
     else
         y = self:topBar{ title = app:sourceName(entry.source), back = function() app:pop() end,
             actions = {
@@ -115,7 +134,7 @@ function MangaScreen:build()
             } }
     end
     local bottom_h = S(74)
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local list_bottom = m.h - bottom_h - pager_h
     local chapters = self:chapters()
     self.list = chapters
@@ -134,6 +153,27 @@ function MangaScreen:build()
                 if tostring(c.id) == tostring(target.id) then self.anchor = math.max(1, i - 1) end
             end
         end
+    end
+    if self.list_mode then
+        local rows = math.max(1, math.floor((list_bottom - y) / row_h))
+        self.total_pages = math.max(1, math.ceil(#chapters / rows))
+        if self.list_target then
+            -- Open on the page that holds the chapter to read next.
+            for i, c in ipairs(chapters) do
+                if tostring(c.id) == self.list_target then self.page = math.ceil(i / rows) end
+            end
+            self.list_target = nil
+        end
+        self.page = math.max(1, math.min(self.page, self.total_pages))
+        local first = (self.page - 1) * rows + 1
+        for i = first, math.min(#chapters, first + rows - 1) do
+            self:chapterRow(chapters[i], y + (i - first) * row_h, row_h)
+        end
+        if #chapters == 0 then
+            self:centerMessage(self.loading and "Loading chapters…" or "No chapters match the filter.", y, list_bottom - y)
+        end
+        self:pager(self.page, self.total_pages, list_bottom, function(p) self:goPage(p) end)
+        return self:buildContinue(list_bottom + pager_h, bottom_h)
     end
     local anchor = math.min(self.anchor or 1, math.max(1, #chapters))
     local header_h = 0
@@ -157,13 +197,13 @@ function MangaScreen:build()
         self:text(label, m.pad, list_y, m.w - 2 * m.pad - S(40), { size = 15, bold = true, h = S(34) })
         if self.error then
             self:hit(0, list_y, m.w, S(34), function() self:fetch() end)
-        elseif anchor > 1 then
-            local link = "From the start ↑"
-            local lw = self:measure(link, 13, true) + S(16)
-            self:text(link, m.w - m.pad - lw, list_y, lw, { size = 13, bold = true, h = S(34), align = "right" })
-            self:hit(m.w - m.pad - lw - S(10), list_y, lw + S(10) + m.pad, S(34), function()
-                self.anchor, self.page = 1, 1
-                self:refresh()
+        elseif #chapters > 0 then
+            local link = "All chapters ›"
+            local lw = self:measure(link, 14, true) + S(20)
+            self:border(m.w - m.edge - lw, list_y + S(2), lw, S(30), S(2), Kit.BLACK, S(8))
+            self:text(link, m.w - m.edge - lw, list_y + S(2), lw, { size = 14, bold = true, h = S(30), align = "center" })
+            self:hit(m.w - m.edge - lw - S(10), list_y, lw + S(10) + m.edge, S(34), function()
+                self:showAllChapters(true)
             end)
         end
         list_y = list_y + S(34)
@@ -192,8 +232,12 @@ function MangaScreen:build()
             list_y, list_bottom - list_y)
     end
     self:pager(self.page, total, list_bottom, function(p) self:goPage(p) end)
-    -- Start / Resume (Mihon's floating action button)
-    local by = m.h - bottom_h
+    self:buildContinue(m.h - bottom_h, bottom_h)
+end
+
+-- Start / Resume (Mihon's floating action button)
+function MangaScreen:buildContinue(by, bottom_h)
+    local app, m, entry = self.app, self.m, self.entry
     self:rect(0, by, m.w, 1, Kit.GRAY)
     local next_chapter, resuming = app:nextToRead(entry)
     local label
@@ -361,29 +405,41 @@ function MangaScreen:downloadIconTap(chapter, job, downloaded)
                 app:deleteDownloads(entry, { chapter.id }); self:refresh() end },
             { text = "Saved at: " .. tostring(downloaded.path), enabled = false },
         })
+    elseif job and job.temporary and (job.status == "queued" or job.status == "downloading") then
+        -- Being read online: the download button keeps it, nothing to ask.
+        app:downloadChapters(entry, { chapter }, { quiet = true })
+        self:refresh()
     elseif job and (job.status == "queued" or job.status == "downloading") then
-        local items = {
+        app:menu(chapter.title or "Chapter", {
             { text = "Cancel download", callback = function() app.queue:cancel(job.id); self:refresh() end },
             { text = "Open download queue", callback = function() app:open("downloads") end },
-        }
-        if job.temporary then
-            table.insert(items, 1, { text = "Keep this chapter after reading", callback = function()
-                app:downloadChapters(entry, { chapter }); self:refresh() end })
-        end
-        app:menu(chapter.title or "Chapter", items)
+        })
     elseif job and job.status == "failed" then
         app:menu("Download failed", {
             { text = tostring(job.error or job.message or "Unknown error"), enabled = false },
             { text = "Retry", callback = function() app.queue:retry(job.id); self:refresh() end },
         })
     else
-        app:downloadChapters(entry, { chapter })
+        -- Start at once; the icon turns into the progress (queued, then %).
+        app:downloadChapters(entry, { chapter }, { quiet = true })
         self:refresh()
     end
 end
 
 function MangaScreen:toggle(id)
     self.selected[id] = not self.selected[id] or nil
+    self:refresh()
+end
+
+-- The full-screen chapter list ("All chapters"), opened at the page with
+-- the chapter to read next; back returns to the manga page.
+function MangaScreen:showAllChapters(on)
+    self.list_mode = on and true or nil
+    self.page = 1
+    if on then
+        local target = self.app:nextToRead(self.entry)
+        self.list_target = target and tostring(target.id) or nil
+    end
     self:refresh()
 end
 

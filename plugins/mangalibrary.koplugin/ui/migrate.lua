@@ -28,7 +28,7 @@ function Migrate:build()
     elseif self.entry then list = { self.entry } end
     local y = self:topBar{ title = "Migrate", subtitle = self.source_id and app:sourceName(self.source_id) or nil,
         back = function() app:pop() end }
-    local bottom = m.h - S(36)
+    local bottom = m.h - m.pager_h
     local row_h = S(64)
     local per = math.max(1, math.floor((bottom - y) / row_h))
     self.total_pages = math.max(1, math.ceil(#list / per))

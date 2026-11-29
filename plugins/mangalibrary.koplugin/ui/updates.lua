@@ -41,7 +41,7 @@ function Updates:build()
     local rows = app:updatesFeed(300)
     self.rows = rows
     local nav_y = m.h - m.nav_h
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local bottom = nav_y - pager_h
     local row_h, head_h = S(64), S(30)
     local pages, cur, used, last_day = {}, {}, 0, nil

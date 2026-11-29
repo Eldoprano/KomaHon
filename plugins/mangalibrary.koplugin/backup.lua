@@ -571,6 +571,11 @@ function Backup.toLibrary(backup, opts)
         local source_name = source_names[mihon_id]
         local our = resolve(mihon_id, source_name)
         if not our and opts.suwayomi_fallback then our = "suwayomi:" .. mihon_id end
+        -- opts.keep_unresolved (restore): a manga whose source this device
+        -- lacks stays in the library as "mihon:<id>" with everything from
+        -- the backup, so it can be migrated later and exports unchanged.
+        local kept_aside = false
+        if not our and opts.keep_unresolved then our = "mihon:" .. mihon_id; kept_aside = true end
         local a = our and adapter(our)
         local url = bm.url or ""
         local manga_ctx = { memo = bm.memo, title = bm.title }
@@ -689,15 +694,18 @@ function Backup.toLibrary(backup, opts)
                 library[key] = entry
                 stats.manga = stats.manga + 1
             end
-        else
-            stats.skipped = stats.skipped + 1
+        end
+        if not our or kept_aside then
             local u = unknown_index[mihon_id]
             if not u then
-                u = { id = mihon_id, name = source_name, count = 0 }
+                u = { id = mihon_id, name = source_name, count = 0, kept = kept_aside }
                 unknown_index[mihon_id] = u
                 unknown_sources[#unknown_sources + 1] = u
             end
             u.count = u.count + 1
+        end
+        if not our then
+            stats.skipped = stats.skipped + 1
             unresolved_manga[#unresolved_manga + 1] = bm
             if opts.include_unresolved then unresolved[#unresolved + 1] = entry end
         end

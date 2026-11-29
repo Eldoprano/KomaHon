@@ -93,7 +93,7 @@ function Global:build()
             end },
             { icon = "filter", cb = function() self.only_results = not self.only_results; self.page = 1; self:refresh() end },
         } }
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local bottom = m.h - pager_h
     local cover_w = math.floor((m.w - 2 * m.pad - 3 * m.gap) / 4)
     local cover_h = math.floor(cover_w * 1.45)

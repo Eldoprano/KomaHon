@@ -32,7 +32,7 @@ function History:build()
         end
     end
     local nav_y = m.h - m.nav_h
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local bottom = nav_y - pager_h
     local row_h = S(86)
     local per = math.max(1, math.floor((bottom - y) / row_h))

@@ -24,13 +24,56 @@ end
 local function action(title, subtitle, cb, icon)
     return { title = title, subtitle = subtitle, cb = cb, icon = icon }
 end
+-- One row for a group of mutually exclusive options: the subtitle shows the
+-- current value, tapping opens a picker page (KINDS.choice) with one radio row
+-- per option. spec = { title, get, set, options = { { value, label, sub,
+-- suffix } }, stay = keep the picker open after a pick, text = function giving
+-- the subtitle (default: label of the current value) }.
+local function choice(self, app, spec)
+    local current = spec.text and spec.text() or (function()
+        local v = spec.get()
+        for _, o in ipairs(spec.options) do if o.value == v then return o.label end end
+        return tostring(v)
+    end)()
+    return { title = spec.title, subtitle = current, more = true, cb = function()
+        app:open("options", { kind = "choice", spec = spec, on_change = self.on_change })
+    end }
+end
+-- A row that opens another settings page.
+local function page(app, title, subtitle, kind, icon)
+    return { title = title, subtitle = subtitle, more = true, icon = icon,
+        cb = function() app:open("options", { kind = kind }) end }
+end
+
+-- Mihon's three-state filter: tap once = only those (✓), twice = all but
+-- those (✗), three times = off. Stored as true / false / nil.
 local function filter_toggle(app, pref, key, title)
-    return { title = title, check = function() return (app:pref(pref) or {})[key] and true or false end,
+    return { title = title, check = function()
+            local v = (app:pref(pref) or {})[key]
+            if v == false then return "excluded" end
+            return v and true or false
+        end,
         cb = function()
             local f = app:pref(pref) or {}
-            f[key] = not f[key] or nil
+            if f[key] == true then f[key] = false
+            elseif f[key] == false then f[key] = nil
+            else f[key] = true end
             app:setPref(pref, f)
         end }
+end
+
+KINDS.choice = function(self, app)
+    local spec = self.spec
+    local rows = {}
+    for _, o in ipairs(spec.options) do
+        local r = radio(spec.get, function(v)
+            spec.set(v)
+            if not spec.stay then app:pop() end
+        end, o.value, o.label, o.sub)
+        r.suffix = o.suffix
+        rows[#rows + 1] = r
+    end
+    return spec.title, rows
 end
 
 KINDS.library_display = function(self, app)
@@ -39,15 +82,22 @@ KINDS.library_display = function(self, app)
         if app:pref("library_sort") == v then app:setPref("library_sort_desc", not app:pref("library_sort_desc"))
         else app:setPref("library_sort", v) end
     end
-    local function sort_row(value, title)
-        local r = radio(get_sort, set_sort, value, title)
-        r.suffix = function() return get_sort() == value and (app:pref("library_sort_desc") and "↓" or "↑") or nil end
-        return r
+    local SORTS = { { "alpha", "Alphabetically" }, { "last_read", "Last read" }, { "last_update", "Last update check" },
+        { "unread", "Unread count" }, { "total", "Total chapters" }, { "latest", "Latest chapter" }, { "added", "Date added" } }
+    local sort_opts = {}
+    for _, d in ipairs(SORTS) do
+        sort_opts[#sort_opts + 1] = { value = d[1], label = d[2], suffix = function()
+            return get_sort() == d[1] and (app:pref("library_sort_desc") and "↓" or "↑") or nil end }
     end
-    local cols = function() return app:pref("library_columns") end
-    local set_cols = function(v) app:setPref("library_columns", v) end
-    local display = function() return app:pref("library_display") end
-    local set_display = function(v) app:setPref("library_display", v) end
+    local function sort_text()
+        for _, d in ipairs(SORTS) do
+            if d[1] == get_sort() then return d[2] .. (app:pref("library_sort_desc") and " ↓" or " ↑") end
+        end
+        return tostring(get_sort())
+    end
+    local badges = { "show_unread_badge", "show_continue_button", "show_download_badge", "show_lang_badge" }
+    local n_badges = 0
+    for _, k in ipairs(badges) do if app:pref(k) then n_badges = n_badges + 1 end end
     return "Library: filter, sort, display", {
         header("Filter"),
         filter_toggle(app, "library_filter", "downloaded", "Downloaded"),
@@ -55,27 +105,28 @@ KINDS.library_display = function(self, app)
         filter_toggle(app, "library_filter", "started", "Started"),
         filter_toggle(app, "library_filter", "bookmarked", "Bookmarked"),
         filter_toggle(app, "library_filter", "completed", "Completed"),
-        header("Sort (tap again to reverse)"),
-        sort_row("alpha", "Alphabetically"),
-        sort_row("last_read", "Last read"),
-        sort_row("last_update", "Last update check"),
-        sort_row("unread", "Unread count"),
-        sort_row("total", "Total chapters"),
-        sort_row("latest", "Latest chapter"),
-        sort_row("added", "Date added"),
-        header("Display"),
-        radio(display, set_display, "grid", "Cover grid"),
-        radio(display, set_display, "list", "List"),
-        radio(cols, set_cols, 0, "Columns: automatic"),
-        radio(cols, set_cols, 2, "Columns: 2"),
-        radio(cols, set_cols, 3, "Columns: 3"),
-        radio(cols, set_cols, 4, "Columns: 4"),
+        header("Sort and display"),
+        choice(self, app, { title = "Sort by (tap again to reverse)", get = get_sort, set = set_sort, options = sort_opts,
+            stay = true, text = sort_text }),
+        choice(self, app, { title = "Display", get = function() return app:pref("library_display") end,
+            set = function(v) app:setPref("library_display", v) end,
+            options = { { value = "grid", label = "Cover grid" }, { value = "list", label = "List" } } }),
+        choice(self, app, { title = "Columns", get = function() return app:pref("library_columns") end,
+            set = function(v) app:setPref("library_columns", v) end,
+            options = { { value = 0, label = "Automatic" }, { value = 2, label = "2" }, { value = 3, label = "3" },
+                { value = 4, label = "4" } } }),
+        page(app, "Badges and buttons", n_badges .. " of " .. #badges .. " shown", "library_badges"),
+        toggle(app, "show_category_tabs", "Show category tabs"),
+        toggle(app, "show_category_counts", "Show number of items in tabs"),
+    }
+end
+
+KINDS.library_badges = function(self, app)
+    return "Badges and buttons", {
         toggle(app, "show_unread_badge", "Unread badge"),
         toggle(app, "show_continue_button", "Continue reading button"),
         toggle(app, "show_download_badge", "Downloaded badge"),
         toggle(app, "show_lang_badge", "Language badge"),
-        toggle(app, "show_category_tabs", "Show category tabs"),
-        toggle(app, "show_category_counts", "Show number of items in tabs"),
     }
 end
 
@@ -87,9 +138,9 @@ KINDS.chapters = function(self, app)
         filter_toggle(app, "chapter_filter", "unread", "Unread"),
         filter_toggle(app, "chapter_filter", "downloaded", "Downloaded"),
         filter_toggle(app, "chapter_filter", "bookmarked", "Bookmarked"),
-        header("Sort by chapter number"),
-        radio(get, set, true, "Newest first"),
-        radio(get, set, false, "Oldest first"),
+        header("Sort"),
+        choice(self, app, { title = "Sort by chapter number", get = get, set = set,
+            options = { { value = true, label = "Newest first" }, { value = false, label = "Oldest first" } } }),
     }
     -- Translation groups of this manga (Mihon's scanlator filter, per manga).
     local entry = self.entry
@@ -167,12 +218,27 @@ KINDS.source_filters = function(self, app)
                     end
                     table.insert(d[f.key], value)
                 end }
-            else
+            elseif #(f.options or {}) < 3 then
                 rows[#rows + 1] = { title = label, radio = function()
                     if d[f.key] == nil then return i == (f.default or 1) end
                     return d[f.key] == value
                 end, cb = function() d[f.key] = value end }
             end
+        end
+        if f.type ~= "multi" and #(f.options or {}) >= 3 then
+            rows[#rows] = nil -- the header becomes the picker's title
+            local opts = {}
+            for i, opt in ipairs(f.options) do
+                opts[i] = { value = opt[2] or opt.value, label = opt[1] or opt.label }
+            end
+            rows[#rows + 1] = choice(self, app, { title = f.name or f.key, options = opts,
+                get = function()
+                    if d[f.key] == nil then
+                        local o = f.options[f.default or 1]
+                        return o and (o[2] or o.value)
+                    end
+                    return d[f.key]
+                end, set = function(v) d[f.key] = v end })
         end
     end
     self.footer = { { label = "Reset", cb = function() self.draft = {}; self:refresh() end },
@@ -207,63 +273,34 @@ KINDS.settings = function(self, app)
             end)
         end, "folder"),
         header("Library"),
-        toggle(app, "update_on_open", "Update library automatically", "When opening the library, at most every 12 h"),
-        toggle(app, "update_only_ongoing", "Skip completed series when updating"),
-        toggle(app, "update_skip_unread", "Skip series with unread chapters"),
-        toggle(app, "auto_download_new", "Download new chapters automatically"),
-        action("New chapters to download per series", tostring(app:pref("auto_download_limit")), function()
-            app:input("Limit", tostring(app:pref("auto_download_limit")), function(t)
-                local n = tonumber(t); if n and n >= 1 then app:setPref("auto_download_limit", math.floor(n)) end
-                self:refresh()
-            end, { number = true })
-        end),
+        page(app, "Library updates", (app:pref("update_on_open") and "Automatic" or "Manual") ..
+            (app:pref("auto_download_new") and " · downloads new chapters" or ""), "library_updates", "refresh"),
         action("Edit categories", nil, function() app:open("categories") end, "label"),
         header("Reader"),
-        radio(mode, set_mode, "ltr", "Default mode: left to right"),
-        radio(mode, set_mode, "rtl", "Default mode: right to left (manga)"),
-        radio(mode, set_mode, "vertical", "Default mode: vertical"),
-        radio(mode, set_mode, "webtoon", "Default mode: webtoon"),
+        choice(self, app, { title = "Default reading mode", get = mode, set = set_mode, options = {
+            { value = "ltr", label = "Left to right" }, { value = "rtl", label = "Right to left (manga)" },
+            { value = "vertical", label = "Vertical" }, { value = "webtoon", label = "Webtoon" } } }),
+        choice(self, app, { title = "At chapter end", get = next_policy, set = set_next, options = {
+            { value = "transition", label = "Show next chapter page", sub = "Tap to continue" },
+            { value = "always", label = "Open next chapter" } } }),
         toggle(app, "double_tap_zoom", "Double-tap to zoom"),
         { title = "Fit page width (instead of whole page)", check = function() return app:pref("reader_fit") == "width" end,
           cb = function() app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width") end },
-        radio(next_policy, set_next, "transition", "At chapter end: show next chapter page (tap to continue)"),
-        radio(next_policy, set_next, "always", "At chapter end: open next chapter"),
         header("Downloads"),
-        toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
-        action("Download ahead while reading", (app:pref("download_ahead") or 0) == 0 and "Off" or (app:pref("download_ahead") .. " chapters"), function()
-            app:menu("Download ahead", {
-                { text = "Off", callback = function() app:setPref("download_ahead", 0); self:refresh() end },
-                { text = "2 chapters", callback = function() app:setPref("download_ahead", 2); self:refresh() end },
-                { text = "3 chapters", callback = function() app:setPref("download_ahead", 3); self:refresh() end },
-                { text = "5 chapters", callback = function() app:setPref("download_ahead", 5); self:refresh() end },
-                { text = "10 chapters", callback = function() app:setPref("download_ahead", 10); self:refresh() end },
-            })
-        end, "download"),
+        page(app, "Download options", (app:pref("delete_after_read") and "Delete after reading" or "Keep after reading") ..
+            ((app:pref("download_ahead") or 0) > 0 and (" · ahead " .. app:pref("download_ahead")) or ""), "download_options", "download"),
         action("Download queue", nil, function() app:open("downloads") end, "download"),
-        header("Tracking"),
-        action("Tracking services", "AniList, MyAnimeList, Kitsu, MangaUpdates", function()
+        header("Sources and tracking"),
+        action("Tracking services", app:pref("tracker_auto_update") and "AniList, MyAnimeList, Kitsu, MangaUpdates · updates after reading"
+            or "AniList, MyAnimeList, Kitsu, MangaUpdates", function()
             app:open("options", { kind = "trackers" }) end, "tracking"),
-        toggle(app, "tracker_auto_update", "Update trackers after reading"),
-        header("Browse"),
         action("Extension repositories", nil, function() app:open("options", { kind = "repos" }) end, "extension"),
         action("Suwayomi server", (app.settings:readSetting("suwayomi") or {}).url or "Not connected",
             function() app:open("options", { kind = "suwayomi" }) end, "sync"),
         toggle(app, "show_nsfw", "Show 18+ sources"),
-        header("Data and storage"),
-        action("Backup, restore and sync", "Mihon .tachibk, SyncYomi", function()
+        header("Data and help"),
+        action("Backup, restore, sync and storage", "Mihon .tachibk, SyncYomi, cover cache", function()
             app:open("options", { kind = "data" }) end, "storage"),
-        action("Clear cover cache", nil, function()
-            app:confirm("Delete cached cover images? Library covers download again when shown.", "Clear", function()
-                local lfs = require("libs/libkoreader-lfs")
-                local dir = app.covers.dir
-                local n = 0
-                for f in lfs.dir(dir) do
-                    if f:match("^[0-9a-f]+%.%a+$") then os.remove(dir .. "/" .. f); n = n + 1 end
-                end
-                app:toast(n .. " file(s) removed")
-            end)
-        end, "delete"),
-        header("KOReader"),
         action("KOReader settings and file browser", nil, function()
             app:closeAll()
         end, "folder"),
@@ -274,6 +311,31 @@ KINDS.settings = function(self, app)
             app:message("KomaHon " .. app.VERSION .. "\nA Mihon-style manga app for KOReader.\n\n" ..
                 "Sources: " .. #app:sourceList() .. " installed\nLibrary: " .. #app:favorites() .. " manga")
         end, "info"),
+    }
+end
+
+KINDS.library_updates = function(self, app)
+    return "Library updates", {
+        toggle(app, "update_on_open", "Update library automatically", "When opening the library, at most every 12 h"),
+        toggle(app, "update_only_ongoing", "Skip completed series when updating"),
+        toggle(app, "update_skip_unread", "Skip series with unread chapters"),
+        toggle(app, "auto_download_new", "Download new chapters automatically"),
+        action("New chapters to download per series", tostring(app:pref("auto_download_limit")), function()
+            app:input("Limit", tostring(app:pref("auto_download_limit")), function(t)
+                local n = tonumber(t); if n and n >= 1 then app:setPref("auto_download_limit", math.floor(n)) end
+                self:refresh()
+            end, { number = true })
+        end),
+    }
+end
+
+KINDS.download_options = function(self, app)
+    return "Download options", {
+        toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
+        choice(self, app, { title = "Download ahead while reading", get = function() return app:pref("download_ahead") or 0 end,
+            set = function(v) app:setPref("download_ahead", v) end, options = {
+                { value = 0, label = "Off" }, { value = 2, label = "2 chapters" }, { value = 3, label = "3 chapters" },
+                { value = 5, label = "5 chapters" }, { value = 10, label = "10 chapters" } } }),
     }
 end
 
@@ -405,7 +467,7 @@ end
 
 KINDS.trackers = function(self, app)
     local ok, Trackers = pcall(dofile, app.HERE .. "trackers/init.lua")
-    local rows = { header("Services") }
+    local rows = { toggle(app, "tracker_auto_update", "Update trackers after reading"), header("Services") }
     if not ok or type(Trackers) ~= "table" then
         rows[#rows + 1] = { title = "Trackers unavailable", subtitle = tostring(Trackers) }
         return "Tracking", rows
@@ -451,6 +513,18 @@ KINDS.data = function(self, app)
                 "Anyone who gets it can use them. Keep it private and delete it after moving it.",
                 "Export", function() app:open("backup", { mode = "export_config" }) end)
         end, "storage"),
+        header("Storage"),
+        action("Clear cover cache", nil, function()
+            app:confirm("Delete cached cover images? Library covers download again when shown.", "Clear", function()
+                local lfs = require("libs/libkoreader-lfs")
+                local dir = app.covers.dir
+                local n = 0
+                for f in lfs.dir(dir) do
+                    if f:match("^[0-9a-f]+%.%a+$") then os.remove(dir .. "/" .. f); n = n + 1 end
+                end
+                app:toast(n .. " file(s) removed")
+            end)
+        end, "delete"),
         header("Sync (SyncYomi server)"),
         action("Server URL", sync_cfg.url or "Not set", function()
             app:input("SyncYomi URL", sync_cfg.url or "https://", function(t)
@@ -479,10 +553,13 @@ function Options:build()
     local pager_h = S(36)
     local bottom = m.h - footer_h - pager_h
     local row_h, head_h, sub_h = S(50), S(34), S(62)
-    local pages, cur, used = {}, {}, 0
-    for _, row in ipairs(rows) do
-        local rh = row.header and head_h or (row.subtitle and sub_h or row_h)
-        if used + rh > bottom - y and #cur > 0 then pages[#pages + 1] = cur; cur, used = {}, 0 end
+    local pages, cur, used, rh_need = {}, {}, 0, 0
+    local function height(row) return row.header and head_h or (row.subtitle and sub_h or row_h) end
+    for i, row in ipairs(rows) do
+        local rh = height(row)
+        -- a header never ends a page: it moves along with the row after it
+        rh_need = rh + ((row.header and rows[i + 1]) and height(rows[i + 1]) or 0)
+        if used + rh_need > bottom - y and #cur > 0 then pages[#pages + 1] = cur; cur, used = {}, 0 end
         cur[#cur + 1] = { row = row, h = rh }; used = used + rh
     end
     if #cur > 0 then pages[#pages + 1] = cur end
@@ -501,7 +578,8 @@ function Options:build()
             local right_w = 0
             if row.check or row.radio then
                 local on = (row.check or row.radio)()
-                local icon = row.check and (on and "checkbox" or "checkbox_blank") or (on and "radio_on" or "radio_off")
+                local icon = row.check and (on == "excluded" and "checkbox_excluded" or on and "checkbox" or "checkbox_blank")
+                    or (on and "radio_on" or "radio_off")
                 self:icon(icon, m.w - m.pad - S(26), ry + math.floor((rh - S(26)) / 2), S(26))
                 right_w = S(36)
                 local suffix = row.suffix and row.suffix()
@@ -509,6 +587,10 @@ function Options:build()
                     self:text(suffix, m.w - m.pad - S(26) - S(30), ry, S(24), { size = 18, bold = true, h = rh })
                     right_w = right_w + S(30)
                 end
+            end
+            if row.more then
+                self:text("›", m.w - m.pad - S(26), ry, S(26), { size = 24, bold = true, h = rh })
+                right_w = S(36)
             end
             local tw = m.w - x - m.pad - right_w
             if row.subtitle then

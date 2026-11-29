@@ -44,11 +44,18 @@ function Library:filtered(list)
         local ok = true
         if query and not ((entry.manga.title or ""):lower():find(query, 1, true)
             or (entry.manga.author or ""):lower():find(query, 1, true)) then ok = false end
-        if ok and (filter.downloaded or app:pref("downloaded_only")) and app:downloadedCount(entry) == 0 then ok = false end
-        if ok and filter.unread and app:unreadCount(entry) == 0 then ok = false end
-        if ok and filter.started and app:readCount(entry) == 0 and not entry.history then ok = false end
-        if ok and filter.bookmarked and not (entry.bookmarks and next(entry.bookmarks)) then ok = false end
-        if ok and filter.completed and entry.manga.status ~= "completed" then ok = false end
+        -- true: only manga that have it; false: only manga that do not.
+        local function test(key, has)
+            local want = filter[key]
+            if want == nil then return true end
+            return (want == true) == (has() and true or false)
+        end
+        if ok and app:pref("downloaded_only") and app:downloadedCount(entry) == 0 then ok = false end
+        ok = ok and test("downloaded", function() return app:downloadedCount(entry) > 0 end)
+            and test("unread", function() return app:unreadCount(entry) > 0 end)
+            and test("started", function() return app:readCount(entry) > 0 or entry.history ~= nil end)
+            and test("bookmarked", function() return entry.bookmarks and next(entry.bookmarks) end)
+            and test("completed", function() return entry.manga.status == "completed" end)
         if ok then out[#out + 1] = entry end
     end
     return out
@@ -116,7 +123,7 @@ function Library:build()
     end
     self.category = category
     local nav_y = m.h - m.nav_h
-    local pager_h = S(36)
+    local pager_h = m.pager_h
     local area_h = nav_y - y - pager_h
     local entries = self:entries(category)
     self.current = entries

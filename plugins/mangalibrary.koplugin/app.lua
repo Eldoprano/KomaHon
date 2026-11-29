@@ -414,7 +414,16 @@ end
 function App:source(id) return self.sources[id] end
 function App:sourceName(id)
     local source = self.sources[id]
-    return source and source.name or (tostring(id) .. " (not installed)")
+    if source then return source.name end
+    -- Kept from a backup ("mihon:<id>"): the name the backup gave it.
+    if type(id) == "string" and id:match("^mihon:") then
+        for _, entry in pairs(self.library) do
+            if entry.source == id and entry.mihon and entry.mihon.source_name then
+                return entry.mihon.source_name .. " (not installed)"
+            end
+        end
+    end
+    return tostring(id) .. " (not installed)"
 end
 
 -- Library ------------------------------------------------------------------
@@ -956,12 +965,21 @@ function App:mihonResolver()
         by_name[(source.name or ""):lower():gsub("%s*%(.-%)", "")] = id
     end
     local sources = self.sources
+    -- Manga a restore kept under their Mihon source ("mihon:<id>").
+    local kept = {}
+    for _, entry in pairs(self.library) do
+        local id = type(entry.source) == "string" and entry.source:match("^mihon:(.+)$")
+        if id then kept[id] = true end
+    end
     return function(mihon_id, name, lang)
         mihon_id = tostring(mihon_id)
         if sources["suwayomi:" .. mihon_id] then return "suwayomi:" .. mihon_id end
         local found = Backup.defaultResolve(mihon_id, name, lang)
+            or by_name[(name or ""):lower():gsub("%s*%(.-%)", "")]
         if found then return found end
-        return by_name[(name or ""):lower():gsub("%s*%(.-%)", "")]
+        -- Sync merges into those entries instead of keeping a second copy.
+        if kept[mihon_id] then return "mihon:" .. mihon_id end
+        return nil
     end
 end
 
@@ -1379,7 +1397,9 @@ function App:historyFeed()
 end
 
 -- Downloads -------------------------------------------------------------------
-function App:downloadChapters(entry, chapters)
+-- opts.quiet: no toast (a chapter's own download icon shows the progress).
+function App:downloadChapters(entry, chapters, opts)
+    local quiet = opts and opts.quiet
     local source = self.sources[entry.source]
     if not source then return self:toast("Source not installed") end
     local added, kept = 0, 0
@@ -1391,11 +1411,11 @@ function App:downloadChapters(entry, chapters)
             if is_new then added = added + 1 end
         end
     end
-    if kept > 0 and added == 0 then
+    if kept > 0 and added == 0 and not quiet then
         self:toast(kept == 1 and "Chapter kept for offline reading" or (kept .. " chapters kept for offline reading"))
     end
     if added > 0 then
-        self:toast(added .. " chapter(s) queued")
+        if not quiet then self:toast(added .. " chapter(s) queued") end
         self:wantNetworkForQueue()
     end
     return added + kept
