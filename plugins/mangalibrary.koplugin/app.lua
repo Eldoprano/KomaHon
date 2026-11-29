@@ -390,6 +390,16 @@ function App:recordHistory(entry, chapter_id, page)
     self:save()
 end
 
+-- Locate the library entry/chapter owning a downloaded file.
+function App:findByPath(path)
+    if type(path) ~= "string" then return nil end
+    for key, entry in pairs(self.library) do
+        for id, record in pairs(entry.downloads or {}) do
+            if record.path == path then return key, entry, id, record end
+        end
+    end
+end
+
 function App:chapterById(entry, id)
     id = tostring(id)
     for _, chapter in ipairs(entry.chapters or {}) do

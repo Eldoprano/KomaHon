@@ -157,6 +157,15 @@ end
 
 function Reading.onReaderReady(app, ui)
     local reading, entry = current(app, ui)
+    if not reading and ui and ui.document then
+        -- Opened from the file browser or resumed at startup: adopt it.
+        local key, found, id, record = app:findByPath(ui.document.file)
+        if key then
+            app.reading = { key = key, chapter_id = tostring(id), path = record.path, member = record.volume_member,
+                adopted = true }
+            reading, entry = app.reading, found
+        end
+    end
     if not reading then return end
     -- After a seamless switchDocument the after_open callback does not run.
     if not ui._mangalibrary_hooked then
@@ -171,7 +180,8 @@ function Reading.onCloseDocument(app, ui)
     local reading, entry = current(app, ui)
     if not reading then return end
     if reading.page then app:recordHistory(entry, reading.chapter_id, reading.page) end
-    app.return_pending = true
+    -- Return to the manga UI (adopted files only when the UI is the home screen).
+    if not reading.adopted or app:pref("start_in_manga") then app.return_pending = true end
 end
 
 -- Called when a FileManager comes up after the reader closed.
@@ -180,7 +190,15 @@ function Reading.restore(app)
     app.return_pending = false
     local stack = app.return_stack or {}
     app.return_stack = nil
-    if #stack == 0 then app:showTab("library"); return true end
+    if #stack == 0 then
+        local reading = app.reading
+        local entry = reading and app.library[reading.key]
+        UIManager:nextTick(function()
+            app:showTab("library")
+            if entry then app:open("manga", { entry = entry }) end
+        end)
+        return true
+    end
     app.stack = stack
     local top = app:top()
     UIManager:nextTick(function()

@@ -1,0 +1,97 @@
+-- Migration (Mihon's Browse → Migrate): move a library manga to another
+-- source, carrying read state (matched by chapter number), categories,
+-- trackers and history.
+local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
+local Kit = dofile(HERE .. "kit.lua")
+local S = Kit.S
+
+local Migrate = Kit.Screen:extend{ name = "mangalibrary_migrate", swipe_back = true }
+
+function Migrate:setup() self.page = 1 end
+
+function Migrate:onShown()
+    -- Single manga: go straight to the search for a target.
+    if self.entry and not self.searched then
+        self.searched = true
+        self:search(self.entry)
+    end
+end
+
+function Migrate:build()
+    local app, m = self.app, self.m
+    local list = {}
+    if self.source_id then
+        for _, entry in ipairs(app:favorites()) do
+            if entry.source == self.source_id then list[#list + 1] = entry end
+        end
+        table.sort(list, function(a, b) return (a.manga.title or "") < (b.manga.title or "") end)
+    elseif self.entry then list = { self.entry } end
+    local y = self:topBar{ title = "Migrate", subtitle = self.source_id and app:sourceName(self.source_id) or nil,
+        back = function() app:pop() end }
+    local bottom = m.h - S(36)
+    local row_h = S(64)
+    local per = math.max(1, math.floor((bottom - y) / row_h))
+    self.total_pages = math.max(1, math.ceil(#list / per))
+    self.page = math.max(1, math.min(self.page, self.total_pages))
+    local first = (self.page - 1) * per + 1
+    for i = first, math.min(#list, first + per - 1) do
+        local entry = list[i]
+        local ry = y + (i - first) * row_h
+        self:text(entry.manga.title or "", m.pad, ry + S(8), m.w - 2 * m.pad - S(40), { size = 15, bold = true })
+        self:text(app:readCount(entry) .. " read · " .. #(entry.chapters or {}) .. " chapters", m.pad, ry + S(34),
+            m.w - 2 * m.pad, { size = 12, color = Kit.DARK })
+        self:icon("swap", m.w - m.pad - S(28), ry + S(18), S(28))
+        self:rect(m.pad, ry + row_h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)
+        self:hit(0, ry, m.w, row_h, function() self:search(entry) end)
+    end
+    self:pager(self.page, self.total_pages, bottom, function(p)
+        if p >= 1 and p <= self.total_pages then self.page = p; self:refresh() end
+    end)
+end
+
+function Migrate:search(entry)
+    local app = self.app
+    app:open("globalsearch", { query = entry.manga.title or "", migrate_from = entry, exclude_source = entry.source,
+        on_pick = function(source, item) self:confirm(entry, source, item) end })
+end
+
+function Migrate:confirm(old, source, item)
+    local app = self.app
+    app:menu("Migrate to " .. source.name .. "?\n" .. (item.title or ""), {
+        { text = "Migrate (remove old entry from library)", callback = function() self:run(old, source, item, true) end },
+        { text = "Copy (keep both)", callback = function() self:run(old, source, item, false) end },
+    })
+end
+
+function Migrate:run(old, source, item, remove_old)
+    local app = self.app
+    local new = app:entry(source.id, item)
+    app:toast("Fetching chapters from " .. source.name .. "…")
+    app:refreshManga(new, function(err, entry)
+        if err then return app:message("Migration failed:\n" .. tostring(err)) end
+        -- Map read state by chapter number.
+        local read_numbers = {}
+        for _, c in ipairs(old.chapters or {}) do
+            if old.read and old.read[tostring(c.id)] and tonumber(c.number) then read_numbers[tonumber(c.number)] = true end
+        end
+        local ids = {}
+        for _, c in ipairs(entry.chapters or {}) do
+            if tonumber(c.number) and read_numbers[tonumber(c.number)] then ids[#ids + 1] = tostring(c.id) end
+        end
+        entry.read = entry.read or {}
+        for _, id in ipairs(ids) do entry.read[id] = true end
+        entry.categories = old.categories
+        entry.trackers = old.trackers
+        entry.viewer = old.viewer
+        entry.fetched = entry.fetched or {}
+        for _, c in ipairs(entry.chapters or {}) do entry.fetched[tostring(c.id)] = 0 end
+        app:setFavorite(entry, true)
+        if remove_old then app:setFavorite(old, false) end
+        app:save()
+        app:message("Migrated: " .. #ids .. " read chapter(s) carried over.")
+        -- Back to the migrate list / manga page.
+        app:pop()
+    end)
+end
+
+return Migrate
