@@ -231,6 +231,16 @@ end
 -- library items still missing a cover). Only when nothing else runs.
 function Cache:_backfill()
     if self.worker or not self.backfill then return end
+    -- Each child is a fork of KOReader; with a sync or a download running
+    -- too, a 256 MB Kobo runs out of memory (and the kernel then kills
+    -- random processes). Try again once the other work is done.
+    if self.busy and self.busy() then
+        if not self.backfill_retry then
+            self.backfill_retry = function() self.backfill_retry = nil; self:_backfill() end
+            UIManager:scheduleIn(30, self.backfill_retry)
+        end
+        return
+    end
     local ok, items = pcall(self.backfill, Cache.MAX_IMAGES)
     if ok and type(items) == "table" and #items > 0 then self:start(items, true) end
 end
@@ -316,8 +326,11 @@ function Cache:start(items, background)
     end
     -- Two downloaders side by side: covers are small, so the time goes into
     -- connection setup and server latency, which overlap well.
-    local shares = { {}, {} }
-    for i, cover in ipairs(missing) do table.insert(shares[(i - 1) % 2 + 1], cover) end
+    -- One child while other background work runs (memory), else two.
+    local children = (background or (self.busy and self.busy())) and 1 or 2
+    local shares = {}
+    for n = 1, children do shares[n] = {} end
+    for i, cover in ipairs(missing) do table.insert(shares[(i - 1) % children + 1], cover) end
     local function download_share(list)
         local http = self.client_factory and self.client_factory() or HTTP.new()
         local started = os.time()
@@ -378,6 +391,7 @@ end
 
 function Cache:stop()
     self.pending = nil
+    if self.backfill_retry then UIManager:unschedule(self.backfill_retry); self.backfill_retry = nil end
     if self.worker then
         local worker = self.worker
         UIManager:unschedule(worker.poll)

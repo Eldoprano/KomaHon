@@ -94,6 +94,7 @@ function App:init()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
     end)
     self.covers.backfill = function(limit) return self:missingCovers(limit) end
+    self.covers.busy = function() return Async.running > 0 or (self.queue and self.queue.worker ~= nil) end
     self.queue = Queue.new{
         settings = self.settings, library = self.library, sources = self.sources,
         root = function() return self:downloadDir() end,

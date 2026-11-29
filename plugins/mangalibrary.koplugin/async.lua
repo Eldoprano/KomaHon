@@ -11,7 +11,7 @@ local Async = { jobs = {}, seq = 0 }
 -- At most MAX_RUNNING children at once: every fork copies the page tables
 -- of a large KOReader process, and on a 256 MB Kobo too many at once makes
 -- fork() fail. Extra jobs wait their turn; a failed fork is retried.
-Async.MAX_RUNNING = 3
+Async.MAX_RUNNING = 2
 Async.running = 0
 Async.waiting = {}
 local RETRY_DELAYS = { 0.3, 1, 2.5 }
