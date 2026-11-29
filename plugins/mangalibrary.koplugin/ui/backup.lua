@@ -14,7 +14,10 @@ end
 
 function BackupScreen:onShown()
     if self.mode == "create" and not self.done then self:create()
-    elseif self.mode == "sync" and not self.done then self:sync() end
+    elseif self.mode == "sync" and not self.done then self:sync()
+    elseif self.mode == "import" and not self.done and not self.started then
+        self:importConfig(self.url and { url = self.url } or { path = self.path })
+    elseif self.mode == "export_config" and not self.done then self:exportConfig() end
 end
 
 function BackupScreen:dirs()
@@ -47,8 +50,11 @@ end
 
 function BackupScreen:build()
     local app, m = self.app, self.m
-    local titles = { create = "Create backup", restore = "Restore backup", sync = "Sync" }
+    local titles = { create = "Create backup", restore = "Restore backup", sync = "Sync",
+        import = "Import settings", import_file = "Import settings", export_config = "Export settings" }
     local y = self:topBar{ title = titles[self.mode] or "Backup", subtitle = self.status, back = function() app:pop() end }
+    if self.mode == "import_file" and not self.started then return self:buildImportFiles(y) end
+    if self.pending then return self:buildConfirm(y) end
     if self.mode == "restore" and not self.busy and not self.done then
         local files = self:files()
         if #files == 0 then
@@ -178,6 +184,126 @@ function BackupScreen:create()
         self.busy, self.done = false, true
         if not self.closed then self:refresh() end
     end, { timeout = 300 })
+end
+
+-- Settings import (configimport.lua) ------------------------------------------
+function BackupScreen:buildImportFiles(y)
+    local app, m = self.app, self.m
+    local CI = dofile(app.HERE .. "configimport.lua")
+    local files = CI.findFiles(self:dirs())
+    if #files == 0 then
+        return self:centerMessage("No settings file found.\n\nCopy mangalibrary-config.json (made with Export " ..
+            "settings), a text file with a link to it, or a Mihon backup to the top of the device or to " ..
+            app:downloadDir() .. "/backups, then come back.", y, m.h - y, { icon = "storage" })
+    end
+    self:text("Choose a file", m.pad, y + S(8), m.w, { size = 13, bold = true, color = Kit.DARK })
+    y = y + S(34)
+    local row_h = S(60)
+    local labels = { settings = "Settings", link = "Link", backup = "Mihon backup" }
+    for _, f in ipairs(files) do
+        if y + row_h > m.h then break end
+        self:text(f.name, m.pad, y + S(8), m.w - 2 * m.pad, { size = 15, bold = true })
+        self:text(labels[f.kind] .. " · " .. os.date("%Y-%m-%d %H:%M", f.time) .. " · " ..
+            math.max(1, math.floor(f.size / 1024)) .. " KB · " .. f.path:match("(.*)/"),
+            m.pad, y + S(33), m.w - 2 * m.pad, { size = 11, color = Kit.DARK })
+        self:rect(m.pad, y + row_h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)
+        self:hit(0, y, m.w, row_h, function() self:importConfig({ path = f.path }) end)
+        y = y + row_h
+    end
+end
+
+function BackupScreen:buildConfirm(y)
+    local app, m = self.app, self.m
+    local CI = dofile(app.HERE .. "configimport.lua")
+    local text = "This will change:\n\n" .. CI.summaryText(self.pending.summary)
+    self:textbox(text, m.pad, y + m.pad, m.w - 2 * m.pad, m.h - y - 2 * m.pad - S(60), { size = 14 })
+    local bw = math.floor((m.w - 3 * m.pad) / 2)
+    self:button("Cancel", m.pad, m.h - S(56), bw, S(44), function()
+        self.pending = nil
+        self:say("Nothing was changed.")
+        self.done = true
+        if not self.closed then self:refresh() end
+    end)
+    if self.pending.summary.changes > 0 then
+        self:button("Apply", 2 * m.pad + bw, m.h - S(56), bw, S(44), function() self:applyImport() end, "filled")
+    end
+end
+
+-- source = { url = } or { path = }. Downloads/reads, validates and shows what
+-- would change; nothing is applied before the user taps Apply.
+function BackupScreen:importConfig(source)
+    local app = self.app
+    self.started, self.busy = true, true
+    self.status = "Checking…"
+    self.log = {}
+    local CI = dofile(app.HERE .. "configimport.lua")
+    self:say(source.url and ("Downloading " .. CI.displayUrl(source.url) .. "…") or ("Reading " .. tostring(source.path)))
+    local function run()
+        local resolve = app:mihonResolver()
+        local suwayomi = app.settings:readSetting("suwayomi") ~= nil
+        app:job(function(http)
+            local Import = dofile(app.HERE .. "configimport.lua")
+            return Import.prepare(http, source, { resolve_source = resolve, suwayomi_fallback = suwayomi })
+        end, function(parsed)
+            self.busy, self.status = false, nil
+            if type(parsed) ~= "table" then
+                self:say("Import failed: no result")
+                self.done = true
+            else
+                self.pending = { parsed = parsed, summary = CI.summary(app, parsed) }
+            end
+            if not self.closed then self:refresh() end
+        end, function(err)
+            self.busy, self.status = false, nil
+            self:say("Import failed:\n" .. tostring(err))
+            self.done = true
+            if not self.closed then self:refresh() end
+        end, { timeout = 300 })
+    end
+    if source.url then app:online(run) else run() end
+end
+
+function BackupScreen:applyImport()
+    local app = self.app
+    local pending = self.pending
+    if not pending then return end
+    self.pending = nil
+    local CI = dofile(app.HERE .. "configimport.lua")
+    local ok, report = pcall(CI.apply, app, pending.parsed, { merge = function(restored) return self:merge(restored) end })
+    self.log = {}
+    if ok then
+        self:say("Imported.\n\n" .. table.concat(report, "\n"))
+        if app:syncConfigured() and pending.parsed.config and pending.parsed.config.syncyomi then
+            self:say("\nUse Sync now (Data and storage) to fetch your library from the server.")
+        end
+    else
+        self:say("Import failed:\n" .. tostring(report))
+    end
+    self.done = true
+    self.result = ok and report or nil
+    if not self.closed then self:refresh() end
+end
+
+function BackupScreen:exportConfig()
+    local app = self.app
+    local CI = dofile(app.HERE .. "configimport.lua")
+    local dir = app:downloadDir() .. "/backups"
+    local path = dir .. "/mangalibrary-config_" .. os.date("%Y-%m-%d_%H-%M") .. ".json"
+    local ok, err = pcall(function()
+        if lfs.attributes(app:downloadDir(), "mode") ~= "directory" then lfs.mkdir(app:downloadDir()) end
+        if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
+        CI.writeExport(app, path)
+    end)
+    if ok then
+        self.path = path
+        self:say("Saved " .. path .. "\n\nIt contains your SyncYomi API key, tracker logins and server passwords. " ..
+            "Copy it to the other device (Import from a file on this device), or upload it somewhere private " ..
+            "and use Import settings from a link. Delete it afterwards.")
+    else
+        self:say("Export failed:\n" .. tostring(err))
+    end
+    self.done = true
+    if not self.closed then self:refresh() end
 end
 
 function BackupScreen:sync()

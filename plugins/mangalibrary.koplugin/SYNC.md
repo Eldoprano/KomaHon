@@ -148,8 +148,10 @@ part of the settings file.
 
 ## Limitations
 
-* App and extension settings in a backup (preferences, extension repos, saved
-  searches) are preserved as raw data, never applied here.
+* Sync never applies app or extension settings from a backup (preferences,
+  extension repos, saved searches); they are kept as raw data. Importing a
+  backup through *Data and storage → Import settings* does read the SyncYomi
+  server/key and tracker logins from its preferences (see `configimport.lua`).
 * Removing a manga from its *last* category does not sync: an incoming copy
   with no categories keeps the local ones (TachiyomiSY behaves the same).
   Moving it between categories and deleting categories do sync.

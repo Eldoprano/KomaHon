@@ -1,0 +1,28 @@
+{
+  "mangalibrary_config": 1,
+  "_comment": "Manga Library settings file. Fill in what you use and delete the rest. Keys starting with _ are ignored. Keep the filled-in file private: it holds passwords.",
+  "syncyomi": {
+    "url": "https://sync.example.org",
+    "api_key": "PASTE-YOUR-SYNCYOMI-API-KEY"
+  },
+  "trackers": {
+    "anilist": { "token": "PASTE-ANILIST-ACCESS-TOKEN", "client_id": "12345" },
+    "mal": { "token": "PASTE-MAL-ACCESS-TOKEN", "refresh_token": "PASTE-MAL-REFRESH-TOKEN", "client_id": "YOUR-MAL-CLIENT-ID" },
+    "bangumi": "PASTE-BANGUMI-PERSONAL-ACCESS-TOKEN"
+  },
+  "extension_repos": [
+    "https://example.org/mangalibrary-repo/index.json"
+  ],
+  "suwayomi": {
+    "url": "http://192.168.1.10:4567",
+    "username": "",
+    "password": "",
+    "auth_mode": "basic"
+  },
+  "enabled_sources": ["asurascans", "flamecomics"],
+  "prefs": {
+    "reader_mode": "rtl",
+    "download_ahead": 2,
+    "sync_auto": true
+  }
+}

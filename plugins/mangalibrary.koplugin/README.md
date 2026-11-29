@@ -62,6 +62,49 @@ checked against their SHA-256 before installing. Source format:
   download folder's `backups/`) on the device and choose *Restore backup*.
   Manga from sources not installed here are kept and can be migrated later.
 
+## Moving your settings to the e-reader
+
+Typing a SyncYomi API key or tracker tokens on an e-ink keyboard is painful.
+Instead, put them in a file and give the e-reader a short link, or copy the
+file over USB. In *More → Data and storage → Move settings to this device*:
+
+* **Import settings from a link…** downloads the file (Wi-Fi is turned on,
+  20 MB limit, `https://` only, plain `http://` only on your home network).
+  The link can point to the file itself, or to a text file that holds just
+  the link to it (followed once). Use the *raw* link: GitHub `blob` and
+  Pastebin links are converted automatically.
+* **Import from a file on this device** lists `mangalibrary-config*.json`,
+  `mangalibrary-config*.txt` (a link) and `.tachibk` files in the backup
+  folders and at `/mnt/onboard/mangalibrary-config.json`.
+* **Export settings** writes `mangalibrary-config_<date>.json` to the
+  download folder's `backups/`, to move settings between e-readers.
+
+Before anything changes you see a list such as *SyncYomi:
+https://host (API key ••••)*, *AniList: logged in*, *Library: 12 manga, 3
+categories*, *Enable sources: Asura Scans*. Nothing is applied until you tap
+*Apply*. Secrets are never shown.
+
+Two kinds of file work:
+
+1. **Our settings file** (template: `tools/config-template.json`):
+   `{"mangalibrary_config": 1, "syncyomi": {"url", "api_key"}, "trackers":
+   {"anilist": {"token"}, "mal": {...}, ...}, "extension_repos": [...],
+   "suwayomi": {"url", "username", "password", "auth_mode"},
+   "enabled_sources": ["asurascans", ...], "prefs": {"reader_mode": "rtl", ...}}`.
+   Every part is optional. Unknown keys and invalid values are skipped and
+   listed. A tracker may be just a token string (`"bangumi": "<token>"`).
+2. **A Mihon / TachiyomiSY / Komikku backup** (`.tachibk`). The library,
+   categories and read progress are restored like *Restore backup*, and the
+   bundled sources those manga come from are enabled. With the backup option
+   **App settings** the SyncYomi host and API key come along (TachiyomiSY and
+   Komikku). With **Include private settings** also the tracker logins
+   (AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori, Bangumi). Mihon's
+   MyAnimeList and Shikimori tokens cannot be refreshed here, so log in again
+   on the e-reader when they expire (the list shows the date).
+
+Both files contain secrets. Upload them only somewhere private (an
+unguessable path on your own site), and delete them after importing.
+
 ## Kobo notes
 
 * Downloads go to `/mnt/onboard/Manga` (Kobo), `/mnt/us/manga` (Kindle),

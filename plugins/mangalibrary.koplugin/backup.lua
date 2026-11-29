@@ -112,6 +112,54 @@ S.Backup = M("Backup", {
     -- fields (SY 600+) are preserved raw in _unknown.
     { 11000, "deletions", S.BackupDeletedItem, repeated = true },
 })
+
+-- Preferences (read-only view; the records themselves stay raw in
+-- backup._unknown so an export writes them back byte for byte).
+-- Mihon app/.../data/backup/models/BackupPreference.kt (verified 2026-11):
+--   BackupPreference { 1 key: string, 2 value: PreferenceValue }
+--   BackupSourcePreferences { 1 sourceKey: string, 2 prefs: [BackupPreference] }
+--   PreferenceValue is a kotlinx sealed class, encoded polymorphically as
+--   { 1 type: serial name (fully qualified class name), 2 value: bytes of the
+--   subclass message }, each subclass having its single `value` at tag 1.
+-- Backup.kt: 104 backupPreferences, 105 backupSourcePreferences,
+--   106 backupExtensionStores (older Mihon: BackupExtensionRepos, same tags 1-5).
+S.PreferenceValue = M("PreferenceValue", {
+    { 1, "type", "string" },
+    { 2, "value", "bytes" },
+})
+S.BackupPreference = M("BackupPreference", {
+    { 1, "key", "string", required = true },
+    { 2, "value", S.PreferenceValue },
+})
+S.BackupSourcePreferences = M("BackupSourcePreferences", {
+    { 1, "sourceKey", "string", required = true },
+    { 2, "prefs", S.BackupPreference, repeated = true },
+})
+S.BackupExtensionStore = M("BackupExtensionStore", {
+    { 1, "indexUrl", "string" },  -- old BackupExtensionRepos.baseUrl
+    { 2, "name", "string" },
+    { 3, "badgeLabel", "string" }, -- old shortName
+    { 4, "contactWebsite", "string" },
+    { 5, "signingKey", "string" }, -- old signingKeyFingerprint
+})
+S.BackupSettings = M("BackupSettings", { -- the root fields above, on their own
+    { 104, "backupPreferences", S.BackupPreference, repeated = true },
+    { 105, "backupSourcePreferences", S.BackupSourcePreferences, repeated = true },
+    { 106, "backupExtensionStores", S.BackupExtensionStore, repeated = true },
+})
+-- Subclass simple name -> scalar kind of its `value` (tag 1).
+local PREF_KINDS = {
+    IntPreferenceValue = { "int32" }, LongPreferenceValue = { "int64" },
+    FloatPreferenceValue = { "float" }, StringPreferenceValue = { "string" },
+    BooleanPreferenceValue = { "bool" }, StringSetPreferenceValue = { "string", repeated = true },
+}
+local PREF_SCHEMAS = {}
+for name, k in pairs(PREF_KINDS) do
+    PREF_SCHEMAS[name] = M(name, { { 1, "value", k[1], repeated = k.repeated } })
+end
+local PREF_DEFAULTS = { IntPreferenceValue = 0, LongPreferenceValue = 0, FloatPreferenceValue = 0,
+    StringPreferenceValue = "", BooleanPreferenceValue = false }
+Backup.PREF_PACKAGE = "eu.kanade.tachiyomi.data.backup.models."
 Backup.schema = S
 
 -- -------------------------------------------------------------- codec layer
@@ -135,6 +183,80 @@ end
 
 function Backup.write(path, backup, level)
     Gzip.write_file(path, Backup.encode(backup), level)
+end
+
+-- ------------------------------------------------------------ preferences
+local function pref_value(pv)
+    if type(pv) ~= "table" or type(pv.type) ~= "string" then return nil end
+    local name = pv.type:match("([%w_]+)$")
+    local schema = PREF_SCHEMAS[name or ""]
+    if not schema then return nil end
+    local ok, msg = pcall(PB.decode, schema, pv.value or "")
+    if not ok then return nil end
+    if name == "StringSetPreferenceValue" then return msg.value or {} end
+    if msg.value == nil then return PREF_DEFAULTS[name] end
+    return msg.value
+end
+
+--- App and source preferences of a decoded backup (Mihon "Create backup"
+-- with "App settings" / "Source settings"; keys starting with __PRIVATE_
+-- only when "Include private settings" was chosen). Reads the raw root
+-- records, never changes the backup.
+-- Returns { app = { [key] = value }, sources = { [sourceKey] = { [key] = value } },
+--           extension_stores = { { indexUrl=, name= }... }, count = n }
+-- Values: number (Int/Long/Float), string, boolean, or a list of strings.
+function Backup.preferences(backup)
+    local out = { app = {}, sources = {}, extension_stores = {}, count = 0 }
+    local raws = type(backup) == "table" and backup[PB.UNKNOWN]
+    if type(raws) ~= "table" or #raws == 0 then return out end
+    local ok, root = pcall(PB.decode, S.BackupSettings, table.concat(raws))
+    if not ok or type(root) ~= "table" then return out end
+    for _, p in ipairs(root.backupPreferences or {}) do
+        local v = pref_value(p.value)
+        if p.key and v ~= nil then out.app[p.key] = v; out.count = out.count + 1 end
+    end
+    for _, sp in ipairs(root.backupSourcePreferences or {}) do
+        local prefs = out.sources[sp.sourceKey] or {}
+        for _, p in ipairs(sp.prefs or {}) do
+            local v = pref_value(p.value)
+            if p.key and v ~= nil then prefs[p.key] = v; out.count = out.count + 1 end
+        end
+        out.sources[sp.sourceKey] = prefs
+    end
+    for _, store in ipairs(root.backupExtensionStores or {}) do
+        out.extension_stores[#out.extension_stores + 1] = { indexUrl = store.indexUrl, name = store.name }
+    end
+    return out
+end
+
+local PREF_TYPE_NAMES = { int = "IntPreferenceValue", long = "LongPreferenceValue", float = "FloatPreferenceValue",
+    string = "StringPreferenceValue", bool = "BooleanPreferenceValue", stringset = "StringSetPreferenceValue" }
+
+local function pref_record(p)
+    local name = PREF_TYPE_NAMES[p.type] or p.type
+    local schema = assert(PREF_SCHEMAS[name], "unknown preference type " .. tostring(p.type))
+    return { key = p.key, value = { type = Backup.PREF_PACKAGE .. name, value = PB.encode(schema, { value = p.value }) } }
+end
+
+--- Raw root records for preferences, to append to backup._unknown (tests,
+-- and anything that writes a backup with settings).
+-- spec = { app = { { key=, type="int|long|float|string|bool|stringset", value= }... },
+--          sources = { { source_key=, prefs = { same as app } }... } }
+function Backup.preferenceRecords(spec)
+    local records = {}
+    for _, p in ipairs(spec.app or {}) do
+        records[#records + 1] = PB.encode_record(104, S.BackupPreference, pref_record(p))
+    end
+    for _, sp in ipairs(spec.sources or {}) do
+        local prefs = {}
+        for i, p in ipairs(sp.prefs or {}) do prefs[i] = pref_record(p) end
+        records[#records + 1] = PB.encode_record(105, S.BackupSourcePreferences,
+            { sourceKey = sp.source_key, prefs = prefs })
+    end
+    for _, st in ipairs(spec.extension_stores or {}) do
+        records[#records + 1] = PB.encode_record(106, S.BackupExtensionStore, st)
+    end
+    return records
 end
 
 --- Mihon's default backup file name, e.g. app.mihon_2026-11-28_21-05.tachibk
