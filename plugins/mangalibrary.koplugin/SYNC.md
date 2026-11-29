@@ -23,6 +23,16 @@ and merge). None of them load UI widgets.
    place the importer should look.
 3. Run *Import Mihon backup* in Manga Library.
 
+No cable? In *Restore backup*, tap *Upload from your phone* (builds with a
+komahon-backend server, see `buildconfig.lua`): the Kobo shows a QR code, the
+phone page encrypts the backup in the browser (AES-256-GCM, the key stays in
+the QR code) and uploads it, and the Kobo downloads, decrypts and restores it.
+The server keeps only the encrypted file, deletes it once the Kobo has it, and
+after 15 minutes in any case. It is saved as
+`<download folder>/backups/from_phone_<date>.tachibk`. Code:
+`phonebackup.lua`, `ui/backup_phone.lua`; tests: `tools/manga-tests/phonebackup.lua`,
+`backup_phone_ui.lua`, and `backup_e2e.py` against a local server.
+
 What gets imported, per manga: title, author, artist, description, genres,
 status, cover URL, whether it is in the library, date added, categories,
 chapters (name, number, scanlator, upload date), read/bookmark state, last page

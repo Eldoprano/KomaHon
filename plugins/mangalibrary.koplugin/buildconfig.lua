@@ -17,4 +17,9 @@ return {
     -- "https://example.org/api/komahon/login". Left empty, only the manual
     -- login (own client ID, paste the code) is offered.
     login_url = nil,
+    -- "Upload from your phone" in Restore backup: the backup drop of a
+    -- komahon-backend server. Left empty it is taken from login_url
+    -- (".../api/komahon/login" -> ".../api/komahon/backup"); with neither,
+    -- the button is not shown.
+    backup_url = nil,
 }

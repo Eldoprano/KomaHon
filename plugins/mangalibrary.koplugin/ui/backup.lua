@@ -57,9 +57,21 @@ function BackupScreen:build()
     if self.pending then return self:buildConfirm(y) end
     if self.mode == "restore" and not self.busy and not self.done then
         local files = self:files()
+        local phone = self:phoneAvailable()
         if #files == 0 then
-            return self:centerMessage("No .tachibk files found.\n\nCopy a Mihon backup over USB into the " ..
-                app:downloadDir() .. "/backups folder (or the device root), then come back.", y, m.h - y, { icon = "storage" })
+            local bottom = phone and S(80) or 0
+            self:centerMessage("No .tachibk files found.\n\n" .. (phone and "Upload one from your phone, or copy" or "Copy") ..
+                " a Mihon backup over USB into the " .. app:downloadDir() .. "/backups folder (or the device root), then come back.",
+                y, m.h - y - bottom, { icon = "storage" })
+            if phone then
+                self:button("Upload from your phone", m.pad * 3, m.h - S(72), m.w - 6 * m.pad, S(50),
+                    function() self:fromPhone() end, "filled")
+            end
+            return
+        end
+        if phone then
+            self:button("Upload from your phone", m.pad, y + S(10), m.w - 2 * m.pad, S(46), function() self:fromPhone() end)
+            y = y + S(62)
         end
         self:text("Choose a backup", m.pad, y + S(8), m.w, { size = 13, bold = true, color = Kit.DARK })
         y = y + S(34)
@@ -124,6 +136,20 @@ function BackupScreen:merge(restored)
     end
     app:save()
     return added, updated
+end
+
+-- "Upload from your phone" (ui/backup_phone.lua): shown when the build has a
+-- backup drop server (buildconfig backup_url, or next to login_url).
+function BackupScreen:phoneAvailable()
+    if self.phone_url == nil then
+        local ok, PB = pcall(dofile, self.app.HERE .. "phonebackup.lua")
+        self.phone_url = ok and PB.url(self.app.HERE) or false
+    end
+    return self.phone_url ~= false
+end
+
+function BackupScreen:fromPhone()
+    self.app:open("backup_phone", { on_file = function(path) self:restore(path) end })
 end
 
 function BackupScreen:restore(path)
