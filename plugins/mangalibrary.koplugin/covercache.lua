@@ -416,4 +416,21 @@ function Cache:stop()
 end
 
 Cache.image_type = image_type
+-- Library covers of manga that left the library: keep/ only holds the
+-- covers `wanted` lists (urls and "entry:" ids). Returns files removed.
+Cache.key = function(id) return key(id) end -- file name (without extension) for a cover id
+
+function Cache:pruneKept(wanted)
+    local names = {}
+    for _, id in ipairs(wanted) do
+        if type(id) == "string" then names[key(id)] = true end
+    end
+    local removed = 0
+    for name in lfs.dir(self.keep_dir) do
+        local base = name:match("^([0-9a-f]+)%.[a-z]+$")
+        if base and not names[base] and os.remove(self.keep_dir .. "/" .. name) then removed = removed + 1 end
+    end
+    return removed
+end
+
 return Cache

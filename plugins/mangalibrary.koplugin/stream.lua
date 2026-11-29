@@ -207,6 +207,7 @@ function Stream.removePreview(path)
     if type(path) ~= "string" or not path:find("/mangalibrary-stream/", 1, true) then return end
     os.remove(path)
     os.remove(path .. ".part")
+    pcall(function() require("readhistory"):removeItemByPath(path) end)
     local sdr = path:gsub("%.cbz$", ".sdr")
     if lfs.attributes(sdr, "mode") == "directory" then
         pcall(function() require("ffi/util").purgeDir(sdr) end)

@@ -10,7 +10,7 @@ import zipfile
 repo = Path(__file__).resolve().parents[2]
 runtime = Path(sys.argv[1]).resolve()
 env = dict(os.environ, MANGA_REPO=str(repo), SDL_VIDEODRIVER="dummy")
-for name in ("sources", "catalog", "suwayomi", "anilist", "tokenfile", "trackers", "trackers_anilist", "trackers_mal", "trackers_kitsu", "trackers_mangaupdates", "trackers_optional", "libraryfile", "download_validation", "volume", "volume_queue", "http", "grid", "queue", "reader", "reader_native", "koreaderaccess", "backup", "sync", "configimport", "logreport", "extension_repo", "ui", "launch"):
+for name in ("sources", "catalog", "suwayomi", "anilist", "tokenfile", "trackers", "trackers_anilist", "trackers_mal", "trackers_kitsu", "trackers_mangaupdates", "trackers_optional", "libraryfile", "download_validation", "volume", "volume_queue", "http", "grid", "queue", "reader", "reader_native", "koreaderaccess", "backup", "sync", "configimport", "logreport", "extension_repo", "ui", "storage_prune", "launch"):
     print(f"[tests] {name}", flush=True)
     # Each subprocess has its own module cache; HTTP mocks cannot leak into UI.
     script = repo / f"tools/manga-tests/{name}.lua"

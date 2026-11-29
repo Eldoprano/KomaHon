@@ -98,6 +98,7 @@ function App:init()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
     end)
     self.covers.backfill = function(limit) return self:missingCovers(limit) end
+    UIManager:scheduleIn(60, function() pcall(self.pruneCovers, self) end)
     self:applyColorCovers()
     self.covers.busy = function() return Async.running > 0 or (self.queue and self.queue.worker ~= nil) end
     self.queue = Queue.new{
@@ -115,6 +116,7 @@ function App:init()
     end
     self.queue.on_entry = function(entry) self:save(entry) end
     self.queue.is_online = function() return self:isOnline() end
+    pcall(self.pruneStorage, self) -- after the queue: its manga are kept
     self.queue:start()
 end
 
@@ -552,6 +554,74 @@ function App:keepDownload(entry, chapter_id)
     return true
 end
 
+-- Delete a chapter file and what KOReader keeps for it: the .sdr sidecar
+-- folder (last page, settings), its History entry, and the manga's folder
+-- once it is empty. Returns true when the file itself was removed.
+function App.removeChapterFile(path)
+    local ok = os.remove(path) and true or false
+    local sdr = path:gsub("%.[^./]+$", "") .. ".sdr"
+    if lfs.attributes(sdr, "mode") == "directory" then
+        pcall(function() require("ffi/util").purgeDir(sdr) end)
+    end
+    pcall(function() require("readhistory"):removeItemByPath(path) end)
+    -- The manga's folder goes once empty (never the download folder itself).
+    local folder = path:match("^(.*)/[^/]+$")
+    local app = package.loaded["mangalibrary.app_instance"]
+    local root = app and app.settings and app:downloadDir()
+    if folder and root and folder ~= root and folder ~= root:gsub("/$", "") then lfs.rmdir(folder) end
+    return ok
+end
+
+-- Keep the settings folder from growing with everything ever browsed, like
+-- Mihon's "clear database": a manga that is not in the library and has
+-- nothing of the reader's (downloads, read marks, history, trackers,
+-- bookmarks, categories) is forgotten. Opening it again fetches it again.
+-- Also drops "read online" previews left by a crash. Runs at start-up.
+function App:pruneStorage()
+    local function empty(t) return type(t) ~= "table" or next(t) == nil end
+    local queued = {}
+    for _, item in ipairs(self.queue and self.queue.items or {}) do
+        if item.manga and item.source_id then queued[App.key(item.source_id, item.manga.id)] = true end
+    end
+    local forgotten = 0
+    for key, entry in pairs(self.library) do
+        if not entry.favorite and not queued[key] and empty(entry.downloads) and empty(entry.read)
+            and entry.history == nil and empty(entry.trackers) and empty(entry.bookmarks)
+            and empty(entry.categories) and not entry.mihon then
+            self.library[key] = nil
+            self.dirty_keys = self.dirty_keys or {}
+            self.dirty_keys[key] = true
+            forgotten = forgotten + 1
+        end
+    end
+    if forgotten > 0 then
+        logger.info("mangalibrary: forgot", forgotten, "browsed manga that are not in the library")
+        self:_scheduleFlush()
+    end
+    local dir = DataStorage:getDataDir() .. "/cache/mangalibrary-stream"
+    if lfs.attributes(dir, "mode") == "directory" then
+        local Stream = dofile(HERE .. "stream.lua")
+        for name in lfs.dir(dir) do
+            if name:match("%.cbz$") or name:match("%.part$") then Stream.removePreview(dir .. "/" .. name) end
+        end
+    end
+end
+
+-- Covers in keep/ for manga no longer in the library.
+function App:pruneCovers()
+    local wanted = {}
+    for key, entry in pairs(self.library) do
+        if entry.favorite and entry.manga then
+            wanted[#wanted + 1] = entry.manga.cover_url
+            wanted[#wanted + 1] = "entry:" .. key
+        end
+    end
+    -- Nothing in the library (not loaded, or a fresh start): touch nothing.
+    if #wanted == 0 then return end
+    local removed = self.covers:pruneKept(wanted)
+    if removed > 0 then logger.info("mangalibrary: removed", removed, "covers of manga no longer in the library") end
+end
+
 -- Remove chapters read online whose day is over (never the open one).
 function App:pruneTemporary()
     local t = os.time()
@@ -560,7 +630,7 @@ function App:pruneTemporary()
         for id, record in pairs(entry.downloads or {}) do
             if type(record) == "table" and record.temporary and (tonumber(record.expires) or 0) < t
                 and not (self.reading and self.reading.key == key and self.reading.chapter_id == id) then
-                if record.path then os.remove(record.path) end
+                if record.path then App.removeChapterFile(record.path) end
                 entry.downloads[id] = nil
                 changed = true
             end
@@ -687,7 +757,7 @@ function App:deleteDownloads(entry, ids, quiet)
         id = tostring(id)
         local record = entry.downloads and entry.downloads[id]
         if record and record.path and not record.volume_member then
-            if os.remove(record.path) then removed = removed + 1 end
+            if App.removeChapterFile(record.path) then removed = removed + 1 end
             entry.downloads[id] = nil
         end
     end
