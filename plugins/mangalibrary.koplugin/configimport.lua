@@ -388,11 +388,20 @@ end
 --   Bangumi: username = user name, password = access token, token as Kitsu
 --   MangaUpdates: username = uid, password = session token, no token pref
 local function mihon_tracker(id, p, mihon_id)
+    -- Current Mihon keys carry the __PRIVATE_ prefix; installs that started
+    -- on older Tachiyomi versions can still hold the unprefixed ones (seen in
+    -- a real TachiyomiSY sync upload: private token "null", login unprefixed).
+    local function pref(name)
+        local v = p["__PRIVATE_" .. name]
+        if v == nil or v == "" or v == "null" then v = p[name] end
+        if v == "null" then v = nil end
+        return v
+    end
     local prefix = "__PRIVATE_"
-    local user = trim(p[prefix .. "pref_mangasync_username_" .. mihon_id])
-    local pass = trim(p[prefix .. "pref_mangasync_password_" .. mihon_id])
-    local display = text(p[prefix .. "pref_mangasync_displayname_" .. mihon_id], 256)
-    local oauth = decode_json(p[prefix .. "track_token_" .. mihon_id]) or {}
+    local user = trim(pref("pref_mangasync_username_" .. mihon_id))
+    local pass = trim(pref("pref_mangasync_password_" .. mihon_id))
+    local display = text(pref("pref_mangasync_displayname_" .. mihon_id), 256)
+    local oauth = decode_json(pref("track_token_" .. mihon_id)) or {}
     if (not user or user == "") and (not pass or pass == "") and not oauth.access_token then return nil end
     if p[prefix .. "pref_tracker_auth_expired_" .. mihon_id] == true then
         return nil, "login had expired on the phone"

@@ -245,6 +245,15 @@ check(pub.config.syncyomi and not pub.config.trackers and contains(pub.warnings,
 local komikku = CI.fromMihonPreferences({ count = 2, app = { connection_sync_client_host = "https://k.example.org",
     connection_sync_client_api_key = API_KEY } })
 check(komikku.syncyomi.url == "https://k.example.org" and komikku.syncyomi.api_key == API_KEY, "Komikku keys")
+-- Older installs (seen in a real TachiyomiSY upload): the private token is
+-- the string "null" and the MyAnimeList login sits under unprefixed keys.
+local legacy = CI.fromMihonPreferences({ count = 3, app = {
+    __PRIVATE_track_token_1 = "null", __PRIVATE_pref_tracker_auth_expired_1 = false,
+    track_token_1 = '{"refresh_token":"refresh-0123456789abcdef","access_token":"access-0123456789abcdef","token_type":"Bearer","created_at":'
+        .. os.time() .. ',"expires_in":2678400}',
+    pref_mangasync_username_1 = "someone" } })
+check(legacy.trackers and legacy.trackers.mal and legacy.trackers.mal.token == "access-0123456789abcdef"
+    and legacy.trackers.mal.refresh_token == "refresh-0123456789abcdef", "legacy unprefixed MyAnimeList login")
 progress("PASS Mihon backup settings extraction")
 
 -- --------------------------------------------------------- app + UI flow
