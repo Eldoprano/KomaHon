@@ -3,4 +3,3 @@ experimental:menu_main_15505_label:KomaHon
 experimental:menu_main_15505_icon:/mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/kobo/nickel_manga.png
 experimental:menu_main_15505_icon_active:/mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/kobo/nickel_manga.png
 menu_item:main:KomaHon:cmd_spawn:quiet:exec /bin/sh /mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/launcher.sh
-menu_item:main:Import downloaded manga into Kobo:nickel_misc:rescan_books

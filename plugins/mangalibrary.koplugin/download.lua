@@ -122,10 +122,24 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
     if lfs.attributes(final, "mode") == "file" then return final end
     mkdirs(working)
     local entries, total_bytes = {}, 0
-    for i, page in ipairs(pages) do
+    -- Pages come in order, except that reading online can ask for a page
+    -- further on (Stream writes its number to .want): that page comes next,
+    -- then the ones after it, then whatever is left before it.
+    local done, done_count, cursor = {}, 0, 1
+    local want_path = working .. "/.want"
+    local function next_index()
+        local want = tonumber((read_small(want_path) or ""):match("%d+"))
+        if want and want >= 1 and want <= #pages and not done[want] then cursor = want end
+        for n = cursor, #pages do if not done[n] then return n end end
+        for n = 1, #pages do if not done[n] then return n end end
+    end
+    while true do
+        local i = next_index()
+        if not i then break end
+        local page = pages[i]
         guard()
         assert(type(page) == "table" and type(page.url) == "string" and page.url ~= "", "Invalid chapter page")
-        signal(progress_cb, i - 1, #pages, "Checking page " .. i)
+        signal(progress_cb, done_count, #pages, "Checking page " .. i)
         local path = working .. "/" .. string.format("%04d", i)
         local checkpoint = read_small(path .. ".ok")
         local identity = hash(page.url) .. hash(page.url:reverse())
@@ -141,7 +155,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         end
         if not valid then
             guard()
-            signal(progress_cb, i - 1, #pages, "Downloading page " .. i)
+            signal(progress_cb, done_count, #pages, "Downloading page " .. i)
             os.remove(path .. ".ok")
             os.remove(path .. ".part")
             local ok, err = pcall(function()
@@ -157,7 +171,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
                         http:download(url, path .. ".part", page.headers, Download.MAX_PAGE_BYTES,
                             function(next_attempt, max_attempts, delay, reason)
                                 guard()
-                                signal(progress_cb, i - 1, #pages,
+                                signal(progress_cb, done_count, #pages,
                                     string.format("Page %d: retry %d/%d in %ds (%s)",
                                         i, next_attempt, max_attempts, delay, tostring(reason)))
                             end, { allow_http = page.allow_http == true })
@@ -167,7 +181,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
                     if got then last_err = nil; break end
                     last_err = why
                     if attempt < #urls then
-                        signal(progress_cb, i - 1, #pages, string.format("Page %d: trying mirror %d", i, attempt + 1))
+                        signal(progress_cb, done_count, #pages, string.format("Page %d: trying mirror %d", i, attempt + 1))
                     end
                 end
                 if last_err then error(last_err, 0) end
@@ -183,11 +197,12 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         end
         total_bytes = total_bytes + size
         assert(total_bytes <= Download.MAX_CHAPTER_BYTES, "Chapter exceeds the 512 MiB limit")
-        entries[#entries + 1] = {
+        entries[i] = {
             path = path, name = string.format("%04d.%s", i, extension),
             size = size, crc = crc, max_bytes = Download.MAX_PAGE_BYTES,
         }
-        signal(progress_cb, i, #pages, valid and "Resumed verified page" or "Page saved")
+        done[i], done_count, cursor = true, done_count + 1, i + 1
+        signal(progress_cb, done_count, #pages, valid and "Resumed verified page" or "Page saved")
     end
     local ok, err = pcall(function()
         Zip.write(final .. ".part", entries, function(done, total)
@@ -204,6 +219,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         os.remove(entry.path)
         os.remove(entry.path .. ".ok")
     end
+    os.remove(want_path)
     lfs.rmdir(working)
     signal(nil, #pages, #pages, "Saved " .. final)
     return final

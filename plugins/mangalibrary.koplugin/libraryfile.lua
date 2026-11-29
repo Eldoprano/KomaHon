@@ -1,4 +1,4 @@
--- Stable, human-readable Nickel library paths. Never rename a published CBZ.
+-- Stable, human-readable paths for downloaded chapter CBZs. Never rename a published CBZ.
 local lfs_ok, lfs = pcall(require, "libs/libkoreader-lfs")
 if not lfs_ok then lfs = require("lfs") end
 local module_dir = debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])") or "./"
@@ -133,32 +133,6 @@ function LibraryFile.plan(root, source_id, manga, chapter)
     assert(name, "Too many chapters with the same title")
     atomic(index_path, index .. chapter_id .. "\t" .. hex(name) .. "\n")
     return folder .. "/" .. name, folder
-end
-
--- Nickel records reading progress against the CBZ's full path. This is a
--- read-only hint, never proof of having finished a different edition.
-function LibraryFile.nickelStatus(path, db_path)
-    assert(type(path) == "string" and path:sub(1, 1) == "/")
-    db_path = db_path or "/mnt/onboard/.kobo/KoboReader.sqlite"
-    if not lfs.attributes(db_path, "mode") then return nil, "Nickel database unavailable" end
-    local ok, result = pcall(function()
-        local SQ3 = require("lua-ljsqlite3/init")
-        local conn = SQ3.open(db_path, "ro")
-        local query_ok, row = pcall(function()
-            local stmt = conn:prepare([[SELECT ReadStatus, ___PercentRead, DateLastRead
-                FROM content WHERE ContentID = ? AND MimeType = 'application/x-cbz' LIMIT 1]])
-            local value = stmt:bind("file://" .. path):step()
-            stmt:close()
-            return value
-        end)
-        conn:close()
-        if not query_ok then error(row) end
-        if not row then return { indexed = false } end
-        return { indexed = true, read_status = tonumber(row[1]) or 0,
-            percent_read = tonumber(row[2]) or 0, date_last_read = row[3] }
-    end)
-    if not ok then return nil, tostring(result) end
-    return result
 end
 
 return LibraryFile

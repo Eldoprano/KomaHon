@@ -570,29 +570,6 @@ function MangaScreen:downloadMenu()
         end },
         { text = "Unread", callback = function() q(self:unreadChapters(math.huge)) end },
         { text = "All", callback = function() q(self.entry.chapters or {}) end },
-        { text = "Kobo volume (one CBZ for Kobo's reader)…", enabled = app.queue.enqueueVolume ~= nil,
-          callback = function() self:volumeMenu() end },
-    })
-end
-
-function MangaScreen:volumeMenu()
-    local app = self.app
-    local function queue(n)
-        local source = app.sources[self.entry.source]
-        if not source then return app:toast("Source not installed") end
-        local chapters = app.sortChapters(self.entry.chapters or {}, false)
-        local selected = app.queue:selectVolume(source, self.entry.manga, chapters, self.entry, n)
-        if #selected == 0 then return app:toast("No ungrouped chapters remain for another volume.") end
-        app:confirm(string.format("Build one CBZ from %s to %s (%d chapters)?\nKobo's own reader can then open it from My Books after \"Import manga\".",
-            selected[1].title or "?", selected[#selected].title or "?", #selected), "Queue volume", function()
-            app.queue:enqueueVolume(source, self.entry.manga, chapters, self.entry, n)
-            app:toast("Volume queued")
-        end)
-    end
-    app:menu("Chapters per volume", {
-        { text = "5", callback = function() queue(5) end },
-        { text = "10", callback = function() queue(10) end },
-        { text = "20", callback = function() queue(20) end },
     })
 end
 

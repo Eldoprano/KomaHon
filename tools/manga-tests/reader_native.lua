@@ -6,18 +6,12 @@ require("document/canvascontext"):init(require("device"))
 require("ui/bidi").setup("en")
 local UIManager = require("ui/uimanager")
 local Reader = dofile(root .. "/plugins/mangalibrary.koplugin/reader.lua")
-local Zip = dofile(root .. "/plugins/mangalibrary.koplugin/zip.lua")
-local Volume = dofile(root .. "/plugins/mangalibrary.koplugin/volume.lua")
 local lfs = require("libs/libkoreader-lfs")
 local source = root .. "/resources/koreader.png"
 local dir = os.tmpname() .. "-mangalibrary-reader-native"
 assert(lfs.mkdir(dir))
-local chapter1, chapter2 = dir .. "/Chapter 1.cbz", dir .. "/Chapter 2.cbz"
-Zip.write(chapter1, { { name = "0001.png", path = source } })
-Zip.write(chapter2, { { name = "0001.png", path = source },
-    { name = "0002.png", path = source } })
-local path = Volume.build({ { path = chapter1, label = "Chapter 1" },
-    { path = chapter2, label = "Chapter 2" } }).path
+local path = dofile(root .. "/tools/manga-tests/legacy_volume.lua")(root, dir .. "/Volume 01 - Chapters 1-2.cbz",
+    { { "Chapter 1", 1 }, { "Chapter 2", 2 } }, source)
 assert(Reader.open(path, "Chapter 2"))
 local ready = false
 UIManager:scheduleIn(2, function()

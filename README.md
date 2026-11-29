@@ -72,8 +72,7 @@ grayscale like its screen
   optional AVIF-to-JPEG converter. See [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md).
 - **Offline-first**: Wi-Fi is only requested when something needs it;
   downloaded chapters open without a network; the queue waits for Wi-Fi.
-- **Kobo**: NickelMenu entry and home button; *Kobo volume* merges chapters
-  into one CBZ for Kobo's own reader.
+- **Kobo**: NickelMenu entry and home button.
 
 ## Install on a Kobo
 
@@ -182,9 +181,7 @@ settings stay on the Kobo.
    library, and tap a chapter to read it.
 
 To leave, use **More → KOReader file browser**, then KOReader's menu
-(**☰ → Exit**) to get back to the Kobo's home screen. Downloaded chapters are
-also normal CBZ files: **Import downloaded manga into Kobo** in the same
-NickelMenu menu adds them to the Kobo's own library.
+(**☰ → Exit**) to get back to the Kobo's home screen.
 
 **Other KOReader devices** (Kindle, PocketBook, Android): copy
 `plugins/mangalibrary.koplugin` into KOReader's `plugins/` folder and restart

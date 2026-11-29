@@ -116,6 +116,7 @@ function ReaderMenu:build()
     local items = {
         { icon = "book", label = self.mode_label or "Mode", name = "mode" },
         { icon = "flip", label = self.fit_label or "Fit", name = "fit" },
+        { icon = "grid", label = "Pages", name = "pages" },
         { icon = "refresh", label = "Rotate", name = "rotate" },
         { icon = "settings", label = "More", name = "more" },
     }

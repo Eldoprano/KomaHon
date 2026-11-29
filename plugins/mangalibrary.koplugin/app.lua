@@ -20,7 +20,6 @@ local Async = dofile(HERE .. "async.lua")
 local CoverCache = dofile(HERE .. "covercache.lua")
 local Stream = dofile(HERE .. "stream.lua")
 local Queue = dofile(HERE .. "queue.lua")
-local LibraryFile = dofile(HERE .. "libraryfile.lua")
 local Extensions = dofile(HERE .. "extensions.lua")
 
 local App = {}
@@ -99,6 +98,7 @@ function App:init()
     end)
     self.covers.backfill = function(limit) return self:missingCovers(limit) end
     UIManager:scheduleIn(60, function() pcall(self.pruneCovers, self) end)
+    UIManager:scheduleIn(180, function() pcall(self.pruneWorkingDirs, self) end)
     self:applyColorCovers()
     self.covers.busy = function() return Async.running > 0 or (self.queue and self.queue.worker ~= nil) end
     self.queue = Queue.new{
@@ -616,6 +616,52 @@ function App:pruneStorage()
     end
 end
 
+-- Page checkpoints (".<chapter>.pages" folders) of downloads that were
+-- cancelled or dropped from the queue and never finished stay on the card.
+-- Remove those untouched for 3 days that no queued job still needs. Runs
+-- in a background job (walks the download folder).
+function App:pruneWorkingDirs()
+    local Download = dofile(HERE .. "download.lua")
+    local root = self:downloadDir():gsub("/+$", "")
+    local needed = {}
+    for _, item in ipairs(self.queue and self.queue.items or {}) do
+        if item.status ~= "done" and item.manga and item.chapter and item.source_id then
+            local ok, _, _, working = pcall(Download.paths, root, item.source_id, item.manga, item.chapter)
+            if ok and working then needed[working] = true end
+        end
+    end
+    local cutoff = os.time() - 3 * 86400
+    self:job(function()
+        local removed = 0
+        local function sweep(dir, depth)
+            local ok, iter, state = pcall(lfs.dir, dir)
+            if not ok then return end
+            for name in iter, state do
+                if name ~= "." and name ~= ".." then
+                    local path = dir .. "/" .. name
+                    local attr = lfs.attributes(path)
+                    if attr and attr.mode == "directory" then
+                        if name:match("^%..+%.pages$") then
+                            if not needed[path] and (attr.modification or 0) < cutoff then
+                                for f in lfs.dir(path) do
+                                    if f ~= "." and f ~= ".." then os.remove(path .. "/" .. f) end
+                                end
+                                if lfs.rmdir(path) then removed = removed + 1 end
+                            end
+                        elseif depth < 3 and name:sub(1, 1) ~= "." then
+                            sweep(path, depth + 1)
+                        end
+                    end
+                end
+            end
+        end
+        sweep(root, 1)
+        return removed
+    end, function(removed)
+        if (removed or 0) > 0 then logger.info("mangalibrary: removed", removed, "abandoned partial downloads") end
+    end, function() end)
+end
+
 -- Covers in keep/ for manga no longer in the library.
 function App:pruneCovers()
     local wanted = {}
@@ -675,19 +721,6 @@ function App.sortChapters(chapters, desc)
         for _, row in ipairs(rows) do out[#out + 1] = row.c end
     end
     return out
-end
-
--- Kobo Nickel may have marked an imported CBZ as finished.
-function App:refreshNickelStatus(entry)
-    if not Device:isKobo() then return end
-    entry.read = entry.read or {}
-    for id, record in pairs(entry.downloads or {}) do
-        local manual = entry.read_manual and entry.read_manual[id]
-        if manual == nil and record.path and not record.volume_member then
-            local status = LibraryFile.nickelStatus(record.path)
-            if status and status.indexed and status.read_status == 2 then entry.read[id] = true end
-        end
-    end
 end
 
 function App:markRead(entry, ids, value, opts)
@@ -1424,7 +1457,7 @@ end
 function App:jobFor(entry, chapter_id)
     local key = App.key(entry.source, entry.manga.id) .. ":" .. tostring(chapter_id)
     for _, job in ipairs(self.queue:list()) do
-        if job.kind ~= "volume" and job.chapter and job.source_id == entry.source
+        if job.chapter and job.source_id == entry.source
             and tostring(job.manga.id) == tostring(entry.manga.id)
             and tostring(job.chapter.id) == tostring(chapter_id) then
             return job

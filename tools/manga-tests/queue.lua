@@ -116,6 +116,24 @@ assert(#reopened:list() == 2 and reopened:list()[1].status == "queued"
 assert(library["example:m1"].downloads.c2.path == output .. ".c2",
     "clearing history preserves downloaded manga")
 
+-- A queue saved by an older version may hold "volume" jobs (merging chapters
+-- for Kobo's own reader). They are dropped at load; chapter jobs stay.
+local old_path = settings_path .. ".oldvolume"
+local old_settings = LuaSettings:open(old_path)
+old_settings:saveSetting("download_queue", {
+    { id = "9", kind = "volume", key = "volume:9", source_id = "example", manga = manga,
+      members = { chapters[1] }, status = "queued", done = 0, total = 0 },
+    { id = "10", key = "example:m1:c1", source_id = "example", manga = manga,
+      chapter = chapters[4], status = "queued", done = 0, total = 0 },
+})
+old_settings:flush()
+local legacy = Queue.new{
+    settings = LuaSettings:open(old_path), library = {}, sources = { example = source },
+    download = download, http_factory = function() return {} end,
+}
+assert(#legacy:list() == 1 and legacy:list()[1].chapter.id == "c1", "old volume jobs dropped at load")
+os.remove(old_path)
+
 for _, path in ipairs({ settings_path, settings_path .. ".old", settings_path .. ".attempt",
     output .. ".c2", output .. ".c3" }) do os.remove(path) end
 print("Queue checks passed: order, dedupe, live UI, checkpoints, failure, retry, persistence, idle")

@@ -37,10 +37,4 @@ local reserved = LibraryFile.plan(root, "weebcentral", manga,
     { id = "chapter:d", title = "Chapter 2", number = 2 })
 check(reserved ~= blocked, "Unknown existing archive is never overwritten")
 
-local db = repo .. "/dist/kobo-manga/device-backup-2026-09-26/KoboReader.sqlite"
-local status, err = LibraryFile.nickelStatus("/mnt/sd/Chobits all.cbz", db)
-check(status and status.indexed and status.read_status == 1 and status.percent_read == 69,
-    "Read-only Nickel lookup matches the device backup: " .. tostring(err))
-local absent = LibraryFile.nickelStatus("/mnt/sd/does-not-exist.cbz", db)
-check(absent and not absent.indexed, "Unindexed files stay unknown")
 print("libraryfile: " .. count .. " checks passed")

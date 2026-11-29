@@ -6,14 +6,11 @@ local lfs = require("libs/libkoreader-lfs")
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Download = dofile(HERE .. "download.lua")
-local Volume = dofile(HERE .. "volume.lua")
-local LibraryFile = dofile(HERE .. "libraryfile.lua")
 
 local Queue = {}
 Queue.__index = Queue
 Queue.MAX_ITEMS = 300
 Queue.MAX_NEXT = 20
-Queue.MAX_VOLUME_CHAPTERS = Volume.MAX_CHAPTERS
 Queue.MAX_SECONDS = Download.MAX_SECONDS + 120
 Queue.POLL_SECONDS = 0.5
 
@@ -110,11 +107,19 @@ function Queue.new(options)
     -- A process cannot survive KOReader restart in a controlled way. Its page
     -- checkpoints can, so interrupted work is queued for a fresh attempt.
     local changed = false
+    -- Volume jobs (merging chapters for Kobo's own reader) no longer exist;
+    -- drop any left in a saved queue. Their chapter downloads stay.
+    for index = #self.items, 1, -1 do
+        if self.items[index].kind == "volume" then
+            table.remove(self.items, index)
+            changed = true
+        end
+    end
     for _, item in ipairs(self.items) do
         if item.status == "downloading" then
             item.status, item.message = "queued", "Resuming after restart"
             changed = true
-        elseif item.status == "done" and item.kind ~= "volume" and item.chapter then
+        elseif item.status == "done" and item.chapter then
             local entry = self.library[item.source_id .. ":" .. tostring(item.manga.id)]
             local record = entry and entry.downloads and entry.downloads[tostring(item.chapter.id)]
             if record and record.volume_member and record.path and item.path ~= record.path
@@ -153,21 +158,6 @@ function Queue:clearFinished()
     return removed
 end
 
--- Report gaps in source chapter numbering before a volume starts downloading.
--- Fractional chapter labels (such as 1.5) do not imply missing chapters.
-function Queue.numberGaps(chapters)
-    local gaps = {}
-    for index = 2, #chapters do
-        local previous = tonumber(chapters[index - 1].number)
-        local current = tonumber(chapters[index].number)
-        if previous and current and previous % 1 == 0 and current % 1 == 0
-            and current > previous + 1 then
-            gaps[#gaps + 1] = { first = previous + 1, last = current - 1 }
-        end
-    end
-    return gaps
-end
-
 function Queue:hasPending()
     for _, item in ipairs(self.items) do
         if item.status == "queued" or item.status == "downloading" then return true end
@@ -177,110 +167,6 @@ end
 
 function Queue:activeCount()
     return self.worker and 1 or 0
-end
-
-local function is_volume_path(path)
-    return type(path) == "string" and path:match("/Volume %d+ %- [^/]+%.cbz$") ~= nil
-end
-
-local function belongs(item, source, manga)
-    return item.source_id == source.id and item.manga
-        and tostring(item.manga.id) == tostring(manga.id)
-end
-
--- A volume reserves exact chapter IDs before any network work. Repeated taps
--- therefore reserve the following group rather than building duplicates.
-function Queue:selectVolume(source, manga, chapters, entry, count)
-    assert(source and source.id and manga and manga.id and type(chapters) == "table",
-        "Source, manga and chapters are required")
-    count = tonumber(count)
-    assert(count and count == math.floor(count) and count >= 1
-        and count <= Queue.MAX_VOLUME_CHAPTERS,
-        "Choose 1 to " .. Queue.MAX_VOLUME_CHAPTERS .. " chapters per volume")
-    local reserved = {}
-    for _, item in ipairs(self.items) do
-        if item.kind == "volume" and item.status ~= "cancelled"
-            and belongs(item, source, manga) then
-            for _, member in ipairs(item.members or {}) do
-                reserved[tostring(member.id)] = true
-            end
-        end
-    end
-    local downloads = entry and entry.downloads or {}
-    local selected, seen = {}, {}
-    for _, row in ipairs(sort_chapters(chapters)) do
-        local chapter = row.chapter
-        local id = chapter.id and tostring(chapter.id)
-        local record = id and downloads and downloads[id]
-        local already_grouped = record and (record.volume_member or is_volume_path(record.path))
-        -- A read chapter with no saved CBZ need not be fetched again; a saved
-        -- chapter can still join a volume without changing its Nickel record.
-        local read_without_file = id and entry and entry.read and entry.read[id]
-            and not (record and record.path and lfs.attributes(record.path, "mode") == "file")
-        if id and not seen[id] and not reserved[id] and not already_grouped
-            and not read_without_file then
-            selected[#selected + 1] = chapter
-            seen[id] = true
-            if #selected >= count then break end
-        end
-    end
-    return selected
-end
-
-function Queue:enqueueVolume(source, manga, chapters, entry, count)
-    local selected = self:selectVolume(source, manga, chapters, entry, count)
-    if #selected == 0 then return nil, selected end
-    local downloads = entry and entry.downloads or {}
-    local needed = 1 -- the volume job itself
-    for _, chapter in ipairs(selected) do
-        local record = downloads and downloads[tostring(chapter.id)]
-        if not (record and record.path and lfs.attributes(record.path, "mode") == "file") then
-            local key = identity(source.id, manga.id, chapter.id)
-            local existing = false
-            for _, item in ipairs(self.items) do
-                if item.key == key then existing = true; break end
-            end
-            if not existing then needed = needed + 1 end
-        end
-    end
-    local removable = 0
-    for _, item in ipairs(self.items) do
-        if item.status == "done" or item.status == "cancelled" then removable = removable + 1 end
-    end
-    assert(#self.items - removable + needed <= Queue.MAX_ITEMS,
-        "Queue is full; finish or clear earlier jobs before adding a volume")
-    for _, chapter in ipairs(selected) do
-        local record = downloads and downloads[tostring(chapter.id)]
-        if not (record and record.path and lfs.attributes(record.path, "mode") == "file") then
-            self:enqueue(source, manga, chapter)
-        end
-    end
-    while #self.items >= Queue.MAX_ITEMS do
-        local removable
-        for index, previous in ipairs(self.items) do
-            if previous.status == "done" or previous.status == "cancelled" then
-                removable = index; break
-            end
-        end
-        assert(removable, "Queue is full; clear or finish earlier jobs first")
-        table.remove(self.items, removable)
-    end
-    self.sequence = self.sequence + 1
-    local members = {}
-    for _, chapter in ipairs(selected) do
-        members[#members + 1] = copy_fields(chapter, { "id", "title", "number", "url" })
-    end
-    local item = {
-        id = tostring(self.sequence), kind = "volume",
-        key = "volume:" .. tostring(self.sequence), source_id = source.id,
-        manga = copy_fields(manga, { "id", "title", "url" }),
-        members = members, status = "queued", done = 0, total = 0,
-        message = "Waiting for " .. #members .. " chapter(s)", error = nil,
-    }
-    self.items[#self.items + 1] = item
-    self:_save()
-    self:_schedule()
-    return item, selected
 end
 
 -- opts.temporary: "read online" download, removed again after
@@ -337,7 +223,7 @@ end
 function Queue:enqueueNextUnread(source, manga, chapters, entry, count)
     local pending = {}
     for _, item in ipairs(self.items) do
-        if item.kind ~= "volume" and item.chapter and
+        if item.chapter and
             (item.status == "queued" or item.status == "downloading"
             or (item.status == "done" and item.path and lfs.attributes(item.path, "mode") == "file")) then
             if item.source_id == source.id and tostring(item.manga.id) == tostring(manga.id) then
@@ -353,31 +239,6 @@ end
 function Queue:retry(id)
     for _, item in ipairs(self.items) do
         if item.id == tostring(id) and (item.status == "failed" or item.status == "cancelled") then
-            if item.kind == "volume" then
-                for _, member in ipairs(item.members or {}) do
-                    local entry = self.library[item.source_id .. ":" .. tostring(item.manga.id)]
-                    local record = entry and entry.downloads and entry.downloads[tostring(member.id)]
-                    local available = record and record.path
-                        and lfs.attributes(record.path, "mode") == "file"
-                    local key = identity(item.source_id, item.manga.id, member.id)
-                    local found = false
-                    for _, dependency in ipairs(self.items) do
-                        if dependency.key == key then
-                            found = true
-                            if not available and (dependency.status == "failed" or dependency.status == "cancelled"
-                                or (dependency.status == "done"
-                                    and (not dependency.path or lfs.attributes(dependency.path, "mode") ~= "file"))) then
-                                dependency.status, dependency.error, dependency.path = "queued", nil, nil
-                                dependency.message = "Retrying for volume"
-                            end
-                        end
-                    end
-                    if not found and not available then
-                        local source = self.sources[item.source_id]
-                        if source then self:enqueue(source, item.manga, member) end
-                    end
-                end
-            end
             item.status, item.error, item.message = "queued", nil, "Waiting to resume"
             self:_save()
             self:_schedule()
@@ -523,28 +384,6 @@ function Queue:_next()
     self.waiting_network = false
     for _, item in ipairs(self.items) do
         if item.status == "queued" then
-            if item.kind == "volume" then
-                local entry = self.library[item.source_id .. ":" .. tostring(item.manga.id)]
-                local downloads = entry and entry.downloads or {}
-                local missing
-                for _, member in ipairs(item.members or {}) do
-                    local record = downloads and downloads[tostring(member.id)]
-                    if not (record and record.path and lfs.attributes(record.path, "mode") == "file") then
-                        missing = member
-                        break
-                    end
-                end
-                if missing then
-                    item.status = "failed"
-                    item.error = "Chapter " .. compact(missing.title or missing.number or missing.id)
-                        .. " is missing. Retry this volume to resume its download."
-                    item.message = item.error
-                    self:_save()
-                else
-                    self:_spawnVolume(item, entry)
-                    return
-                end
-            else
             local source = self.sources[item.source_id]
             if not source or type(source.pages) ~= "function" then
                 item.status, item.error = "failed", "Source adapter is unavailable"
@@ -554,46 +393,8 @@ function Queue:_next()
                 self:_spawn(item, source)
                 return
             end
-            end
         end
     end
-end
-
-function Queue:_spawnVolume(item, entry)
-    local stamp = tostring(os.time()) .. "-" .. item.id
-    local base = (self.settings.file or "/tmp/mangalibrary") .. ".queue-" .. stamp
-    local progress_path, result_path = base .. ".progress", base .. ".result"
-    local selected = {}
-    for _, member in ipairs(item.members) do
-        local record = entry.downloads[tostring(member.id)]
-        selected[#selected + 1] = { path = record.path,
-            label = member.title or record.title or tostring(member.number or member.id) }
-    end
-    local pid, err = ffiutil.runInSubProcess(function()
-        local ok, result = pcall(Volume.build, selected, {
-            progress = function(done, total, name)
-                atomic(progress_path, tostring(done) .. "\t" .. tostring(total)
-                    .. "\nPacking " .. compact(name))
-                return true
-            end,
-        })
-        pcall(atomic, result_path, (ok and "OK\n" .. result.path or "ERR\n" .. tostring(result)))
-    end)
-    if not pid then
-        item.status, item.error = "failed", "Could not start volume worker: " .. compact(err)
-        item.message = item.error
-        self:_save()
-        self:_schedule()
-        return
-    end
-    item.status, item.done, item.total = "downloading", 0, 0
-    item.message, item.error = "Building volume", nil
-    self.worker = { item = item, pid = pid, progress = progress_path,
-        result = result_path, started = os.time(), last_progress = nil,
-        source_paths = selected }
-    UIManager:preventStandby()
-    self:_save()
-    self:_schedule()
 end
 
 function Queue:_spawn(item, source)
@@ -662,53 +463,21 @@ function Queue:_poll()
                 local key = item.source_id .. ":" .. tostring(item.manga.id)
                 local entry = self.library[key] or { source = item.source_id, manga = item.manga, downloads = {} }
                 entry.downloads = entry.downloads or {}
-                if item.kind == "volume" then
-                    for _, member in ipairs(item.members) do
-                        local record = entry.downloads[tostring(member.id)] or {}
-                        record.path, record.volume_member = path,
-                            member.title or record.title or tostring(member.number or member.id)
-                        record.title = record.title or member.title
-                        record.number = record.number or member.number
-                        entry.downloads[tostring(member.id)] = record
-                        local chapter_key = identity(item.source_id, item.manga.id, member.id)
-                        for _, previous in ipairs(self.items) do
-                            if previous.key == chapter_key and previous.status == "done" then
-                                previous.path, previous.message = path, "In volume"
-                            end
-                        end
-                    end
-                else
-                    entry.downloads[tostring(item.chapter.id)] = {
-                        path = path, title = item.chapter.title, number = item.chapter.number,
-                        temporary = item.temporary,
-                        expires = item.temporary and (os.time() + Queue.TEMPORARY_SECONDS) or nil,
-                    }
-                end
+                entry.downloads[tostring(item.chapter.id)] = {
+                    path = path, title = item.chapter.title, number = item.chapter.number,
+                    temporary = item.temporary,
+                    expires = item.temporary and (os.time() + Queue.TEMPORARY_SECONDS) or nil,
+                }
                 self.library[key] = entry
                 if self.on_entry then self.on_entry(entry) end
                 item.status, item.path = "done", path
-                item.message = item.kind == "volume" and "Volume ready; import manga on Kobo"
-                    or (item.temporary and "Read online; removed after a day" or "Downloaded")
-                if item.kind == "volume" then
-                    -- Persist the new library map before pruning temporary
-                    -- chapter files. Existing Nickel books are never removed.
-                    self:_save()
-                    for _, selected in ipairs(worker.source_paths or {}) do
-                        if selected.path ~= path then
-                            local status = LibraryFile.nickelStatus(selected.path)
-                            if status and status.indexed == false then os.remove(selected.path) end
-                        end
-                    end
-                end
+                item.message = item.temporary and "Read online; removed after a day" or "Downloaded"
             else
                 item.status, item.error = "failed", "Archive was not found after download"
                 item.message = item.error
             end
         else
             item.status, item.error = "failed", compact(result and result:sub(5) or "Worker stopped without a result")
-            if item.kind == "volume" then
-                item.error = item.error .. " Chapter files were kept; retry this volume."
-            end
             item.message = item.error
         end
     end

@@ -72,5 +72,28 @@ os.execute("mkdir -p '" .. sdir .. "'")
 touch(sdir .. "/deadbeef00000000.cbz")
 app:pruneStorage()
 check(lfs.attributes(sdir .. "/deadbeef00000000.cbz", "mode") == nil, "stray preview removed")
+-- Page checkpoints of a download nobody finished: gone after 3 days,
+-- unless a queued job still needs them.
+do
+    os.execute("mkdir -p '" .. tmp .. "/Manga/MangaDex/Old/.Chapter 9.pages' '" .. tmp .. "/Manga/MangaDex/Old/.Chapter 10.pages'")
+    touch(tmp .. "/Manga/MangaDex/Old/.Chapter 9.pages/0001")
+    local Download = dofile(root .. "/plugins/mangalibrary.koplugin/download.lua")
+    local manga, chapter = { id = "old", title = "Old" }, { id = "c10", title = "Chapter 10" }
+    local _, _, needed = Download.paths(tmp .. "/Manga", "mangadex", manga, chapter)
+    os.execute("mkdir -p '" .. needed .. "'")
+    app.queue.items = { { id = "q2", status = "failed", source_id = "mangadex", manga = manga, chapter = chapter } }
+    local old = os.time() - 4 * 86400
+    lfs.touch(tmp .. "/Manga/MangaDex/Old/.Chapter 9.pages", old, old)
+    lfs.touch(needed, old, old)
+    local Async = dofile(root .. "/plugins/mangalibrary.koplugin/async.lua")
+    app:pruneWorkingDirs()
+    local deadline = os.time() + 10
+    while Async.running > 0 and os.time() < deadline do
+        require("ffi/util").usleep(100000)
+        require("ui/uimanager"):_checkTasks()
+    end
+    check(lfs.attributes(tmp .. "/Manga/MangaDex/Old/.Chapter 9.pages", "mode") == nil, "abandoned checkpoints removed")
+    check(lfs.attributes(needed, "mode") == "directory", "checkpoints of a queued job kept")
+end
 print("storage prune: " .. checks .. " checks passed")
 os.exit(0)

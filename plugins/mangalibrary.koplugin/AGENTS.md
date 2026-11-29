@@ -16,7 +16,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `async.lua` | Background jobs in forked subprocesses (`Async.run`). |
 | `http.lua` | Bounded HTTPS transport with certificate and hostname checks (`cacert.pem`). See CONTRACT.md for the API. |
 | `queue.lua`, `download.lua`, `zip.lua` | Persistent download queue (one worker fork), page checkpoints, atomic CBZ writing. |
-| `volume.lua`, `libraryfile.lua` | *Kobo volume* CBZs and stable file paths for Kobo's own library. |
+| `libraryfile.lua` | Stable, readable chapter CBZ paths (`LibraryFile.plan`, used by `download.lua`). |
 | `covercache.lua` | Async cover downloads into `cache/mangalibrary-covers`. |
 | `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom). |
 | `extensions.lua` | Extension manager: bundled sources, catalog sources, Lua extension servers, Suwayomi. |

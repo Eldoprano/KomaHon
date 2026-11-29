@@ -3,19 +3,13 @@ G_reader_settings = require("luasettings"):open("/tmp/mangalibrary-reader-smoke-
 G_defaults = require("luadefaults"):open()
 local Device = require("device")
 local Reader = dofile(root .. "/plugins/mangalibrary.koplugin/reader.lua")
-local Zip = dofile(root .. "/plugins/mangalibrary.koplugin/zip.lua")
-local Volume = dofile(root .. "/plugins/mangalibrary.koplugin/volume.lua")
 local lfs = require("libs/libkoreader-lfs")
 
 local dir = os.tmpname() .. "-mangalibrary-reader"
 assert(lfs.mkdir(dir))
 local image = root .. "/resources/koreader.png"
-local ch1, ch2 = dir .. "/Chapter 1.cbz", dir .. "/Chapter 2.cbz"
-Zip.write(ch1, { { name = "0001.png", path = image } })
-Zip.write(ch2, { { name = "0001.png", path = image },
-    { name = "0002.png", path = image } })
-local volume = Volume.build({ { path = ch1, label = "Chapter 1" },
-    { path = ch2, label = "Chapter 2" } })
+local volume = { path = dofile(root .. "/tools/manga-tests/legacy_volume.lua")(root, dir .. "/Volume 01 - Chapters 1-2.cbz",
+    { { "Chapter 1", 1 }, { "Chapter 2", 2 } }, image) }
 assert(Reader.memberPage(volume.path, "Chapter 1") == 1)
 assert(Reader.memberPage(volume.path, "Chapter 2") == 2)
 assert(Reader.memberPage(volume.path, "Chapter 3") == nil)
@@ -63,4 +57,4 @@ assert(Reader.open(volume.path, "Chapter 2"))
 assert(jumped == 2)
 local bad, reason = Reader.open(dir .. "/missing.cbz")
 assert(not bad and reason:match("CBZ"))
-print("Reader smoke passed: volume chapter seek, page fit, Kobo tap/zoom zones, CBZ launch")
+print("Reader smoke passed: existing volume chapter seek, page fit, Kobo tap/zoom zones, CBZ launch")

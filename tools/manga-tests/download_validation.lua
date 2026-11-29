@@ -114,6 +114,34 @@ local one = run("same/title")
 local two = run("same?title")
 check(one ~= two, "Different chapter IDs do not collide after sanitisation")
 
+-- Reading online can ask for a page further on: it comes next, then the
+-- pages after it, then the ones skipped before it.
+do
+    local six = {}
+    for n = 1, 6 do six[n] = { url = "https://example.test/w" .. n .. ".png", headers = { Referer = "https://example.test/" } } end
+    local order = {}
+    local jumper = { payload = png, calls = 0 }
+    function jumper:download(url, path, headers, max_bytes, on_retry)
+        order[#order + 1] = tonumber(url:match("w(%d+)%.png"))
+        if #order == 1 then
+            -- After page 1 the reader asks for page 4.
+            local _, _, working = Download.paths(root, "source", manga, { id = "jump", title = "Jump" })
+            local f = assert(io.open(working .. "/.want", "w")); f:write("4\n"); f:close()
+        end
+        return http.download(setmetatable({ calls = 0, payload = png }, { __index = http }), url, path, headers, max_bytes, on_retry)
+    end
+    local seen = {}
+    local result = Download.run(jumper, "source", manga, { id = "jump", title = "Jump" }, six, root,
+        function(done, total, message)
+            if message == "Page saved" then seen[#seen + 1] = done end
+        end)
+    check(lfs.attributes(result, "mode") == "file", "jump-ahead chapter published")
+    os.remove(result) -- not one of the two-page archives download_zip.py checks
+    check(table.concat(order, ",") == "1,4,5,6,2,3", "wanted page next, then on, then the rest: " .. table.concat(order, ","))
+    check(table.concat(seen, ",") == "1,2,3,4,5,6", "progress counts pages done: " .. table.concat(seen, ","))
+    local _, _, working = Download.paths(root, "source", manga, { id = "jump", title = "Jump" })
+    check(lfs.attributes(working, "mode") == nil, "working folder (with .want) removed after publishing")
+end
 local manifest = assert(io.open(root .. "/archives.txt", "w"))
 for _, path in ipairs(archives) do manifest:write(path, "\n") end
 manifest:close()

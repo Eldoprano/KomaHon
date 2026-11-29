@@ -64,15 +64,7 @@ end
 
 function Downloads:jobRow(job, y, h)
     local m = self.m
-    local is_volume = job.kind == "volume"
-    local title
-    if is_volume then
-        local members = job.members or {}
-        local first, last = members[1] and members[1].title, members[#members] and members[#members].title
-        title = "Volume: " .. (first or "?") .. (first ~= last and (" – " .. (last or "?")) or "")
-    else
-        title = job.chapter and job.chapter.title or "Chapter"
-    end
+    local title = job.chapter and job.chapter.title or "Chapter"
     local x = m.pad
     local tw = m.w - 2 * m.pad - S(40)
     self:text(job.manga and job.manga.title or "Manga", x, y + S(6), tw, { size = 12, color = Kit.DARK })

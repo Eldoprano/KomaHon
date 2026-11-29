@@ -95,6 +95,29 @@ local function reconfigure(app, ui, entry)
 end
 
 -- The compact Mihon-style menu (centre tap) instead of KOReader's menus.
+-- All pages of the chapter as thumbnails (KOReader's page browser), four
+-- columns by default; tapping one goes there. Pages still downloading show
+-- the "still downloading" placeholder, and going to one just waits for it.
+function Reading.showPages(app, ui)
+    if not (ui and ui.thumbnail and ui.document) then return end
+    if G_reader_settings:hasNot("page_browser_nb_cols") then
+        G_reader_settings:saveSetting("page_browser_nb_cols", 4)
+        G_reader_settings:saveSetting("page_browser_nb_rows", 3)
+    end
+    local PageBrowserWidget = require("ui/widget/pagebrowserwidget")
+    local browser = PageBrowserWidget:new{ ui = ui }
+    local reading = app.reading
+    if reading then
+        reading.page_browser = browser
+        local onClose = browser.onClose
+        browser.onClose = function(w, ...)
+            if reading.page_browser == w then reading.page_browser = nil end
+            return onClose(w, ...)
+        end
+    end
+    UIManager:show(browser)
+end
+
 function Reading.showMenu(app, ui)
     local reading, entry = current(app, ui)
     if not reading then return ui.menu:onTapShowMenu() end
@@ -130,6 +153,7 @@ function Reading.showMenu(app, ui)
             app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width")
             reconfigure(app, ui, entry)
         end,
+        on_pages = function() Reading.showPages(app, ui) end,
         on_rotate = function() ReaderMenu.rotate() end,
         on_more = function() ui.menu:onShowMenu() end,
     }

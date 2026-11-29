@@ -52,6 +52,21 @@ function Stream.placeholder()
     return path
 end
 
+function Stream:isReady(i)
+    local page = self.working .. "/" .. string.format("%04d", i)
+    return lfs.attributes(page .. ".ok", "mode") == "file" and lfs.attributes(page, "mode") == "file"
+end
+
+-- Ask the download for this page next (download.lua reads .want).
+function Stream:want(page)
+    local path = self.working .. "/.want"
+    local f = io.open(path .. ".part", "w")
+    if not f then return end
+    f:write(tostring(page), "\n")
+    f:close()
+    os.rename(path .. ".part", path)
+end
+
 -- Pages 1..n that are checkpointed in the working folder, in order.
 function Stream:countReady()
     local n = 0
@@ -81,12 +96,16 @@ function Stream.new(app, entry, chapter, job)
     }, { __index = Stream })
 end
 
--- Write the preview with the first n real pages.
+-- Write the preview with every page that has arrived (the download can
+-- jump ahead to a page the reader asked for). `n` is ignored; kept for
+-- callers that still pass a count.
 function Stream:build(n)
     local entries, placeholder = {}, nil
+    local built, count = {}, 0
     for i = 1, self.total do
         local page = self.working .. "/" .. string.format("%04d", i)
-        if i <= n then
+        if self:isReady(i) then
+            built[i], count = true, count + 1
             local ext = Download.image_type(page, Stream.MAX_PAGE_BYTES)
             entries[i] = { path = page, name = string.format("%04d.%s", i, ext), max_bytes = Stream.MAX_PAGE_BYTES }
         else
@@ -96,7 +115,7 @@ function Stream:build(n)
     end
     Zip.write(self.path .. ".part", entries)
     assert(os.rename(self.path .. ".part", self.path))
-    self.built = n
+    self.built, self.built_set = count, built
 end
 
 -- Open the chapter from what has arrived so far. Returns true when it did.
@@ -135,6 +154,8 @@ function Stream:_reopen(ui, page, path)
     local app = self.app
     local reading = app.reading
     if not reading or reading.stream ~= self or not ui.document then self.reopening = false; return end
+    -- The page browser draws from the document about to be replaced.
+    if reading.page_browser then pcall(reading.page_browser.onClose, reading.page_browser) end
     reading.ready = false
     local Reading = dofile(HERE .. "reading.lua")
     local function after(new_ui)
@@ -156,20 +177,25 @@ function Stream:_reopen(ui, page, path)
     end
 end
 
+function Stream:shows(page)
+    return self.built_set and self.built_set[page] or false
+end
+
 -- The reader turned to `page`.
 function Stream:onPage(ui, page)
     if self.reopening then return end
     if self.final_ready then
         return self:reopen(ui, page, self.final_ready)
     end
-    if page <= self.built then return end
-    local n = self:countReady()
-    if n >= page then
-        local ok, err = pcall(self.build, self, n)
+    if self:shows(page) then return end
+    if self:isReady(page) then
+        local ok, err = pcall(self.build, self)
         if ok then return self:reopen(ui, page) end
         logger.warn("mangalibrary stream: rebuild failed:", err)
     end
+    -- Not here yet: fetch it next instead of after every page before it.
     self.waiting = page
+    self:want(page)
 end
 
 -- Queue progress for the streamed chapter.
@@ -179,7 +205,7 @@ function Stream:onJob(ui, job)
         self.final_ready = job.path
         -- Waiting on a placeholder: go now. Otherwise at the next page turn.
         local page = current_page(ui)
-        if self.waiting or (page and page > self.built) then
+        if self.waiting or (page and not self:shows(page)) then
             self.waiting = nil
             self:reopen(ui, page, job.path)
         end
@@ -192,14 +218,11 @@ function Stream:onJob(ui, job)
         end
         return
     end
-    if self.waiting then
-        local n = self:countReady()
-        if n >= self.waiting then
-            local page = self.waiting
-            self.waiting = nil
-            local ok, err = pcall(self.build, self, n)
-            if ok then self:reopen(ui, page) else logger.warn("mangalibrary stream: rebuild failed:", err) end
-        end
+    if self.waiting and self:isReady(self.waiting) then
+        local page = self.waiting
+        self.waiting = nil
+        local ok, err = pcall(self.build, self)
+        if ok then self:reopen(ui, page) else logger.warn("mangalibrary stream: rebuild failed:", err) end
     end
 end
 
