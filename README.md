@@ -22,7 +22,8 @@ KOReader runs, but nothing else has been tried yet.
 - **Using the same extension server from another app**:
   [EXTENSION-API.md](plugins/mangalibrary.koplugin/docs/EXTENSION-API.md).
 - **Tests and screenshot scenarios**: [`tools/manga-tests/`](tools/manga-tests/).
-- **Server setup** (Suwayomi units): [`tools/suwayomi-vps/`](tools/suwayomi-vps/).
+- **Server setup** (Suwayomi units, JPEG proxy, extension updater, the *Send logs*
+  endpoint): the separate komahon-backend repository.
 
 ## Branches
 

@@ -173,13 +173,14 @@ E-Hentai/ExHentai (source ids 6901/6902) and merged entries have no extension.
 
 Some sources only serve AVIF (Hitomi), which KOReader cannot decode. With
 `"avif_proxy": true` in the `suwayomi` settings, pages and covers go through
-`tools/suwayomi-vps/suwayomi-jpeg-proxy` (Caddy `handle_path /jpeg/*`),
+`suwayomi/suwayomi-jpeg-proxy` in komahon-backend (Caddy `handle_path /jpeg/*`),
 which turns AVIF into JPEG on the fly (~0.1 s a page) and passes everything
 else through; the direct URL stays as a fallback.
 
 ### Reference deployment (Debian VPS, 2 GB RAM)
 
-Unit files and the updater script are in `tools/suwayomi-vps/`.
+Unit files and the updater script are in `suwayomi/` of the komahon-backend
+repository.
 
 - `/opt/suwayomi`: release tarball with bundled JRE, Electron removed.
 - `suwayomi.service`: user `suwayomi`, data in `/var/lib/suwayomi/data`,

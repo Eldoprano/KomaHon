@@ -115,7 +115,7 @@ function Suwayomi.new(http, cfg)
     self.page_format = nonempty(cfg.page_format)
     self.include_nsfw = cfg.include_nsfw ~= false
     self.max_bytes = cfg.max_bytes or 16 * 1024 * 1024
-    -- avif_proxy: the server has tools/suwayomi-vps/suwayomi-jpeg-proxy
+    -- avif_proxy: the server has suwayomi-jpeg-proxy (komahon-backend)
     -- under /jpeg/ (AVIF pages, e.g. Hitomi, become JPEG for KOReader).
     self.avif_proxy = cfg.avif_proxy == true
     return self

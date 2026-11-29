@@ -19,7 +19,7 @@ names changed between server generations (see the end of this page).
 
 Setting up the server: [SUWAYOMI.md](../SUWAYOMI.md) (docker, reverse proxy,
 auth) and the reference deployment in [SYNC.md](../SYNC.md#reference-deployment-debian-vps-2-gb-ram)
-with the units in [`tools/suwayomi-vps/`](../../../tools/suwayomi-vps/).
+with the units in `suwayomi/` of the komahon-backend repository.
 
 ## 1. Suwayomi GraphQL
 
@@ -268,7 +268,7 @@ was only tested offline.
 
 Some sources serve only AVIF (Hitomi, for example). KOReader cannot decode
 it, and Suwayomi did not convert it in our tests.
-[`tools/suwayomi-vps/suwayomi-jpeg-proxy`](../../../tools/suwayomi-vps/suwayomi-jpeg-proxy)
+`suwayomi-jpeg-proxy` (komahon-backend, `suwayomi/`)
 is a small Python server for that:
 
 - Listens on `127.0.0.1:4568`, forwards to Suwayomi on `127.0.0.1:4567`.
@@ -296,7 +296,7 @@ true and keeps the direct URL as a fallback. Run it with
 
 ## 3. Automatic extension updates (optional)
 
-[`suwayomi-update-extensions`](../../../tools/suwayomi-vps/suwayomi-update-extensions)
+`suwayomi-update-extensions` (komahon-backend, `suwayomi/`)
 reads the Basic auth login from Suwayomi's `server.conf`, runs
 `fetchExtensions`, and calls `updateExtension(... patch:{update:true})` for
 each installed extension with `hasUpdate`. It prints one line per extension
@@ -307,11 +307,11 @@ every 6 hours (with up to 15 minutes random delay). Check it with
 `journalctl -u suwayomi-update-extensions`. Clients then always get current
 extensions without managing updates themselves.
 
-Install, assuming the paths used in the unit files:
+Install from a komahon-backend checkout, assuming the paths used in the unit files:
 
 ```sh
-sudo install -m 755 tools/suwayomi-vps/suwayomi-update-extensions /usr/local/bin/
-sudo install -m 644 tools/suwayomi-vps/suwayomi-update-extensions.{service,timer} /etc/systemd/system/
+sudo install -m 755 suwayomi/suwayomi-update-extensions /usr/local/bin/
+sudo install -m 644 suwayomi/suwayomi-update-extensions.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now suwayomi-update-extensions.timer
 ```
 

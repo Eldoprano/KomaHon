@@ -39,8 +39,9 @@ screen (`library`, `updates`, `history`, `browse`, `source`, `globalsearch`,
 Other places: `kobo/` (NickelMenu entry and icon), `launcher.sh` (sets
 `MANGA_LIBRARY_START=1`), `tools/manga-tests/` (tests and screenshot
 scenarios), `tools/build_extension_repo.py` (static extension server),
-`tools/suwayomi-vps/` (server units and scripts), `tools/package_manga.py`
-(Kobo archives).
+`tools/package_manga.py` (Kobo archives). Server-side pieces (Suwayomi
+units, JPEG proxy, extension updater, the *Send logs* endpoint) live in the
+separate komahon-backend repository.
 
 ## Running the tests
 
