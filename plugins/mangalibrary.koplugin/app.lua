@@ -817,6 +817,11 @@ end
 -- logreport.lua) and shows the code the server returns. Wi-Fi only when asked.
 function App:sendLogs()
     local LR = dofile(HERE .. "logreport.lua")
+    local url = LR.url(self)
+    if not url then
+        return self:message("This build has no log server.\n\nWhoever made it can set log_url in " ..
+            "buildconfig.local.lua (see buildconfig.lua in the plugin folder).")
+    end
     self:confirm("Send logs to the developer?\n\n" ..
         "Sends the end of KOReader's crash.log (up to " .. math.floor(LR.MAX_LOG / 1024) .. " KB), the app and " ..
         "KOReader versions, the device model, free memory and storage, and recent download errors.\n\n" ..
@@ -827,7 +832,7 @@ function App:sendLogs()
             -- Collect, redact and upload in the child: the log never sits in
             -- the UI process's memory.
             self:job(function(http)
-                return LR.upload(http, LR.collect(self))
+                return LR.upload(http, LR.collect(self), url)
             end, function(res)
                 self.settings:saveSetting("last_log_code", { code = res.code, time = os.time() })
                 self:saveSettings()
@@ -840,6 +845,11 @@ function App:sendLogs()
             end)
         end)
     end)
+end
+
+--- True when this build (or a setting) names a log server.
+function App:hasLogServer()
+    return dofile(HERE .. "logreport.lua").url(self) ~= nil
 end
 
 --- "KH-7Q4M · 29 Nov" for the last upload, or nil.

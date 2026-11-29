@@ -3,8 +3,9 @@
 -- code (KH-7Q4M) that the user passes on; only the server owner can read it.
 --
 --   local LR = dofile(HERE .. "logreport.lua")
+--   local url = LR.url(app)                 -- nil when this build has no log server
 --   local report = LR.collect(app)          -- { app, version, device, info, log }, already redacted
---   local res = LR.upload(http, report)     -- { code = "KH-7Q4M", expires = "..." }
+--   local res = LR.upload(http, report, url) -- { code = "KH-7Q4M", expires = "..." }
 --
 -- Redaction reuses what configimport.lua knows about secrets: every value
 -- CI.exportTable(app) would put in a settings export (SyncYomi API key,
@@ -16,10 +17,32 @@ local json = require("dkjson")
 local CI = dofile(HERE .. "configimport.lua")
 
 local LR = {}
-LR.URL = "https://le-doprano.myaddr.tools/api/hub/public/logs"
 LR.MAX_LOG = 512 * 1024
 LR.KEEP_DAYS = 30
 LR.MASK = CI.MASK
+
+-- ------------------------------------------------------------- config
+--- buildconfig.lua, overridden by buildconfig.local.lua when present.
+function LR.buildConfig()
+    local cfg = {}
+    for _, name in ipairs({ "buildconfig.lua", "buildconfig.local.lua" }) do
+        local ok, t = pcall(dofile, HERE .. name)
+        if ok and type(t) == "table" then for k, v in pairs(t) do cfg[k] = v end end
+    end
+    return cfg
+end
+
+local function https_url(v)
+    return type(v) == "string" and v:match("^https://[^%s/]+%.[^%s]+$") and v or nil
+end
+
+--- Upload address: $MANGA_LIBRARY_LOG_URL, then the `log_url` setting, then
+-- the build config. nil when none is set.
+function LR.url(app)
+    return https_url(os.getenv("MANGA_LIBRARY_LOG_URL"))
+        or https_url(app and app.settings and app.settings:readSetting("log_url"))
+        or https_url(LR.buildConfig().log_url)
+end
 
 -- ------------------------------------------------------------- reading
 --- Last `max` bytes of a file, starting at a line boundary. nil when missing.
@@ -261,8 +284,9 @@ end
 --- Upload a collected report. Returns { code, expires }. Raises a short
 -- user-facing message on failure.
 function LR.upload(http, report, url)
+    assert(https_url(url), "No log server is set up in this build")
     local raw = http:request({
-        url = url or os.getenv("MANGA_LIBRARY_LOG_URL") or LR.URL, method = "POST",
+        url = url, method = "POST",
         headers = { ["Content-Type"] = "application/json", Accept = "application/json" },
         body = json.encode(report), max_bytes = 64 * 1024, timeout = 90,
         ok_codes = { 200, 400, 413, 429, 503, 507 }, full = true,

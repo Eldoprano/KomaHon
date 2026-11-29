@@ -6,7 +6,8 @@
 --   cd ~/Projects/koreader-refs/runtime/lib/koreader
 --   MANGA_REPO=$REPO SDL_VIDEODRIVER=dummy ./luajit -lsetupkoenv $REPO/tools/manga-tests/logreport_live.lua $REPO
 --
--- MANGA_LIBRARY_LOG_URL overrides the endpoint.
+-- The endpoint comes from $MANGA_LIBRARY_LOG_URL or the plugin's
+-- buildconfig.local.lua (log_url).
 local root = assert(arg[1], "Pass repository root")
 local TMP = "/tmp/mangalibrary-logreport-live"
 os.execute("rm -rf " .. TMP .. " && mkdir -p " .. TMP)
@@ -36,7 +37,8 @@ f:close()
 local report = LR.collect(app, { paths = { log } })
 assert(not report.log:find(FAKE_KEY, 1, true) and not report.log:find("FAKE-query-token", 1, true), "redaction failed")
 print("[1/2] collected " .. #report.log .. " bytes, revision " .. tostring(report.info.revision)); io.stdout:flush()
-local res = LR.upload(HTTP.new(), report)
+local url = assert(LR.url(app), "Set MANGA_LIBRARY_LOG_URL or log_url in buildconfig.local.lua")
+local res = LR.upload(HTTP.new(), report, url)
 print("[2/2] uploaded: code " .. res.code .. " (expires " .. tostring(res.expires) .. ")"); io.stdout:flush()
 print("LOG_CODE=" .. res.code)
 os.exit(0)

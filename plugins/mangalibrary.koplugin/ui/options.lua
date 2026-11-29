@@ -267,7 +267,8 @@ KINDS.settings = function(self, app)
         action("KOReader settings and file browser", nil, function()
             app:closeAll()
         end, "folder"),
-        action("Send logs", app:lastLogCode() and ("Last code: " .. app:lastLogCode())
+        action("Send logs", not app:hasLogServer() and "No log server in this build"
+            or app:lastLogCode() and ("Last code: " .. app:lastLogCode())
             or "Crash log and device info for a bug report", function() app:sendLogs() end, "error"),
         action("About", "Manga Library " .. app.VERSION, function()
             app:message("Manga Library " .. app.VERSION .. "\nA Mihon-style manga app for KOReader.\n\n" ..

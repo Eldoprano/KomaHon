@@ -25,7 +25,8 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `backup.lua`, `protobuf.lua`, `gzip.lua` | Mihon `.tachibk` format, library mapping, Mihon source ids. |
 | `sync.lua` | SyncYomi v1/v2 client and merge rules. |
 | `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
-| `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
+| `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server (komahon-backend) returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
+| `buildconfig.lua` | Build settings (the log server URL). Your values go in the untracked `buildconfig.local.lua`; never commit server names. |
 | `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. |
 
 UI (`ui/`): `kit.lua` is the immediate-mode UI kit; every other file is one
@@ -127,6 +128,8 @@ tmp=$(mktemp -d)
 git archive HEAD plugins/mangalibrary.koplugin | tar -x -C "$tmp"
 rsync -rt --modify-window=1 --delete \
   "$tmp/plugins/mangalibrary.koplugin/" "$KOBO/.adds/koreader/plugins/mangalibrary.koplugin/"
+# git archive leaves out the untracked build settings (log server URL):
+cp plugins/mangalibrary.koplugin/buildconfig.local.lua "$KOBO/.adds/koreader/plugins/mangalibrary.koplugin/" 2>/dev/null || true
 cp plugins/mangalibrary.koplugin/kobo/nickelmenu "$KOBO/.adds/nm/manga-library"
 sync
 ```

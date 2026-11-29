@@ -94,7 +94,9 @@ Placeholder covers and pages; captured headlessly at 758x1024 and scaled down.
   and storage and recent download errors, and shows a short code
   (`KH-7Q4M`) to pass on to the developer. API keys, tokens, passwords and
   cookies are removed on the device first; only the developer can read the
-  log, and it is deleted after 30 days. Asks for Wi-Fi only then.
+  log, and it is deleted after 30 days. Asks for Wi-Fi only then. Needs a
+  log server: set `log_url` in `buildconfig.local.lua` (see
+  `buildconfig.lua`) when you make your own build.
 - **Sources without a server**: MangaDex, WeebCentral and 34 bundled
   catalog sources (Lua ports of Keiyoushi extensions).
 - **Self-hosted extension server**: a static folder of Lua sources with

@@ -143,23 +143,31 @@ check(none.log:find("no crash.log found", 1, true) and none.info.log_file == "no
 progress("PASS collect + redact")
 
 -- ----------------------------------------------------------- upload
-local calls = {}
+local calls, ok, err = {}, nil, nil
 local reply = { code = 200, body = json.encode({ code = "KH-7Q4M", expires = "2026-12-29 10:00:00.000Z" }) }
 local mock = { request = function(_, opts) calls[#calls + 1] = opts; return { body = reply.body, code = reply.code, headers = {} } end }
-local res = LR.upload(mock, report)
+local URL = "https://logs.example.org/api/hub/public/logs"
+check(LR.url(app) == nil or LR.buildConfig().log_url ~= nil, "no log server unless configured")
+ok, err = pcall(LR.upload, mock, report, nil)
+check(not ok and tostring(err):find("No log server", 1, true) and #calls == 0, "upload refuses without a URL")
+app.settings:saveSetting("log_url", "http://plain.example.org/x")
+check(LR.url(app) == nil or LR.buildConfig().log_url ~= nil, "plain http URL ignored")
+app.settings:saveSetting("log_url", URL)
+check(LR.url(app) == URL, "log_url setting used")
+local res = LR.upload(mock, report, LR.url(app))
 check(res.code == "KH-7Q4M", "code returned")
 local c = calls[1]
-check(c.url == LR.URL and c.url:match("^https://") and c.method == "POST", "HTTPS POST to the log endpoint")
+check(c.url == URL and c.method == "POST", "HTTPS POST to the log endpoint")
 check(c.headers["Content-Type"] == "application/json" and not c.headers.Authorization, "JSON, no credentials sent")
 local sent = json.decode(c.body)
 check(sent.log == report.log and sent.info.device == info.device, "body is the redacted report")
 check(#c.body < LR.MAX_LOG + 64 * 1024, "body size bounded")
 no_secrets(c.body, "request body")
 reply = { code = 429, body = json.encode({ status = 429, message = "Too many logs sent from here. Try again later." }) }
-local ok, err = pcall(LR.upload, mock, report)
+ok, err = pcall(LR.upload, mock, report, URL)
 check(not ok and tostring(err):find("429", 1, true) and tostring(err):find("Too many logs", 1, true), "server message shown")
 reply = { code = 200, body = "<html>nope</html>" }
-ok, err = pcall(LR.upload, mock, report)
+ok, err = pcall(LR.upload, mock, report, URL)
 check(not ok and tostring(err):find("unexpected answer", 1, true), "bad answer rejected")
 progress("PASS upload")
 
@@ -171,20 +179,33 @@ app.confirm = function(_, text, ok_text, cb) shown[#shown + 1] = tostring(text);
 app.http_direct = mock
 reply = { code = 200, body = json.encode({ code = "KH-ABCD", expires = "2026-12-29 10:00:00.000Z" }) }
 ffi.cdef("int chdir(const char *path);")
-app:open("options", { kind = "settings" })
+local function send_row()
+    app:open("options", { kind = "settings" })
+    local found
+    for _, r in ipairs(app:top().rows or {}) do if r.title == "Send logs" then found = r end end
+    UIManager:forceRePaint()
+    app:pop()
+    return found
+end
+local saved_url = app.settings:readSetting("log_url")
+app.settings:delSetting("log_url")
 local row
-for _, r in ipairs(app:top().rows or {}) do if r.title == "Send logs" then row = r end end
+if not LR.buildConfig().log_url then
+    row = send_row()
+    check(row and row.subtitle == "No log server in this build", "row says when no server is set")
+    row.cb()
+    check(shown[1]:find("no log server", 1, true) and #calls == 3, "no upload without a server")
+    shown = {}
+end
+app.settings:saveSetting("log_url", saved_url)
+row = send_row()
 check(row and row.cb and row.subtitle:find("Crash log", 1, true), "Settings has a Send logs row")
-UIManager:forceRePaint()
 row.cb()
 check(shown[1]:find("crash.log", 1, true) and shown[1]:find("deleted after 30 days", 1, true), "confirmation explains what is sent")
 check(shown[2] and shown[2]:find("Code: KH-ABCD", 1, true), "code shown: " .. tostring(shown[2]))
 check(app:lastLogCode():find("^KH%-ABCD"), "last code remembered")
-app:pop()
-app:open("options", { kind = "settings" })
-for _, r in ipairs(app:top().rows or {}) do if r.title == "Send logs" then row = r end end
+row = send_row()
 check(row.subtitle:find("KH-ABCD", 1, true), "row shows the last code")
-app:pop()
 reply = { code = 507, body = json.encode({ message = "Log storage is full right now. Try again later." }) }
 shown = {}
 row.cb()
