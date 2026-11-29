@@ -223,4 +223,11 @@ function S:pages(http, chapter)
     return pages
 end
 
+-- Mihon (src/en/flamecomics, id overridden in build.gradle.kts):
+-- SManga.url = "/series/<id>", SChapter.url = "/series/<id>/<token>".
+local Mi = dofile(HERE .. "../sources/lib/mihon.lua")
+S.mihon = Mi.simple({ name = "Flame Comics", lang = "en", id = "8531542650987673943",
+    mpat = "/series/(%d+)/?", mprefix = "/series/",
+    cpat = "/series/(%d+/[%w]+)/?", cprefix = "/series/" })
+
 return S

@@ -180,4 +180,28 @@ function S:pages(http, chapter)
     return pages
 end
 
+-- Mihon (src/en/asurascans): SManga.url = "/series/<api slug>" with memo
+-- {"slug": <public slug, may carry a random "-xxxxxxxx" suffix>};
+-- SChapter.url = "/series/<api slug>/chapter/<number>" with memo
+-- {"mangaSlug": ...}. Mihon asks to refresh the chapter list when a chapter
+-- memo is missing, so chapter_memo is not provided.
+local Mi = dofile(HERE .. "../sources/lib/mihon.lua")
+S.mihon = Mi.new({
+    name = "Asura Scans", lang = "en",
+    manga_id = function(url) return Mi.bare(url):match("^/series/([%w%-_.]+)/?$") end,
+    manga_url = function(id) return "/series/" .. id end,
+    manga_memo = function(id, manga)
+        local public = Mi.bare(manga and manga.url or "")
+        return Mi.json({ slug = public and public:match("^/comics/([%w%-_.]+)") or id })
+    end,
+    chapter_id = function(url)
+        local slug, num = Mi.bare(url):match("^/series/([%w%-_.]+)/chapter/([%d.]+)/?$")
+        return slug and (slug .. "/" .. num) or nil
+    end,
+    chapter_url = function(id)
+        local slug, num = id:match("^(.+)/([^/]+)$")
+        return "/series/" .. slug .. "/chapter/" .. num
+    end,
+})
+
 return S

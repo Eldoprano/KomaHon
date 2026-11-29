@@ -7,6 +7,7 @@ local H = dofile(HERE .. "../sources/lib/html.lua")
 local BASE = "https://toonily.com"
 return Madara.new({
     id = "toonily", name = "Toonily", lang = "en", version = 1, nsfw = true,
+    mihon = { name = "Toonily", dir_aliases = { webtoon = true } },
     base_url = BASE, manga_path = "serie",
     icon_url = "https://static.tnlycdn.com/2017/10/toonily_favicon2-300x300.png",
     description = "Large English webtoon (manhwa) site. Mixed content; mature titles hidden by default.",

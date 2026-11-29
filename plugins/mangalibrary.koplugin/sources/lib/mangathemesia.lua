@@ -3,7 +3,8 @@
 -- https://github.com/keiyoushi/extensions-source
 --
 -- Theme.new{ id=, name=, base_url=, lang=, version=, nsfw=, icon_url=,
---   description=, manga_dir="/manga" } returns a contract-v2 source table.
+--   description=, manga_dir="/manga", mihon={ name=, id=, version_id= } }
+--   returns a contract-v2 source table.
 -- Listing: <dir>/?page=N&order=popular|update|title...  (cards .bs .bsx)
 -- Details/chapters: one series page (#chapterlist li[data-num]); locked/paid
 -- chapters without a link are skipped. Pages: ts_reader.run({...}) JSON,
@@ -12,6 +13,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local H = dofile(HERE .. "html.lua")
 local C = dofile(HERE .. "common.lua")
 local json = require("dkjson")
+local Mi = dofile(HERE .. "mihon.lua")
 
 local Theme = {}
 
@@ -285,6 +287,27 @@ function Theme.new(o)
         if #pages == 0 then error(o.name .. " returned no chapter images (locked, removed, or the site changed).", 0) end
         return pages
     end
+
+    -- Mihon (lib-multisrc/mangathemesia): SManga.url = "<dir>/<slug>/" and
+    -- SChapter.url = "/<chapter-slug>/" (setUrlWithoutDomain). Locked chapters
+    -- are stored as "#locked-<id>" or "/?p=<id>"; they have no id here.
+    -- Older entries may use another directory (sites move /manga/ <-> /series/),
+    -- so any single directory is accepted.
+    S.mihon = Mi.new(Mi.merge({
+        name = o.name, lang = S.lang,
+        manga_id = function(url)
+            local slug = Mi.bare(url):match("^/[^/]+/([^/]+)/?$")
+            return slug and slug:match("^[%w%-_.%%]+$")
+        end,
+        manga_url = function(id) return DIR .. "/" .. id .. "/" end,
+        chapter_id = function(url)
+            local path = Mi.path(url)
+            if path:find("[?#]") then return nil end
+            local id = path:gsub("^/", ""):gsub("/$", "")
+            return id:match("^[%w%-_.%%/]+$")
+        end,
+        chapter_url = function(id) return "/" .. id .. "/" end,
+    }, o.mihon))
 
     return S
 end

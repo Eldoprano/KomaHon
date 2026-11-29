@@ -4,6 +4,7 @@
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local H = dofile(HERE .. "lib/html.lua")
 local C = dofile(HERE .. "lib/common.lua")
+local Mi = dofile(HERE .. "lib/mihon.lua")
 
 local BASE = "https://weebcentral.com"
 local Source = {
@@ -254,5 +255,22 @@ function Source:pages(http, chapter)
     if #pages == 0 then error("WeebCentral returned no chapter images; the site may have changed or blocked this request.") end
     return pages
 end
+
+-- Mihon (src/en/weebcentral): SManga.url = "/series/<id>/<title-slug>",
+-- SChapter.url = "/chapters/<id>". Our ids drop the title slug; new urls keep
+-- it when our stored web url has one, else "/series/<id>" (the extension only
+-- reads the id segment).
+local function series_id(url) return Mi.bare(url):match("^/series/([%w_%-]+)") end
+Source.mihon = Mi.new({
+    name = "Weeb Central", lang = "en",
+    manga_id = series_id,
+    manga_url = function(id, manga)
+        local p = Mi.bare(manga.url)
+        if p and series_id(p) == id then return p end
+        return "/series/" .. id -- mihon: unverified (Mihon matches entries by exact url)
+    end,
+    chapter_id = function(url) return Mi.bare(url):match("^/chapters/([%w_%-]+)/?$") end,
+    chapter_url = function(id) return "/chapters/" .. id end,
+})
 
 return Source

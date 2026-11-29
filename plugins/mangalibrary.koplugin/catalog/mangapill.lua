@@ -176,4 +176,11 @@ function S:pages(http, chapter)
     return pages
 end
 
+-- Mihon (src/en/mangapill): setUrlWithoutDomain, SManga.url =
+-- "/manga/<n>/<slug>", SChapter.url = "/chapters/<n-m>/<slug>".
+local Mi = dofile(HERE .. "../sources/lib/mihon.lua")
+S.mihon = Mi.simple({ name = "MangaPill", lang = "en",
+    mpat = "/manga/(%d+/[%w%-_.]+)/?", mprefix = "/manga/",
+    cpat = "/chapters/([%w%-]+/[%w%-_.]+)/?", cprefix = "/chapters/" })
+
 return S

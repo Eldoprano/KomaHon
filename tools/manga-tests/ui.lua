@@ -169,5 +169,40 @@ do
     app.syncNow = real
     app.settings:delSetting("syncyomi")
 end
+-- A Mihon backup entry from a bundled catalog source (Madara family, memo
+-- style) resolves to that source even when it is not enabled, and goes back
+-- out with Mihon's own url and memo.
+do
+    local Backup = dofile(app.HERE .. "backup.lua")
+    local resolve = app:mihonResolver()
+    local mihon_id = Backup.sourceId("MangaRead.org", "en", 1)
+    check(resolve(mihon_id, "MangaRead.org") == "mangaread", "Mihon source id resolves to a catalog source")
+    local backup = {
+        backupSources = { { sourceId = mihon_id, name = "MangaRead.org" } },
+        backupManga = { {
+            source = mihon_id, url = "48213", title = "Martial Peak",
+            memo = '{"path":"/manga/martial-peak/","genres":[]}',
+            chapters = {
+                { url = "chapter-3862", name = "Chapter 3862", read = true, lastPageRead = 4,
+                  memo = '{"mangaPath":"/manga/martial-peak/"}', chapterNumber = 3862 },
+                { url = "chapter-3863", name = "Chapter 3863", read = false,
+                  memo = '{"mangaPath":"/manga/martial-peak/"}', chapterNumber = 3863 },
+            },
+        } },
+    }
+    local result = Backup.toLibrary(backup, { resolve_source = resolve })
+    local key = "mangaread:/manga/martial-peak/"
+    local e = result.library[key]
+    check(e, "catalog manga imported under our id: " .. table.concat((function()
+        local t = {} for k in pairs(result.library) do t[#t + 1] = k end return t end)(), ","))
+    check(e.read["/manga/martial-peak/chapter-3862/"] and e.last_page["/manga/martial-peak/chapter-3862/"] == 5,
+        "catalog chapter progress imported")
+    local out = Backup.fromLibrary({ [key] = e }, {})
+    local bm = out.backupManga[1]
+    check(bm.source == mihon_id and bm.url == "48213", "exported with Mihon's source id and url")
+    local found
+    for _, c in ipairs(bm.chapters) do if c.url == "chapter-3862" then found = c end end
+    check(found and found.read and found.lastPageRead == 4, "exported chapter keeps Mihon url and page")
+end
 print("UI tests passed: " .. checks .. " checks")
 os.exit(0)

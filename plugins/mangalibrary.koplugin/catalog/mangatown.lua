@@ -218,4 +218,19 @@ function S:pages(http, chapter)
     return pages
 end
 
+-- Mihon (src/en/mangatown): setUrlWithoutDomain, SManga.url = "/manga/<slug>/",
+-- SChapter.url = "/manga/<slug>/[vNN/]cNNN/".
+local Mi = dofile(HERE .. "../sources/lib/mihon.lua")
+S.mihon = Mi.new({
+    name = "Mangatown", lang = "en",
+    manga_id = function(url) return Mi.bare(url):match("^/manga/([%w_%-.]+)/?$") end,
+    manga_url = function(id) return "/manga/" .. id .. "/" end,
+    chapter_id = function(url)
+        local p = Mi.bare(url):gsub("/$", "")
+        local id = p:match("^/manga/([%w_%-.]+/[%w_%-.]+)$") or p:match("^/manga/([%w_%-.]+/[%w_%-.]+/[%w_%-.]+)$")
+        return id and not id:find("..", 1, true) and id or nil
+    end,
+    chapter_url = function(id) return "/manga/" .. id .. "/" end,
+})
+
 return S

@@ -6,7 +6,8 @@
 --   description=, manga_path="manga" (archive directory, e.g. "serie"),
 --   chapter_mode="auto"|"page"|"ajax"|"admin", date_order="mdy"|"dmy",
 --   search=function(self, http, query, page) (optional override),
---   page_selector_start = plain marker where page images start (optional) }
+--   page_selector_start = plain marker where page images start (optional),
+--   mihon = { name=, id=, version_id=, dir_aliases = { old_dir = true } } }
 --
 -- IDs: manga id = site path ("/manga/slug/"), chapter id = chapter path. Both
 -- are stable and do not depend on list position. Parsing is pattern based
@@ -14,6 +15,7 @@
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local H = dofile(HERE .. "html.lua")
 local C = dofile(HERE .. "common.lua")
+local Mi = dofile(HERE .. "mihon.lua")
 
 local Madara = {}
 Madara.VERSION = 1
@@ -342,6 +344,53 @@ function Madara.new(o)
         end
         return pages
     end
+
+    -- Mihon (lib-multisrc/madara, lib 1.6): new entries store SManga.url = the
+    -- WordPress post id (digits) with the path in memo {"path": "/manga/x/"};
+    -- older entries keep the path ("/manga/x/"), which the extension still
+    -- accepts. SChapter.url = the chapter slug with memo {"mangaPath": ...};
+    -- older entries store the full chapter path. A post id with no memo cannot
+    -- be mapped offline (it needs /?p=<id>), so manga_id returns nil then.
+    local aliases = (o.mihon and o.mihon.dir_aliases) or {}
+    local function manga_path(path)
+        if type(path) ~= "string" then return nil end
+        path = Mi.bare(path)
+        if not path then return nil end
+        local dir, slug = path:match("^/([^/]+)/([^/]+)/?$")
+        if not dir then return nil end
+        if aliases[dir] then dir = DIR end
+        local id = "/" .. dir .. "/" .. slug .. "/"
+        return id:match("^/[%w%-%._~%%/]+/$") and not id:find("..", 1, true) and id or nil
+    end
+    local function series_of(chapter_id) return chapter_id:match("^(/[^/]+/[^/]+/)[^/]+/$") end
+    S.mihon = Mi.new(Mi.merge({
+        name = o.name, lang = S.lang,
+        manga_id = function(url, ctx)
+            if url:match("^%d+$") then return manga_path(Mi.memo(ctx, "path")) end
+            return manga_path(url)
+        end,
+        manga_url = function(id) return id end,
+        manga_memo = function(id) return Mi.json({ path = id }) end,
+        chapter_id = function(url, ctx)
+            local id
+            if url:find("/", 1, true) then
+                local path = Mi.bare(url)
+                id = path and (path:match("/$") and path or path .. "/")
+            else
+                local series = manga_path(Mi.memo(ctx, "mangaPath")) or manga_path(ctx.manga_id)
+                id = series and url:match("^[%w%-%._~%%]+$") and (series .. url .. "/")
+            end
+            return id and series_of(id) and not id:find("..", 1, true) and id or nil
+        end,
+        -- mihon: unverified for libraries still on the pre-1.6 path spelling
+        chapter_url = function(id) return (id:match("([^/]+)/?$")) end,
+        chapter_memo = function(id, _, ctx)
+            local series = (ctx and manga_path(ctx.manga_id)) or series_of(id)
+            return series and Mi.json({ mangaPath = series }) or nil
+        end,
+        chapter_manga = series_of,
+    }, o.mihon))
+    S.mihon.dir_aliases = nil
 
     return S
 end

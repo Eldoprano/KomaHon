@@ -37,6 +37,7 @@ Which source a manga opens with:
 |---|---|---|
 | MangaDex (any language) | `mangadex` | `/manga/<uuid>` → manga id `<uuid>`, `/chapter/<uuid>` → chapter id |
 | Weeb Central | `weebcentral` | `/series/<id>/<slug>` → `<id>`, `/chapters/<id>` → `<id>` |
+| any bundled catalog source (Madara, MangaThemesia, Mangabox, MangaHere/Fox, Asura, Flame, WEBTOON, …) | its catalog id, enabled automatically after a sync brings manga from it | per source, from `source.mihon` (see `sources/lib/mihon.lua`); Mihon's url and memo are kept for the way back |
 | anything else | `suwayomi:<mihon source id>` when a Suwayomi server is set up (`suwayomi_fallback`), otherwise listed as *unknown source* | the Mihon URL is the id |
 
 Unknown sources are reported with their name and number of manga

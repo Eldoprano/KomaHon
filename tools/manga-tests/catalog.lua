@@ -334,6 +334,7 @@ end)
 
 ---------------------------------------------------------------- recordings
 local replayed = 0
+local replay_ids = {} -- source id -> { manga = listing item, chapters = list }, for the Mihon checks
 local p = io.popen("ls -1 '" .. fixtures .. "' 2>/dev/null")
 local dirs = {}
 for name in p:lines() do dirs[#dirs + 1] = name end
@@ -407,6 +408,7 @@ for _, id in ipairs(dirs) do
                 eq(#r.items, s.search.count, id .. " search count")
                 eq(r.items[1] and r.items[1].id, s.search.first_id, id .. " search first id")
             end
+            replay_ids[id] = { manga = manga, chapters = chapters }
             replayed = replayed + 1
         end)
     end
@@ -419,6 +421,164 @@ for _, id in ipairs(dirs) do
         end)
     end
 end
+
+---------------------------------------------------------------- Mihon mapping
+-- Source ids as published in Keiyoushi's repo index (index.json, extensionList,
+-- fetched 2026-11-29). Checks name/lang/versionId/id overrides in S.mihon.
+local PUBLISHED_IDS = {
+    mangadex = "2499283573021220255", mangadex_fr = "4505830566611664829", mangadex_de = "5098537545549490547",
+    mangadex_it = "1952071260038453057", mangadex_pt_br = "2655149515337070132",
+    mangadex_es_la = "4938773340256184018", mangadex_es = "6400665728063187402",
+    weebcentral = "2131019126180322627", webtoons = "2522335540328470744",
+    arenascans = "8861274191478178487", asterscans = "1931493862544259486", asurascans = "6247824327199706550",
+    comizy = "7716662751992549719", evascans = "1911019612901009263", flamecomics = "8531542650987673943",
+    kingofshojo = "9153097368891994905", lagoonscans = "7925933833035450162", madarascans = "9025563662441338944",
+    mangabat = "4215511432986138970", mangafox = "6484561431658238800", mangahere = "2",
+    mangakakalot = "2528986671771677900", mangakatana = "3170561626848540385", manganato = "1024627298672457456",
+    mangaowl = "2031498907928923621", mangapill = "8448310129093543312", mangaread = "2681651342533848540",
+    mangasushi = "3606721916149050760", mangatown = "2703831045012166262", manhuahot = "7638481723868333116",
+    manhuaplus = "9030178752551947945", manhwatop = "5177484976652938680", rackus = "263040414613624318",
+    thunderscans = "2848420679472350044", toonily = "5190569675461947007", violetscans = "9079184529211162476",
+}
+
+-- Exact Keiyoushi url formats: { mihon url, our id, ctx } for manga ("m") and
+-- chapters ("c"). `back = false` marks a legacy/alternate spelling that maps
+-- to our id but is not what we write.
+local MD = "a1c7c817-4e59-43b7-9365-09675a149a6f"
+local MIHON_EXAMPLES = {
+    mangadex = { m = { { "/manga/" .. MD, MD } }, c = { { "/chapter/" .. MD, MD } } },
+    mangadex_pt_br = { m = { { "/manga/" .. MD, MD } }, c = { { "/chapter/" .. MD, MD } } },
+    weebcentral = {
+        m = { { "/series/01J76XYCERXE60T7FKXVCCAQ0H", "01J76XYCERXE60T7FKXVCCAQ0H" },
+            { "/series/01J76XYCERXE60T7FKXVCCAQ0H/Omniscient-Reader", "01J76XYCERXE60T7FKXVCCAQ0H", back = false } },
+        c = { { "/chapters/01J76XZ0AT4M8KD7GWJ6R5ZK7B", "01J76XZ0AT4M8KD7GWJ6R5ZK7B" } } },
+    arenascans = {
+        m = { { "/manga/how-to-get-my-husband-on-my-side/", "how-to-get-my-husband-on-my-side" },
+            { "/series/how-to-get-my-husband-on-my-side", "how-to-get-my-husband-on-my-side", back = false } },
+        c = { { "/how-to-get-my-husband-on-my-side-137/", "how-to-get-my-husband-on-my-side-137" },
+            { "#locked-123", nil }, { "/?p=123", nil } } },
+    evascans = { m = { { "/series/abc/", "abc" } } },
+    thunderscans = { m = { { "/comics/demonic-emperor/", "demonic-emperor" } },
+        c = { { "/demonic-emperor-chapter-942/", "demonic-emperor-chapter-942" } } },
+    violetscans = { m = { { "/comics/x/", "x" } } },
+    mangaread = {
+        m = { { "/manga/martial-peak/", "/manga/martial-peak/" },
+            { "/manga/martial-peak", "/manga/martial-peak/", back = false },
+            { "48213", "/manga/martial-peak/", { memo = '{"path":"/manga/martial-peak/","genres":[]}' }, back = false },
+            { "48213", nil } },
+        c = { { "chapter-3862", "/manga/martial-peak/chapter-3862/", { manga_id = "/manga/martial-peak/" } },
+            { "chapter-3862", "/manga/martial-peak/chapter-3862/", { memo = { mangaPath = "/manga/martial-peak/" } }, back = false },
+            { "/manga/martial-peak/chapter-3862/", "/manga/martial-peak/chapter-3862/", back = false },
+            { "chapter-3862", nil } } },
+    toonily = { m = { { "/serie/tbate/", "/serie/tbate/" }, { "/webtoon/tbate/", "/serie/tbate/", back = false } } },
+    mangaowl = { m = { { "/read-1/dark-fall/", "/read-1/dark-fall/" } } },
+    mangakakalot = {
+        m = { { "/manga/martial-peak", "martial-peak" },
+            { "https://www.mangakakalove.com/manga/old-slug", "martial-peak", { memo = '{"slug":"martial-peak"}' }, back = false },
+            { "https://mangakakalot.com/manga/ab123456", "my-title-1", { title = "My Title! 1" }, back = false } },
+        c = { { "https://www.katamanga.com/manga/martial-peak/chapter-3862", "martial-peak/chapter-3862" },
+            { "https://www.mangakakalove.com/manga/martial-peak/chapter-3862", "martial-peak/chapter-3862", back = false } } },
+    manganato = { c = { { "https://www.saiyanmanga.com/manga/martial-peak/chapter-3862", "martial-peak/chapter-3862" } } },
+    mangabat = { c = { { "https://www.mangabats.com/manga/martial-peak/chapter-3862", "martial-peak/chapter-3862" } } },
+    mangahere = { m = { { "/manga/black_clover/", "black_clover" } },
+        c = { { "/manga/black_clover/c392/1.html", "black_clover/c392/1.html" } } },
+    mangafox = { c = { { "/manga/a_b/v01/c131/1.html", "a_b/v01/c131/1.html" } } },
+    mangapill = { m = { { "/manga/1/berserk", "1/berserk" } },
+        c = { { "/chapters/1-20386000/berserk-chapter-386", "1-20386000/berserk-chapter-386" } } },
+    mangakatana = { m = { { "/manga/the-return-of-the-crazy-demon.25882", "the-return-of-the-crazy-demon.25882" } },
+        c = { { "/manga/the-return-of-the-crazy-demon.25882/c222", "the-return-of-the-crazy-demon.25882/c222" } } },
+    mangatown = { m = { { "/manga/onepunch_man/", "onepunch_man" } },
+        c = { { "/manga/onepunch_man/c180/", "onepunch_man/c180" }, { "/manga/onepunch_man/v05/c031/", "onepunch_man/v05/c031" } } },
+    asurascans = { m = { { "/series/overgeared", "overgeared" } },
+        c = { { "/series/overgeared/chapter/350", "overgeared/350" }, { "/series/overgeared/chapter/12.5", "overgeared/12.5" } } },
+    flamecomics = { m = { { "/series/2", "2" } }, c = { { "/series/2/eaaea8cb6daa78f5", "2/eaaea8cb6daa78f5" } } },
+    comizy = { m = { { "/flashlight", "flashlight" }, { "/flashlight#12345", "flashlight", back = false } },
+        c = { { "/flashlight/chapter-74", "flashlight/chapter-74" } } },
+    webtoons = {
+        m = { { "/en/romance/accidental-assassin/list?title_no=8167", "/en/romance/accidental-assassin/list?title_no=8167" },
+            { "/episodeList?titleNo=8167", nil } },
+        c = { { "/en/romance/accidental-assassin/s2-episode-68/viewer?title_no=8167&episode_no=68",
+            "/en/romance/accidental-assassin/s2-episode-68/viewer?title_no=8167&episode_no=68" } } },
+}
+
+section("Mihon source mapping (S.mihon)", function()
+    local Backup = dofile(plugin .. "backup.lua")
+    local index = {}
+    for _, e in ipairs(dofile(plugin .. "catalog/index.lua")) do index[e.id] = e end
+    local ids = {}
+    for id, src in pairs(all_sources) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        local m = all_sources[id].mihon
+        check(type(m) == "table", id .. " has S.mihon")
+        check(type(m.name) == "string" and m.name ~= "" and type(m.lang) == "string" and m.lang ~= "", id .. " mihon name/lang")
+        check(type(m.version_id) == "number", id .. " mihon version_id")
+        check(m.id == nil or (type(m.id) == "string" and m.id:match("^%d+$")), id .. " mihon id is a decimal string")
+        for _, fn in ipairs({ "manga_id", "manga_url", "chapter_id", "chapter_url" }) do
+            check(type(m[fn]) == "function", id .. " mihon." .. fn)
+        end
+        local generated = Backup.sourceId(m.name, m.lang, m.version_id)
+        check(type(generated) == "string" and generated:match("^%d+$"), id .. " Backup.sourceId gives a decimal string")
+        eq(m.id or generated, PUBLISHED_IDS[id], id .. " Mihon source id")
+        if index[id] then eq(index[id].mihon_id, m.id or generated, id .. " index.lua mihon_id") end
+        -- The id functions never raise on junk.
+        for _, junk in ipairs({ "", "/", "x", "https://example.com", "/../../etc/passwd" }) do
+            check(m.manga_id(junk) == nil or type(m.manga_id(junk)) == "string", id .. " manga_id(junk)")
+            check(m.chapter_id(junk) == nil or type(m.chapter_id(junk)) == "string", id .. " chapter_id(junk)")
+        end
+        check(m.manga_id(nil) == nil and m.chapter_id(42) == nil, id .. " non-string urls")
+
+        -- Recorded ids round-trip.
+        local r = replay_ids[id]
+        if r then
+            local mid = r.manga.id
+            local url = m.manga_url(mid, r.manga)
+            check(type(url) == "string", id .. " manga_url is a string")
+            eq(m.manga_id(url), mid, id .. " manga_id(manga_url(id))")
+            for i, c in ipairs(r.chapters) do
+                local cu = m.chapter_url(c.id, c, { manga_id = mid })
+                check(type(cu) == "string", id .. " chapter_url is a string")
+                eq(m.chapter_id(cu, { manga_id = mid }), c.id, id .. " chapter_id(chapter_url(id)) #" .. i)
+                if m.chapter_memo then
+                    local memo = m.chapter_memo(c.id, c, { manga_id = mid })
+                    eq(m.chapter_id(cu, { memo = memo }), c.id, id .. " chapter memo round trip #" .. i)
+                end
+            end
+            if m.manga_memo then
+                local memo = m.manga_memo(mid, r.manga)
+                check(type(memo) == "string" and json.decode(memo), id .. " manga_memo is JSON")
+            end
+            -- A url read from a Mihon backup is written back unchanged.
+            eq(m.manga_url(mid, { mihon_url = url }), url, id .. " keeps mihon_url")
+            eq(m.manga_url(mid, { mihon_url = "/somewhere/else-entirely/x/y" }), url, id .. " ignores foreign mihon_url")
+        end
+
+        -- Keiyoushi url formats.
+        local ex = MIHON_EXAMPLES[id]
+        for _, kind in ipairs({ "m", "c" }) do
+            for _, e in ipairs(ex and ex[kind] or {}) do
+                local url, want, ctx = e[1], e[2], e[3]
+                local got = kind == "m" and m.manga_id(url, ctx) or m.chapter_id(url, ctx)
+                eq(got, want, id .. " " .. kind .. " " .. url)
+                if want and e.back ~= false then
+                    local back = kind == "m" and m.manga_url(want, {}, ctx) or m.chapter_url(want, {}, ctx)
+                    eq(back, url, id .. " writes " .. url)
+                end
+            end
+        end
+    end
+    for id in pairs(PUBLISHED_IDS) do check(all_sources[id], "published id for unknown source " .. id) end
+    -- Madara memos are what lib-multisrc/madara reads.
+    local mr = all_sources.mangaread.mihon
+    eq(json.decode(mr.manga_memo("/manga/x/")).path, "/manga/x/")
+    eq(json.decode(mr.chapter_memo("/manga/x/chapter-1/")).mangaPath, "/manga/x/")
+    eq(json.decode(all_sources.mangabat.mihon.manga_memo("x")).slug, "x")
+    eq(json.decode(all_sources.asurascans.mihon.manga_memo("overgeared",
+        { url = "https://asurascans.com/comics/overgeared-1a2b3c4d" })).slug, "overgeared-1a2b3c4d")
+    -- Madara chapter urls keep Mihon's old full-path spelling when we have it.
+    eq(mr.chapter_url("/manga/x/chapter-1/", { mihon_url = "/manga/x/chapter-1/" }), "/manga/x/chapter-1/")
+    eq(mr.chapter_url("/manga/x/chapter-1/", { mihon_url = "chapter-1" }), "chapter-1")
+end)
 
 section("every catalog source has offline fixtures", function()
     for _, file in ipairs(catalog_files) do

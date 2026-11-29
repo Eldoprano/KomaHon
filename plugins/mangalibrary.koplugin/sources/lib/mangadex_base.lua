@@ -3,6 +3,7 @@
 -- Base.new{ id=, name=, lang= (contract code), dex_lang= (API code) } returns
 -- a source table. `sources/mangadex.lua` is the English instance; the
 -- `catalog/mangadex_<lang>.lua` files are the other languages.
+local Mi = dofile((debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./") .. "mihon.lua")
 local Base = {}
 local API = "https://api.mangadex.org"
 local SITE = "https://mangadex.org"
@@ -293,6 +294,12 @@ function Base.new(o)
         -- These URLs expire after 15 minutes. Call pages() again on every resume.
         return pages
     end
+
+    -- Mihon (src/all/mangadex): one source per language, name "MangaDex",
+    -- SManga.url = "/manga/<uuid>", SChapter.url = "/chapter/<uuid>".
+    S.mihon = Mi.simple({ name = "MangaDex", lang = o.lang,
+        mpat = "/manga/(%x+%-%x+%-%x+%-%x+%-%x+)/?", mprefix = "/manga/",
+        cpat = "/chapter/(%x+%-%x+%-%x+%-%x+%-%x+)/?", cprefix = "/chapter/" })
 
     return S
 end

@@ -14,10 +14,13 @@
 -- maps results back to the site's own host (slugs are shared).
 --
 -- Mangabox.new{ id=, name=, base_url=, legacy=bool, icon_url=, description=,
---               search_fallback=, nsfw= }
+--               search_fallback=, nsfw=,
+--               mihon = { name=, id=, chapter_base= (Keiyoushi default mirror),
+--                         title_slug=bool (Mangakakalot legacy "ab123" slugs) } }
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local H = dofile(HERE .. "html.lua")
 local C = dofile(HERE .. "common.lua")
+local Mi = dofile(HERE .. "mihon.lua")
 
 local M = { VERSION = 1 }
 
@@ -360,6 +363,41 @@ function M.new(o)
         if #pages == 0 then error(o.name .. " returned no chapter images; the site may have changed.", 0) end
         return pages
     end
+
+    -- Mihon (lib-multisrc/mangabox): SManga.url = "/manga/<slug>" with memo
+    -- {"slug": ...} (memo wins; legacy entries may hold a full URL).
+    -- SChapter.url = the full chapter URL on the mirror chosen in Mihon,
+    -- "https://<mirror>/manga/<slug>/<chapter>"; any host is accepted here and
+    -- new urls use the extension's default mirror (mihon.chapter_base).
+    local mo = o.mihon or {}
+    local CHAPTER_BASE = mo.chapter_base or BASE
+    local function valid_slug(v) return type(v) == "string" and v:match("^[%w%-_.]+$") or nil end
+    local function title_slug(title)
+        if type(title) ~= "string" then return nil end
+        local t = title:lower():gsub("[^a-z0-9%s%-]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+        t = t:gsub("[%s%-]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+        return t ~= "" and t or nil
+    end
+    S.mihon = Mi.new(Mi.merge({
+        name = o.name, lang = S.lang,
+        manga_id = function(url, ctx)
+            local slug = valid_slug(Mi.memo(ctx, "slug"))
+            if slug then return slug end
+            local path = Mi.bare(url)
+            slug = valid_slug(path:match("^/manga/([^/]+)/?$"))
+            if slug and mo.title_slug and slug:match("^%l%l%d+$") then slug = title_slug(ctx.title) end
+            return slug
+        end,
+        manga_url = function(id) return "/manga/" .. id end,
+        manga_memo = function(id) return Mi.json({ slug = id }) end,
+        chapter_id = function(url)
+            local a, b = Mi.bare(url):match("^/manga/([^/]+)/([^/]+)/?$")
+            return valid_slug(a) and valid_slug(b) and (a .. "/" .. b) or nil
+        end,
+        -- mihon: unverified for users on a non-default mirror (url host differs)
+        chapter_url = function(id) return CHAPTER_BASE .. "/manga/" .. id end,
+    }, mo))
+    S.mihon.chapter_base, S.mihon.title_slug = nil, nil
 
     return S
 end

@@ -207,4 +207,12 @@ function S:pages(http, chapter)
     return pages
 end
 
+-- Mihon (src/en/comizy, lib-multisrc/mangak): SManga.url / SChapter.url are
+-- the API's relative urls, "/<slug>" and "/<slug>/<chapter>". Entries migrated
+-- from MangaBuddy keep an "#<id>" suffix on the manga url.
+local Mi = dofile(HERE .. "../sources/lib/mihon.lua")
+S.mihon = Mi.simple({ name = "Comizy", lang = "en",
+    mpat = "/([%w%-_.]+)/?", mprefix = "/",
+    cpat = "/([%w%-_.]+/[%w%-_.]+)/?", cprefix = "/" })
+
 return S

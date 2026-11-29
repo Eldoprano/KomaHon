@@ -260,17 +260,30 @@ function Backup.registerSource(source)
         if u:match("^https?://") or base == "" then return u end
         return base .. (u:sub(1, 1) == "/" and "" or "/") .. u
     end
+    local function call(fn, ...)
+        if not fn then return nil end
+        local ok, v = pcall(fn, ...)
+        if ok then return v end
+        return nil
+    end
+    -- Our ids are usually site paths or absolute urls; anything else (API
+    -- ids) has no web page we can build here.
+    local function web(id)
+        id = tostring(id or "")
+        if id:match("^https?://") then return id end
+        if id:sub(1, 1) == "/" and base ~= "" then return base .. id end
+        return nil
+    end
     local a = {
         mihon_id = mihon_id, name = m.name, lang = m.lang,
-        manga_id = function(url) return m.manga_id and m.manga_id(url) or nil end,
-        manga_url = function(id, manga) return m.manga_url and m.manga_url(id, manga) or id end,
-        manga_web = function(id, url)
-            local u = m.manga_url and m.manga_url(id) or url
-            return abs(u)
-        end,
-        chapter_id = function(url) return m.chapter_id and m.chapter_id(url) or nil end,
-        chapter_url = function(id, chapter) return m.chapter_url and m.chapter_url(id, chapter) or id end,
-        chapter_web = function(id) return abs(m.chapter_url and m.chapter_url(id) or id) end,
+        manga_id = function(url, ctx) return call(m.manga_id, url, ctx) end,
+        manga_url = function(id, manga, ctx) return call(m.manga_url, id, manga, ctx) or id end,
+        manga_web = function(id) return web(id) end,
+        manga_memo = function(id, manga) return call(m.manga_memo, id, manga) end,
+        chapter_id = function(url, ctx) return call(m.chapter_id, url, ctx) end,
+        chapter_url = function(id, chapter, ctx) return call(m.chapter_url, id, chapter, ctx) or id end,
+        chapter_web = function(id) return web(id) end,
+        chapter_memo = function(id, chapter, ctx) return call(m.chapter_memo, id, chapter, ctx) end,
     }
     REGISTRY.by_id[source.id] = a
     -- Prefer the first registration (the source the user has installed).
@@ -426,7 +439,8 @@ function Backup.toLibrary(backup, opts)
         if not our and opts.suwayomi_fallback then our = "suwayomi:" .. mihon_id end
         local a = our and adapter(our)
         local url = bm.url or ""
-        local manga_id = (a and a.manga_id(url)) or url
+        local manga_ctx = { memo = bm.memo, title = bm.title }
+        local manga_id = (a and a.manga_id(url, manga_ctx)) or url
         local entry = {
             source = our,
             manga = {
@@ -474,7 +488,7 @@ function Backup.toLibrary(backup, opts)
         local id_by_url = {}
         for _, bc in ipairs(bm.chapters or {}) do
             local curl = bc.url or ""
-            local cid = (a and a.chapter_id(curl)) or curl
+            local cid = (a and a.chapter_id(curl, { memo = bc.memo, manga_id = manga_id, title = bm.title })) or curl
             id_by_url[curl] = cid
             entry.chapters[#entry.chapters + 1] = {
                 id = cid,
@@ -490,7 +504,7 @@ function Backup.toLibrary(backup, opts)
             local lpr = bc.lastPageRead or 0
             if lpr > 0 then entry.last_page[cid] = lpr + 1 end -- Mihon: 0-based index
             local meta = {
-                url = (((a and a.chapter_url(cid)) or cid) ~= curl) and curl or nil,
+                url = (((a and a.chapter_url(cid, nil, { manga_id = manga_id, title = bm.title })) or cid) ~= curl) and curl or nil,
                 source_order = bc.sourceOrder, date_fetch = bc.dateFetch,
                 version = bc.version, last_modified_at = bc.lastModifiedAt,
                 memo_hex = (bc.memo and bc.memo ~= EMPTY_MEMO and bc.memo ~= "") and hex(bc.memo) or nil,
@@ -504,7 +518,7 @@ function Backup.toLibrary(backup, opts)
 
         local latest
         for _, h in ipairs(bm.history or {}) do
-            local cid = id_by_url[h.url] or (a and a.chapter_id(h.url or "")) or h.url
+            local cid = id_by_url[h.url] or (a and a.chapter_id(h.url or "", { manga_id = manga_id, title = bm.title })) or h.url
             if cid then
                 entry.mihon.history[cid] = { last_read = h.lastRead or 0, duration = h.readDuration,
                     url = (id_by_url[h.url] == nil) and h.url or nil }
@@ -596,6 +610,8 @@ function Backup.mangaFromEntry(key, entry, opts)
     local a = adapter(our)
     local id = manga.id or (type(key) == "string" and key:sub(#our + 2)) or ""
     local url = mihon.url or (a and a.manga_url(id, manga)) or path_of(manga.url) or id
+    local manga_memo = mihon.memo_hex and unhex(mihon.memo_hex) or (a and a.manga_memo and a.manga_memo(id, manga)) or nil
+    local chapter_ctx = { manga_id = id, title = manga.title, memo = manga_memo }
     local bm = {
         source = sid, url = url,
         title = manga.title or "",
@@ -607,7 +623,7 @@ function Backup.mangaFromEntry(key, entry, opts)
         chapterFlags = mihon.chapter_flags,
         updateStrategy = mihon.update_strategy,
         notes = mihon.notes, initialized = mihon.initialized,
-        memo = mihon.memo_hex and unhex(mihon.memo_hex) or nil,
+        memo = manga_memo,
         nextUpdate = mihon.next_update, excludedScanlators = mihon.excluded_scanlators,
         favoriteModifiedAt = mihon.favorite_modified_at,
         version = mihon.version, lastModifiedAt = mihon.last_modified_at,
@@ -652,7 +668,7 @@ function Backup.mangaFromEntry(key, entry, opts)
         if done[cid] then return end
         done[cid] = true
         local meta = meta_all[cid] or {}
-        local curl = meta.url or c.mihon_url or (a and a.chapter_url(cid)) or cid
+        local curl = meta.url or c.mihon_url or (a and a.chapter_url(cid, c, chapter_ctx)) or cid
         local number = c.number
         if meta.number_raw and number and round_float(meta.number_raw) == number then
             number = meta.number_raw
@@ -677,7 +693,8 @@ function Backup.mangaFromEntry(key, entry, opts)
             chapterNumber = float32(number or -1),
             sourceOrder = meta.source_order or c.source_order or (index - 1),
             version = meta.version, lastModifiedAt = meta.last_modified_at,
-            memo = meta.memo_hex and unhex(meta.memo_hex) or nil,
+            memo = meta.memo_hex and unhex(meta.memo_hex)
+                or (a and a.chapter_memo and a.chapter_memo(cid, c, chapter_ctx)) or nil,
             [PB.UNKNOWN] = unhex_list(meta.unknown_hex),
         }
     end
@@ -718,7 +735,7 @@ function Backup.mangaFromEntry(key, entry, opts)
     for _, cid in ipairs(sorted_keys(hist)) do
         local h = hist[cid]
         local meta = meta_all[cid] or {}
-        local hurl = h.url or meta.url or (a and a.chapter_url(cid)) or cid
+        local hurl = h.url or meta.url or (a and a.chapter_url(cid, nil, chapter_ctx)) or cid
         bm.history[#bm.history + 1] = { url = hurl, lastRead = h.last_read or 0,
             readDuration = h.duration }
     end

@@ -8,6 +8,7 @@
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local H = dofile(HERE .. "html.lua")
 local C = dofile(HERE .. "common.lua")
+local Mi = dofile(HERE .. "mihon.lua")
 
 local Base = {}
 
@@ -28,7 +29,7 @@ end
 
 -- o = { id, name, base (https://www.host), mobile (https://m.host),
 --       first_page (path of directory page 1), page_path (fmt for N > 1),
---       icon_url, description, version }
+--       icon_url, description, version, mihon = { name=, id= } }
 function Base.new(o)
     local BASE, MOBILE = o.base, o.mobile
     local COOKIE = "isAdult=1"
@@ -204,6 +205,19 @@ function Base.new(o)
         end
         return pages
     end
+
+    -- Mihon (src/en/mangahere, src/en/mangafox): setUrlWithoutDomain, so
+    -- SManga.url = "/manga/<slug>/", SChapter.url = "/manga/<slug>/[vNN/]cNNN/1.html".
+    S.mihon = Mi.new(Mi.merge({
+        name = o.name, lang = "en",
+        manga_id = function(url) return Mi.bare(url):match("^/manga/([%w_%-]+)/?$") end,
+        manga_url = function(id) return "/manga/" .. id .. "/" end,
+        chapter_id = function(url)
+            local p = Mi.bare(url):match("^/manga/([%w_%-]+/[%w_%./%-]+%.html)$")
+            return p and not p:find("..", 1, true) and p or nil
+        end,
+        chapter_url = function(id) return "/manga/" .. id end,
+    }, o.mihon))
 
     return S
 end

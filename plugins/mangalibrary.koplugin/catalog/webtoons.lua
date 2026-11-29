@@ -196,4 +196,22 @@ function S:pages(http, chapter)
     return pages
 end
 
+-- Mihon (src/all/webtoons, source "Webtoons.com"): SManga.url = the series
+-- path "/en/<genre>/<slug>/list?title_no=<n>" (setUrlWithoutDomain),
+-- SChapter.url = the API's viewerLink "/en/.../viewer?title_no=<n>&episode_no=<k>".
+-- Both are our ids as they are. Deep-linked entries use
+-- "/episodeList?titleNo=<n>" (or "/challenge/episodeList?...") and carry no
+-- genre/slug, so they cannot be mapped offline.
+local Mi = dofile(HERE .. "../sources/lib/mihon.lua")
+S.mihon = Mi.new({
+    name = "Webtoons.com", lang = LANG,
+    manga_id = function(url) return series_path(Mi.path(url)) end,
+    manga_url = function(id) return id end,
+    chapter_id = function(url)
+        local p = H.decode(Mi.path(url))
+        return p:match("^/[%w%-]+/[%w%-]+/[%w%-%%]+/[%w%-%%]+/viewer%?title_no=%d+&episode_no=%d+$")
+    end,
+    chapter_url = function(id) return id end,
+})
+
 return S
