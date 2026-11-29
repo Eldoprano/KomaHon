@@ -364,7 +364,7 @@ function Cache:start(items, background)
             if not ok then
                 io.stdout:write(string.format("[manga covers %d/%d] skipped: %s\n",
                     index, #missing, tostring(err):sub(1, 140)))
-            else
+            elseif index == #missing or index % 20 == 0 then -- keep crash.log short
                 io.stdout:write(string.format("[manga covers %d/%d] saved\n",
                     index, #missing))
             end

@@ -163,8 +163,10 @@ local function emit(chapters, output_path, progress, guard)
                     .. common .. le(0, 2) .. le(0, 2) .. le(0, 2) .. le(0, 2)
                     .. le(0, 4) .. le(offset, 4) .. name
                 done = done + 1
-                io.stdout:write(string.format("[mangalibrary volume %d/%d] %s\n", done, total, name))
-                io.stdout:flush()
+                if done == 1 or done == total or done % 50 == 0 then -- keep crash.log short
+                    io.stdout:write(string.format("[mangalibrary volume %d/%d] %s\n", done, total, name))
+                    io.stdout:flush()
+                end
                 if progress and progress(done, total, name) == false then error("Volume cancelled") end
                 assert(output:flush(), "Cannot checkpoint volume")
             end

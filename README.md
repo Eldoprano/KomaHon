@@ -55,9 +55,11 @@ grayscale like its screen
 - **Send logs** (Settings → Send logs): uploads the end of KOReader's
   `crash.log` with the app and KOReader versions, device model, free memory
   and storage and recent download errors, and shows a short code
-  (`KH-7Q4M`) to pass on to the developer. API keys, tokens, passwords and
-  cookies are removed on the device first; only the developer can read the
-  log, and it is deleted after 30 days. Asks for Wi-Fi only then. Needs a
+  (`KH-7Q4M`) to pass on to the developer. Removed on the device first: API
+  keys, tokens, passwords, cookies, manga titles and ids, file names, URL
+  paths, your server names, usernames, emails, IP and MAC addresses. The
+  server keeps no IP address. Only the developer can read the log, and it
+  is deleted after 30 days. Asks for Wi-Fi only then. Needs a
   log server: set `log_url` in `buildconfig.local.lua` (see
   `plugins/mangalibrary.koplugin/buildconfig.lua`) when you make your own build.
 - **Sources without a server**: MangaDex, WeebCentral and 34 bundled

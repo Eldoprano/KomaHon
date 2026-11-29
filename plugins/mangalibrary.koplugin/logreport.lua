@@ -11,6 +11,9 @@
 -- CI.exportTable(app) would put in a settings export (SyncYomi API key,
 -- tracker tokens, Suwayomi login) is replaced by CI.MASK wherever it appears,
 -- then generic patterns catch headers, cookies, query tokens and URL logins.
+-- LR.scrub then removes personal data: manga titles and ids, file names,
+-- URL paths, the user's own server names, usernames, emails, IP and MAC
+-- addresses (see "personal data" below).
 -- No UI widgets are loaded (testable with plain LuaJIT + the KOReader runtime).
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local json = require("dkjson")
@@ -194,6 +197,153 @@ function LR.redact(text, secrets)
     return text
 end
 
+-- ------------------------------------------------------------ personal data
+-- Secrets are gone after LR.redact; this removes what says who the reader is
+-- or what they read, and keeps what explains a problem (hosts, errors,
+-- tracebacks, sources): manga titles and ids become "[mangadex manga 3]",
+-- files under user storage "[file].cbz", URL paths "https://host/…", the
+-- user's own servers "[suwayomi-server]", plus usernames, emails, IPs, MACs.
+
+local function escape(s) return (s:gsub("%p", "%%%0")) end
+
+local function host_of(url) return type(url) == "string" and url:match("^%a+://([^/:?#%s]+)") or nil end
+
+--- What LR.scrub replaces, from the app's library, queue and settings.
+function LR.privacy(app)
+    local ctx = { names = {}, hosts = {}, users = {}, roots = {} }
+    local seen = {}
+    -- Short titles ("Gate") only as whole words; ids only when long enough
+    -- not to match ordinary numbers in the log.
+    local function name(v, placeholder, is_id)
+        if type(v) ~= "string" or seen[v] then return end
+        if is_id and (#v < 8 or (#v < 12 and v:match("^%d+$"))) then return end
+        if not is_id and #v < 3 then return end
+        seen[v] = true
+        ctx.names[#ctx.names + 1] = { v, placeholder, not is_id and #v < 8 }
+    end
+    local keys = {}
+    for key in pairs(app.library or {}) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for i, key in ipairs(keys) do
+        local entry = app.library[key]
+        local m = type(entry) == "table" and (entry.manga or entry) or {}
+        local label = "[" .. tostring(entry.source or "?") .. " manga " .. i .. "]"
+        name(m.title, label); name(entry.title, label)
+        name(tostring(m.id or ""), label, true); name(m.url, label, true)
+        for _, t in ipairs(type(m.alt_titles) == "table" and m.alt_titles or {}) do name(t, label) end
+    end
+    local n = #keys
+    for _, item in ipairs(app.queue and app.queue.items or {}) do
+        local m = item.manga or {}
+        if type(m.title) == "string" and not seen[m.title] then
+            n = n + 1
+            local label = "[" .. tostring(item.source_id or "?") .. " manga " .. n .. "]"
+            name(m.title, label); name(tostring(m.id or ""), label, true)
+        end
+        local c = item.chapter or {}
+        if type(c.title) == "string" and #c.title > 12 then name(c.title, "[chapter]") end
+    end
+    -- Longest first, so a title is not half-replaced by a shorter one.
+    table.sort(ctx.names, function(a, b) return #a[1] > #b[1] end)
+
+    local settings = app.settings
+    local function read(k) local v = settings and settings:readSetting(k); return type(v) == "table" and v or {} end
+    local function host(url, label)
+        local h = host_of(url)
+        if h and not ctx.hosts[h] then ctx.hosts[h] = label end
+    end
+    host(read("syncyomi").url, "[syncyomi-server]")
+    host(read("suwayomi").url, "[suwayomi-server]")
+    for _, u in ipairs(settings and settings:readSetting("extension_repos") or {}) do
+        local h = host_of(u)
+        -- Well-known public hosts stay readable.
+        if h and not h:match("github%.io$") and not h:match("githubusercontent%.com$") and h ~= "github.com" then
+            host(u, "[extension-server]")
+        end
+    end
+    local function user(v) if type(v) == "string" and #v >= 3 then ctx.users[#ctx.users + 1] = v end end
+    for _, creds in pairs(read("trackers")) do
+        if type(creds) == "table" then user(creds.username); user(creds.user_name); user(creds.email) end
+    end
+    user(read("suwayomi").username)
+
+    local okdir, dir = pcall(app.downloadDir, app)
+    if okdir and type(dir) == "string" and #dir > 1 then ctx.roots[#ctx.roots + 1] = (dir:gsub("/+$", "")) end
+    for _, r in ipairs({ "/mnt/onboard", "/mnt/sd", "/mnt/us", "/mnt/ext1", "/mnt/ext2", "/sdcard", "/storage/emulated/0" }) do
+        ctx.roots[#ctx.roots + 1] = r
+    end
+    table.sort(ctx.roots, function(a, b) return #a > #b end)
+    ctx.home = os.getenv("HOME")
+    return ctx
+end
+
+-- root/rest-of-path -> root/[file].ext, unless the first part is a system
+-- folder (".adds", ".kobo": KOReader and the plugin, needed for tracebacks).
+local function mask_paths(text, root)
+    local out, pos = {}, 1
+    local needle = root .. "/"
+    while true do
+        local s = text:find(needle, pos, true)
+        if not s then break end
+        local start = s + #needle
+        local line_end = text:find("[\r\n]", start) or (#text + 1)
+        out[#out + 1] = text:sub(pos, start - 1)
+        if text:sub(start, start) == "." or text:sub(start, start) == "[" then
+            pos = start
+        else
+            local rest = text:sub(start, line_end - 1)
+            -- The path ends after the first file extension, else at a quote or the line end.
+            local e = rest:find("%.%a%w?%w?%w?%f[^%w]")
+            local stop, ext
+            if e then
+                stop = rest:find("%f[^%w]", e + 1) or (#rest + 1)
+                ext = rest:sub(e, stop - 1)
+            else
+                stop = rest:find("[\"'<>|]") or rest:find("%s%s") or (#rest + 1)
+                ext = ""
+            end
+            out[#out + 1] = "[file]" .. ext
+            pos = start + stop - 1
+        end
+    end
+    if pos == 1 then return text end
+    out[#out + 1] = text:sub(pos)
+    return table.concat(out)
+end
+
+--- `text` without personal data (see LR.privacy). Run after LR.redact.
+function LR.scrub(text, ctx)
+    ctx = ctx or { names = {}, hosts = {}, users = {}, roots = {} }
+    -- URLs: keep scheme and host, drop path and query (slugs, searches, ids).
+    text = text:gsub("(%a[%w+.-]*://)([^/%s\"'<>]+)(/?[^%s\"'<>]*)", function(scheme, host, rest)
+        host = host:gsub("^.*@", "[login]@")
+        if rest == "" or rest == "/" then return scheme .. host .. rest end
+        return scheme .. host .. "/…"
+    end)
+    for h, label in pairs(ctx.hosts) do text = replace_plain(text, h, label) end
+    for _, root in ipairs(ctx.roots) do text = mask_paths(text, root) end
+    if ctx.home and #ctx.home > 1 then text = replace_plain(text, ctx.home, "~") end
+    for _, pair in ipairs(ctx.names) do
+        if pair[3] then text = text:gsub("%f[%w]" .. escape(pair[1]) .. "%f[^%w]", (pair[2]:gsub("%%", "%%%%")))
+        else text = replace_plain(text, pair[1], pair[2]) end
+    end
+    for _, u in ipairs(ctx.users) do text = text:gsub("%f[%w]" .. escape(u) .. "%f[^%w]", "[user]") end
+    text = text:gsub("[%w%.%%%+%-_]+@[%w%-]+%.[%w%.%-]*%a", "[email]")
+    -- IPv4 (127.0.0.1 and 0.0.0.0 are kept: they say "local", not who).
+    text = text:gsub("%f[%d]%d%d?%d?%.%d%d?%d?%.%d%d?%d?%.%d%d?%d?%f[^%d%.]", function(ip)
+        if ip == "127.0.0.1" or ip == "0.0.0.0" then return ip end
+        return "[ip]"
+    end)
+    -- IPv6 and MAC addresses; times like 10:00:01 have too few colons.
+    text = text:gsub("[%x:][%x:]+", function(s)
+        local colons = select(2, s:gsub(":", ""))
+        if s:find("::", 1, true) and colons >= 2 and #s >= 6 then return "[address]" end
+        if colons >= 5 and s:match("^%x%x?:") then return "[address]" end
+        return nil
+    end)
+    return text
+end
+
 -- ------------------------------------------------------------ device facts
 local function kb(n) return n and math.floor(n / 1024) or nil end
 
@@ -252,6 +402,46 @@ function LR.info(app)
     table.sort(src)
     while #src > 20 do table.remove(src) end
     if #src > 0 then info.source_errors = src end
+
+    -- What the user saw and what failed in the background, newest last.
+    local function stamp(t) return os.date("!%H:%M:%S", t or 0) end
+    local seen_msgs = {}
+    for _, m in ipairs(app.recent_messages or {}) do seen_msgs[#seen_msgs + 1] = stamp(m.time) .. " " .. m.text end
+    if #seen_msgs > 0 then info.recent_messages = seen_msgs end
+    local jobs = {}
+    for _, j in ipairs(package.loaded["mangalibrary.async_errors"] or {}) do jobs[#jobs + 1] = stamp(j.time) .. " " .. j.error end
+    if #jobs > 0 then info.recent_job_errors = jobs end
+    if app.async then info.jobs = { running = app.async.running, waiting = #(app.async.waiting or {}) } end
+
+    -- State, as flags and counts: no names, addresses or keys.
+    local s = app.settings
+    local function has(k) local v = s and s:readSetting(k); return type(v) == "table" and next(v) ~= nil end
+    local trackers = {}
+    for id, creds in pairs(s and s:readSetting("trackers") or {}) do
+        if type(creds) == "table" and creds.token then trackers[#trackers + 1] = id end
+    end
+    table.sort(trackers)
+    info.services = {
+        syncyomi = has("syncyomi") and (s:readSetting("syncyomi").api_key ~= nil) or false,
+        suwayomi = has("suwayomi"),
+        trackers = trackers,
+        extension_servers = #(s and s:readSetting("extension_repos") or {}),
+        last_sync = s and s:readSetting("last_sync") and os.date("!%Y-%m-%dT%H:%M:%SZ", s:readSetting("last_sync")) or nil,
+        syncing = app.syncing and true or false,
+    }
+    local sources = {}
+    for id in pairs(app.sources or {}) do sources[#sources + 1] = tostring(id) end
+    table.sort(sources)
+    info.sources = sources
+    local prefs = {}
+    for k, v in pairs(app.prefs or {}) do
+        local t = type(v)
+        if t == "boolean" or t == "number" or (t == "string" and #v <= 24 and not v:find("[/@:]")) then prefs[k] = v end
+    end
+    info.prefs = prefs
+    local screens = {}
+    for _, screen in ipairs(app.stack or {}) do screens[#screens + 1] = tostring(screen.name or "?") end
+    info.screens = screens
     return info
 end
 
@@ -268,15 +458,20 @@ function LR.collect(app, opts)
     info.log_file = path and path:match("([^/]+)$") or "none"
     info.log_file_bytes = size
     local secrets = LR.secrets(app)
-    log = LR.redact(log or "(no crash.log found)\n", secrets)
-    -- Info strings (queue errors, source errors) can quote URLs with tokens too.
-    local info_json = LR.redact(json.encode(info), secrets)
-    local decoded = json.decode(info_json)
+    local ctx = LR.privacy(app)
+    log = LR.scrub(LR.redact(log or "(no crash.log found)\n", secrets), ctx)
+    -- Info strings (queue errors, messages) can quote URLs, titles, tokens too.
+    local decoded = {}
+    for k, v in pairs(info) do
+        local text = LR.scrub(LR.redact(json.encode({ v }), secrets), ctx)
+        local ok, val = pcall(json.decode, text)
+        decoded[k] = ok and type(val) == "table" and val[1] or "(removed)"
+    end
     return {
         app = "komahon",
         version = (app.VERSION or "?") .. " " .. info.revision,
         device = tostring(info.device or "unknown"),
-        info = type(decoded) == "table" and decoded or { note = "info could not be encoded" },
+        info = decoded,
         log = log,
     }
 end
@@ -289,7 +484,7 @@ function LR.upload(http, report, url)
         url = url, method = "POST",
         headers = { ["Content-Type"] = "application/json", Accept = "application/json" },
         body = json.encode(report), max_bytes = 64 * 1024, timeout = 90,
-        ok_codes = { 200, 400, 413, 429, 503, 507 }, full = true,
+        ok_codes = { 200, 400, 411, 413, 429, 503, 507 }, full = true,
         user_agent = "KomaHon/" .. tostring(report.version):gsub("%s.*", ""),
     })
     local res = json.decode(raw.body or "")

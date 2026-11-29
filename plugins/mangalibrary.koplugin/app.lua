@@ -73,6 +73,7 @@ function App:init()
     self.categories = self.settings:readSetting("categories") or {}
     self.prefs = self.settings:readSetting("prefs") or {}
     self.stack = {}
+    self.async = Async -- for "Send logs" (job counts)
     self.update_status = nil
     self.sources, self.source_errors = {}, {}
     self.http = HTTP.new(function(fn)
@@ -825,7 +826,9 @@ function App:sendLogs()
     self:confirm("Send logs to the developer?\n\n" ..
         "Sends the end of KOReader's crash.log (up to " .. math.floor(LR.MAX_LOG / 1024) .. " KB), the app and " ..
         "KOReader versions, the device model, free memory and storage, and recent download errors.\n\n" ..
-        "API keys, tokens, passwords and cookies are removed first. Only the developer can read the log; " ..
+        "Removed first: API keys, tokens, passwords, cookies, and what says who you are or what you read " ..
+        "(manga titles, file names, web addresses, your server names, usernames, emails, IP addresses). " ..
+        "Only the developer can read the log; " ..
         "it is deleted after " .. LR.KEEP_DAYS .. " days.", "Send", function()
         self:online(function()
             self:toast("Sending logs…")
@@ -842,7 +845,7 @@ function App:sendLogs()
                 if top and not top.closed and top.refresh then top:refresh() end
             end, function(err)
                 self:message("Could not send the logs.\n\n" .. tostring(err):sub(1, 300))
-            end)
+            end, { timeout = 240 })
         end)
     end)
 end
@@ -1485,6 +1488,8 @@ function App:_show(screen)
     self.nav_count = (self.nav_count or 0) + 1
     UIManager:show(screen, (self.nav_count % App.FLASH_EVERY == 0) and "flashui" or "ui")
     if screen.onShown then screen:onShown() end
+    -- The file browser under this screen may take taps again (main.lua).
+    if self.fm_guard then UIManager:scheduleIn(0.5, function() self.fm_guard = false end) end
 end
 
 -- Second tap on the active bottom tab (Mihon's shortcuts). Returns true
@@ -1585,7 +1590,14 @@ end
 
 -- Dialog helpers ---------------------------------------------------------------------
 function App:message(text, timeout)
-    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = timeout })
+    text = tostring(text)
+    -- What the user saw, for "Send logs": in crash.log and the last 20 here.
+    logger.info("mangalibrary: message:", (text:gsub("\n+", " / ")):sub(1, 300))
+    self.recent_messages = self.recent_messages or {}
+    local list = self.recent_messages
+    list[#list + 1] = { time = os.time(), text = text:sub(1, 300) }
+    if #list > 20 then table.remove(list, 1) end
+    UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
 end
 function App:toast(text)
     UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false })

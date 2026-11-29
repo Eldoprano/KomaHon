@@ -70,9 +70,20 @@ local function image_type(path, max_bytes)
     end
     error("Incomplete or unsupported image (JPEG, PNG, GIF or WebP required; AVIF is unsupported)", 0)
 end
+-- crash.log keeps only so much (and "Send logs" sends its last 512 KB), so
+-- per-page lines are thinned: start, end, every 20th page, and anything
+-- that sounds like a problem.
+local function worth_logging(done, total, message)
+    if done <= 0 or done >= total or done % 20 == 0 then return true end
+    local m = tostring(message):lower()
+    return m:find("fail") or m:find("error") or m:find("retry") or m:find("skip") or m:find("cancel")
+        or m:find("missing") or m:find("invalid") or m:find("could not") or m:find("limit")
+end
 local function signal(callback, done, total, message)
-    io.stdout:write(string.format("[mangalibrary %d/%d] %s\n", done, total, message))
-    io.stdout:flush()
+    if worth_logging(done, total, message) then
+        io.stdout:write(string.format("[mangalibrary %d/%d] %s\n", done, total, message))
+        io.stdout:flush()
+    end
     if callback and callback(done, total, message) == false then error("Download cancelled; completed pages are saved", 0) end
 end
 -- Where a chapter's CBZ goes and where its pages are checkpointed while it

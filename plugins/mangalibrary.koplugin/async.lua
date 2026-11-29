@@ -8,6 +8,19 @@ local logger = require("logger")
 
 local Async = { jobs = {}, seq = 0 }
 
+-- The last failures, for "Send logs" (each is also written to crash.log,
+-- which survives a restart).
+-- Shared by every copy of this module (several files dofile it).
+Async.recent_errors = package.loaded["mangalibrary.async_errors"] or {}
+package.loaded["mangalibrary.async_errors"] = Async.recent_errors
+local function record_error(msg)
+    msg = tostring(msg)
+    logger.warn("mangalibrary: background task failed:", msg:sub(1, 500))
+    local list = Async.recent_errors
+    list[#list + 1] = { time = os.time(), error = msg:sub(1, 300) }
+    if #list > 20 then table.remove(list, 1) end
+end
+
 -- At most MAX_RUNNING children at once: every fork copies the page tables
 -- of a large KOReader process, and on a 256 MB Kobo too many at once makes
 -- fork() fail. Extra jobs wait their turn; a failed fork is retried.
@@ -27,6 +40,11 @@ end
 -- Returns a job handle with :cancel().
 function Async.run(fn, on_done, on_error, opts)
     opts = opts or {}
+    local caller_on_error = on_error
+    on_error = function(msg)
+        record_error(msg)
+        if caller_on_error then caller_on_error(msg) end
+    end
     Async.seq = Async.seq + 1
     local job = { id = Async.seq, cancelled = false, started = os.time() }
     function job.cancel(self) self.cancelled = true end

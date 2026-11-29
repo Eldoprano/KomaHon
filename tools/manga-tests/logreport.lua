@@ -125,7 +125,8 @@ no_secrets(report.log, "collected log")
 no_secrets(json.encode(report.info), "collected info")
 check(report.log:find("THE END\n$") and report.log:find("earlier bytes not sent", 1, true), "log tail capped")
 check(report.log:find("sync failed for key ••••", 1, true), "API key masked in the log")
-check(report.log:find("reader user reader opened Test Manga", 1, true), "username lines kept")
+check(report.log:find("INFO  [user] user [user] opened [mangadex manga 1]", 1, true), "username and queue title replaced: "
+    .. (report.log:match("[^\n]*opened[^\n]*") or ""))
 check(report.app == "komahon" and report.version:find("^" .. app.VERSION:gsub("%.", "%%.") .. " "), "app and version")
 local info = report.info
 check(type(info.revision) == "string" and info.revision ~= "" and not info.revision:find("$Format", 1, true),
@@ -135,12 +136,79 @@ check(info.device ~= nil and report.device == tostring(info.device), "device mod
 check(type(info.mem_available_kb) == "number" and type(info.mem_total_kb) == "number", "free memory")
 check(type(info.storage) == "table" and info.storage.free_mb >= 0, "storage")
 check(info.queue.failed == 1 and info.queue.done == 1, "queue counts")
-check(#info.queue_errors == 1 and info.queue_errors[1]:find("Test Manga", 1, true)
+check(#info.queue_errors == 1 and info.queue_errors[1]:find("[mangadex manga 1]", 1, true)
+    and not info.queue_errors[1]:find("Test Manga", 1, true)
     and info.queue_errors[1]:find("token=••••", 1, true), "queue error summary, redacted")
 check(info.log_file == "crash.log" and info.log_file_bytes > 8192, "log file noted")
 local none = LR.collect(app, { paths = { TMP .. "/nope.log" } })
 check(none.log:find("no crash.log found", 1, true) and none.info.log_file == "none", "missing crash.log still sends info")
 progress("PASS collect + redact")
+
+-- ----------------------------------------------------------- personal data
+local ROOT = TMP .. "/Manga"
+app.library["mangadex:abc"] = { source = "mangadex", manga = { id = "a1b2c3d4-uuid-one-piece-0000", title = "One Piece" } }
+app.library["weebcentral:x"] = { source = "weebcentral", manga = { id = "/series/01J7XYZ/gate", title = "Gate" } }
+app.library["madara:y"] = { source = "madara", manga = { id = "12345", title = "Ao" } }
+app.settings:saveSetting("extension_repos", { "https://ext.private-host.example.net/index.json",
+    "https://someone.github.io/repo/index.json" })
+local trk = app.settings:readSetting("trackers")
+trk.anilist.username = "kobofan42"
+app.settings:saveSetting("trackers", trk)
+local ctx = LR.privacy(app)
+local sample = table.concat({
+    "opened " .. ROOT .. "/One Piece/Chapter 1052 - The New Era.cbz ok",
+    "cover " .. ROOT .. "/Gate/cover.jpg",
+    "tb /mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/app.lua:123: in function 'x'",
+    "book /mnt/onboard/Books/My Private Diary.epub closed",
+    "GET https://api.mangadex.org/manga/a1b2c3d4-uuid-one-piece-0000/feed?limit=500 -> 200",
+    "GET https://weebcentral.com/series/01J7XYZ/gate -> 403",
+    "sync https://sync.example.org/api/sync/content failed",
+    "suwayomi https://kobo-user:••••@suwa.example.org/api/graphql",
+    "repo https://ext.private-host.example.net/index.json and https://someone.github.io/repo/index.json",
+    "Gateway timeout while reading One Piece and Ao no Exorcist; Ao done",
+    "anilist user kobofan42 synced; mail me@example.com",
+    "wifi ip 192.168.1.23 gateway 192.168.1.1 dns 8.8.8.8 local 127.0.0.1",
+    "mac aa:bb:cc:dd:ee:ff v6 fe80::1a2b:3c4d:5e6f:7a8b loopback ::1 std::string",
+    "11/29/26-10:00:01 INFO  version 2026.07.1 build 12345 took 10:00:01",
+}, "\n")
+local out = LR.scrub(LR.redact(sample, LR.secrets(app)), ctx)
+local function has_line(p) return out:find(p, 1, true) end
+check(has_line("opened " .. ROOT .. "/[file].cbz ok"), "manga file path masked, extension kept")
+check(has_line("cover " .. ROOT .. "/[file].jpg"), "cover path masked")
+check(has_line("/mnt/onboard/.adds/koreader/plugins/mangalibrary.koplugin/app.lua:123: in function 'x'"), "traceback path kept")
+check(has_line("book /mnt/onboard/[file].epub closed"), "other books masked")
+check(has_line("GET https://api.mangadex.org/… -> 200") and has_line("GET https://weebcentral.com/… -> 403"),
+    "URL host kept, path and query dropped")
+check(has_line("sync https://[syncyomi-server]/… failed"), "own SyncYomi host replaced")
+check(has_line("suwayomi https://[login]@[suwayomi-server]/…"), "Suwayomi login and host replaced")
+check(has_line("repo https://[extension-server]/… and https://someone.github.io/…"), "private extension host replaced, GitHub kept")
+check(has_line("Gateway timeout while reading [mangadex manga 2] and Ao no Exorcist; Ao done"),
+    "titles replaced; short title only as a word; 2-letter title ignored: " .. (out:match("[^\n]*Gateway[^\n]*") or ""))
+check(has_line("anilist user [user] synced; mail [email]"), "username and email replaced")
+check(has_line("wifi ip [ip] gateway [ip] dns [ip] local 127.0.0.1"), "IPv4 replaced, loopback kept")
+check(has_line("mac [address] v6 [address] loopback ::1 std::string"), "MAC and IPv6 replaced: " .. (out:match("[^\n]*mac [^\n]*") or ""))
+check(has_line("11/29/26-10:00:01 INFO  version 2026.07.1 build 12345 took 10:00:01"), "times, versions, short numbers kept")
+for _, bad in ipairs({ "One Piece", "The New Era", "Private Diary", "a1b2c3d4", "01J7XYZ", "private-host", "kobofan42",
+    "kobo-user", "192.168", "aa:bb", "fe80", "suwa.example", "sync.example", "me@" }) do
+    check(not out:find(bad, 1, true), "personal data left: " .. bad .. "\n" .. out)
+end
+progress("PASS personal data")
+
+-- Background job failures and shown messages end up in the report.
+local Async = dofile(HERE .. "async.lua")
+Async.run(function() error("boom from a job", 0) end, nil, function() end, { sync = true })
+app:message("Could not load One Piece: HTTP 500")
+local r2 = LR.collect(app, { paths = { log } })
+check(r2.info.recent_job_errors and r2.info.recent_job_errors[#r2.info.recent_job_errors]:find("boom from a job", 1, true),
+    "job failures reported")
+check(r2.info.recent_messages and r2.info.recent_messages[#r2.info.recent_messages]:find("Could not load [mangadex manga 2]: HTTP 500", 1, true),
+    "messages reported, titles replaced")
+check(r2.info.services and r2.info.services.syncyomi == true and table.concat(r2.info.services.trackers, ",") == "anilist,mal"
+    and r2.info.services.extension_servers == 2, "service flags")
+check(type(r2.info.prefs) == "table" and type(r2.info.sources) == "table" and type(r2.info.screens) == "table", "state snapshot")
+no_secrets(json.encode(r2), "second report")
+check(not json.encode(r2):find("One Piece", 1, true), "no titles in the report")
+progress("PASS diagnostics")
 
 -- ----------------------------------------------------------- upload
 local calls, ok, err = {}, nil, nil
