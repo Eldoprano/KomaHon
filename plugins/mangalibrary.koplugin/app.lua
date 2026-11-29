@@ -697,8 +697,11 @@ function App:syncNow(cb, opts)
             result = result or {}
             if type(result.library) == "table" then self:applySynced(before, result.library) end
             if type(result.categories) == "table" then
+                -- Copy first: in-process jobs hand back this very table.
+                local incoming = {}
+                for i, c in ipairs(result.categories) do incoming[i] = c end
                 for i = #self.categories, 1, -1 do self.categories[i] = nil end
-                for i, c in ipairs(result.categories) do self.categories[i] = c end
+                for i, c in ipairs(incoming) do self.categories[i] = c end
             end
             -- Manga from a bundled source that is not enabled yet: enable it.
             local enabled = self.extensions:enabledCatalog()

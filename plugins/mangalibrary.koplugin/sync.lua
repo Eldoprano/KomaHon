@@ -146,9 +146,11 @@ function Sync:pull()
     assert(etag and etag ~= "", "SyncYomi response has no ETag")
     local ok, backup = pcall(decode_body, res.body)
     if not ok then
-        -- like SY: unreadable remote data is overwritten by ours
-        log("remote data is not a valid backup (%s); it will be replaced", tostring(backup))
-        return nil, "", "invalid"
+        -- TachiyomiSY overwrites unreadable remote data with its own. Here
+        -- that could replace a phone's whole library with this device's
+        -- smaller one, so stop instead and leave the server untouched.
+        error("The SyncYomi data could not be read (" .. tostring(backup)
+            .. "). Nothing was uploaded; please report this.", 0)
     end
     return backup, etag, "ok"
 end
@@ -160,8 +162,12 @@ function Sync:push(backup, etag)
     if #(backup.backupManga or {}) == 0 and #(backup.backupCategories or {}) == 0 then
         error("Refusing to upload an empty library", 0)
     end
-    local body = Gzip.deflate(Backup.encode(backup))
-    local extra = { ["Content-Encoding"] = "gzip", ["Content-Type"] = "application/octet-stream" }
+    -- Plain protobuf, like the Android clients: SyncYomi stores the body as
+    -- sent and hands it back unchanged, and a user's real server held raw
+    -- protobuf from the phone. A gzip upload could not be read back by a
+    -- client that decodes the bytes directly. (Pulls accept both.)
+    local body = Backup.encode(backup)
+    local extra = { ["Content-Type"] = "application/octet-stream" }
     if etag and etag ~= "" then extra["If-Match"] = etag end
     local res = self:_request("PUT", "/api/sync/content", body, extra, { 200, 412 })
     if res.code == 412 then return false, "conflict" end
@@ -690,7 +696,10 @@ function Sync.apply(library, categories, backup, state, opts)
         local cur = library[key]
         local rm = remote.mihon
         if not cur then
-            if remote.favorite then
+            -- Non-library entries (removed from the library, but with reading
+            -- history) are kept too, as Mihon keeps them: otherwise the next
+            -- upload would drop them from the server.
+            do
                 ensure(remote)
                 for _, rc in ipairs(remote.chapters) do
                     local cid = tostring(rc.id)
@@ -821,10 +830,19 @@ local function v1_round(self, library, categories, now)
     if remote then
         merged, mstats = Sync.merge(localb, remote, { last_sync_ms = self.state.last_sync_ms })
     end
+    -- Safety net: an upload should never silently drop manga the server has.
+    -- When the server says "not modified", compare with what it held last time.
+    local remote_n = remote and #(remote.backupManga or {}) or (tonumber(self.state.server_manga) or 0)
+    local merged_n = #(merged.backupManga or {})
+    if remote_n > 0 and merged_n < remote_n and (remote_n - merged_n) > math.max(3, math.floor(remote_n * 0.05)) then
+        error(string.format("Sync stopped: the upload would remove %d of %d manga from the server. Nothing was uploaded.",
+            remote_n - merged_n, remote_n), 0)
+    end
     local ok, result = true, etag
     if #(merged.backupManga or {}) > 0 or #(merged.backupCategories or {}) > 0 then
         ok, result = self:push(merged, etag)
     end
+    if ok then self.state.server_manga = merged_n end
     return ok, result, remote, merged, mstats
 end
 

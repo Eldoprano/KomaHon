@@ -43,11 +43,12 @@ local function mock_server()
             if h["if-none-match"] and h["if-none-match"] == server.etag then return reply(304) end
             return reply(200, server.blob, { ETag = server.etag, ["Content-Type"] = "application/octet-stream" })
         elseif path == "/api/sync/content" and o.method == "PUT" then
-            assert(h["content-encoding"] == "gzip" and h["content-type"] == "application/octet-stream",
-                "upload is gzip octet-stream")
+            assert(h["content-encoding"] == nil and h["content-type"] == "application/octet-stream",
+                "upload is plain protobuf, like the Android clients")
+            assert(not Gzip.is_gzip(o.body), "upload body is not gzip")
             if server.before_put then local f = server.before_put; server.before_put = nil; f() end
             if h["if-match"] and h["if-match"] ~= server.etag then return reply(412) end
-            server.blob = Gzip.inflate(o.body)
+            server.blob = o.body
             server.n = server.n + 1
             server.etag = "uuid=" .. server.n
             return reply(200, "", { ETag = server.etag })
@@ -309,13 +310,44 @@ do
     s3.blob = "not a protobuf \255\255"
     s3.etag = "uuid=x"
     bad.library["mangadex:q"] = md_entry("q", "Q", { "q1" })
-    local _, _, st = bad:run()
-    check(st.pushed and Backup.decode(s3.blob).backupManga[1].url == "/manga/q", "invalid remote data is replaced")
+    local okb, errb = pcall(bad.run, bad)
+    check(not okb and tostring(errb):find("could not be read") and s3.blob == "not a protobuf \255\255",
+        "unreadable remote data stops the sync and is left untouched")
     local s4 = mock_server()
     s4.http.request = function() error("HTTP 401 from sync.example.test", 0) end
     local d4 = device(s4, "Unauthorized")
     local ok, err = pcall(d4.run, d4)
     check(not ok and tostring(err):find("401"), "HTTP errors propagate")
+end
+
+-- ------------------------------------------- entries outside the library
+do
+    -- A manga removed from the phone's library but with reading history must
+    -- survive this device's syncs (Mihon keeps such entries in its backups).
+    local s5 = mock_server()
+    local phone = device(s5, "Phone")
+    phone.library["mangadex:fav"] = md_entry("fav", "Fav", { "f1" })
+    phone.library["mangadex:old"] = md_entry("old", "Old", { "o1", "o2" }, { favorite = false, read = { o1 = true } })
+    phone:run()
+    local kobo = device(s5, "Kobo")
+    kobo:run()
+    check(kobo.library["mangadex:old"] and kobo.library["mangadex:old"].favorite == false,
+        "non-library entry with history is kept on the device")
+    kobo.library["mangadex:fav"].read.f1 = true
+    kobo:run() -- server data unchanged since the last pull (304)
+    local urls = {}
+    for _, bm in ipairs(s5:backup().backupManga) do urls[bm.url] = bm end
+    check(urls["/manga/old"] and urls["/manga/old"].chapters[1].read, "second sync still uploads the non-library entry")
+    -- Guard: an upload that would drop many manga is refused, even after a 304.
+    local s6 = mock_server()
+    local big = device(s6, "Big")
+    for i = 1, 40 do big.library["mangadex:b" .. i] = md_entry("b" .. i, "B" .. i, { "x" .. i }) end
+    big:run()
+    for i = 1, 30 do big.library["mangadex:b" .. i] = nil end
+    local before_blob = s6.blob
+    local okg, errg = pcall(big.run, big)
+    check(not okg and tostring(errg):find("would remove") and s6.blob == before_blob,
+        "upload that would drop many manga is refused")
 end
 
 print("sync: " .. count .. " checks passed")
