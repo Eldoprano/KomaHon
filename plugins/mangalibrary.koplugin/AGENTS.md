@@ -96,14 +96,19 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
 - Scenarios: `scenario_screens.lua` (all main screens, synthetic library),
   `scenario_reader.lua` (reader loop, transition page, reader menu),
   `scenario_backup.lua`, `scenario_ext.lua`, `scenario_tracking.lua`,
-  `scenario_live.lua` (live MangaDex browse, download, read).
+  `scenario_live.lua` (live MangaDex browse, download, read),
+  `scenario_readme.lua` (README shots with real covers).
 - `shot.lua` clears `settings/mangalibrary.lua`,
   `settings/mangalibrary-chapters/` and `settings/mangalibrary-library/` in
   the runtime directory and uses `/tmp/mangalibrary-shot`. If another agent
   may be using the same runtime, copy the runtime directory and run there.
 - Look at the PNGs; a scenario that "passes" can still render a wrong page.
-- Screenshots for docs: SFW titles and placeholder covers only, no real
-  server names, no file paths with user names (set `download_dir` first).
+- Screenshots for docs: SFW titles only, no real server names, no file
+  paths with user names (set `download_dir` first). `docs/screenshots/01`,
+  `02` and `06` come from `scenario_readme.lua`, which uses real MangaDex
+  covers and one real page: run `python3 tools/manga-tests/readme_assets.py`
+  first. The artwork stays in `~/.cache/komahon-readme/`, never in the repo;
+  only the rendered (grayscale) screenshots are committed.
 
 ## Packaging and installing on a Kobo
 
