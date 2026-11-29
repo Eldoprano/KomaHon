@@ -70,28 +70,34 @@ function Reader.memberPage(path, member)
     return result
 end
 
-function Reader.configure(ui, page)
+function Reader.configure(ui, page, opts)
     assert(ui and ui.zooming and ui.paging and ui.menu,
         "KOReader reader is not ready")
-    ui.disable_double_tap = false
-    ui.zooming:onSetZoomMode("page") -- full uncropped page, fitted to screen
+    opts = opts or {}
+    ui.disable_double_tap = opts.double_tap_zoom == false
+    if not opts.scroll then
+        ui.zooming:onSetZoomMode("page") -- full uncropped page, fitted to screen
+    end
     if page then ui.paging:onGotoPage(page) end
+    -- Manga is read right-to-left: the left side of the screen moves forward.
+    local back_dir, fwd_dir = -1, 1
+    if opts.rtl then back_dir, fwd_dir = 1, -1 end
     if not require("device"):isTouchDevice() then return true end
 
-    ui:registerTouchZones({
+    local zones = {
         {
             id = "mangalibrary_previous_page", ges = "tap",
             screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 0.32, ratio_h = 1 },
             overrides = { "tap_forward", "tap_backward", "readermenu_tap",
                 "readermenu_ext_tap" },
-            handler = function() return ui.paging:onGotoViewRel(-1) end,
+            handler = function() return ui.paging:onGotoViewRel(back_dir) end,
         },
         {
             id = "mangalibrary_next_page", ges = "tap",
             screen_zone = { ratio_x = 0.68, ratio_y = 0, ratio_w = 0.32, ratio_h = 1 },
             overrides = { "tap_forward", "tap_backward", "readermenu_tap",
                 "readermenu_ext_tap" },
-            handler = function() return ui.paging:onGotoViewRel(1) end,
+            handler = function() return ui.paging:onGotoViewRel(fwd_dir) end,
         },
         {
             id = "mangalibrary_reader_menu", ges = "tap",
@@ -100,7 +106,8 @@ function Reader.configure(ui, page)
                 "readermenu_ext_tap" },
             handler = function(gesture) return ui.menu:onTapShowMenu(gesture) end,
         },
-        {
+    }
+    if not ui.disable_double_tap then zones[#zones + 1] = {
             id = "mangalibrary_zoom_toggle", ges = "double_tap",
             screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
             overrides = { "double_tap_left_side", "double_tap_right_side",
@@ -110,8 +117,9 @@ function Reader.configure(ui, page)
                 ui.zooming:onToggleFreeZoom(nil, gesture)
                 return true
             end,
-        },
-    })
+        }
+    end
+    ui:registerTouchZones(zones)
     return true
 end
 

@@ -103,6 +103,7 @@ function Queue.new(options)
         download = options.download or Download,
         http_factory = options.http_factory or HTTP.new,
         items = options.settings:readSetting("download_queue") or {},
+        paused = options.settings:readSetting("download_paused") or false,
         sequence = options.settings:readSetting("download_queue_sequence") or 0,
         worker = nil, tick_scheduled = false, started = false,
     }, Queue)
@@ -395,6 +396,79 @@ function Queue:cancel(id)
     return false
 end
 
+-- Pause keeps queued jobs; the running chapter stops and resumes later from
+-- its verified page files.
+function Queue:pause()
+    self.paused = true
+    self.settings:saveSetting("download_paused", true)
+    if self.worker then
+        local item = self.worker.item
+        if item.status == "downloading" or item.status == "building" then
+            item.status, item.message = "queued", "Paused"
+        end
+        ffiutil.terminateSubProcess(self.worker.pid)
+        self.worker.terminated = true
+    end
+    self:_save()
+    self:_schedule()
+end
+function Queue:resume()
+    self.paused = false
+    self.settings:saveSetting("download_paused", false)
+    self:_save()
+    self:_schedule()
+end
+function Queue:isPaused() return self.paused end
+
+local function index_of(items, id)
+    for i, item in ipairs(items) do if item.id == tostring(id) then return i end end
+end
+-- Move a job to the front of the waiting jobs (e.g. "read now").
+function Queue:prioritize(id)
+    local i = index_of(self.items, id)
+    if not i then return end
+    local item = table.remove(self.items, i)
+    local pos = 1
+    for j, other in ipairs(self.items) do
+        if other.status == "downloading" or other.status == "building" then pos = j + 1 end
+    end
+    table.insert(self.items, pos, item)
+    self:_save()
+    self:_schedule()
+end
+function Queue:moveToEnd(id)
+    local i = index_of(self.items, id)
+    if not i then return end
+    local item = table.remove(self.items, i)
+    self.items[#self.items + 1] = item
+    self:_save()
+end
+function Queue:cancelAll()
+    local n = 0
+    for _, item in ipairs(self.items) do
+        if item.status == "queued" or item.status == "downloading" then
+            item.status, item.message = "cancelled", "Cancelled"
+            n = n + 1
+        end
+    end
+    if self.worker then
+        ffiutil.terminateSubProcess(self.worker.pid)
+        self.worker.terminated = true
+    end
+    self:_save()
+    self:_schedule()
+    return n
+end
+-- Remove cancelled/failed entries entirely (they keep partial pages on disk).
+function Queue:remove(id)
+    local i = index_of(self.items, id)
+    if not i then return end
+    local item = self.items[i]
+    if item.status == "downloading" then self:cancel(id) end
+    table.remove(self.items, i)
+    self:_save()
+end
+
 function Queue:start()
     self.started = true
     self:_schedule()
@@ -433,7 +507,7 @@ function Queue:_schedule()
 end
 
 function Queue:_next()
-    if self.worker then return end
+    if self.worker or self.paused then return end
     for _, item in ipairs(self.items) do
         if item.status == "queued" then
             if item.kind == "volume" then

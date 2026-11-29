@@ -1,0 +1,497 @@
+-- Minimal immediate-mode UI kit for e-ink: a full-screen canvas that rebuilds a
+-- list of draw ops + hit rectangles. Every screen subclasses Kit.Screen and
+-- implements :build(). Sizes scale with the device, so the same layout works
+-- on a 6" Kobo Glo, a 10" Elipsa, a Kindle or a phone.
+local Blitbuffer = require("ffi/blitbuffer")
+local Device = require("device")
+local Font = require("ui/font")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local IconWidget = require("ui/widget/iconwidget")
+local ImageWidget = require("ui/widget/imagewidget")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local TextBoxWidget = require("ui/widget/textboxwidget")
+local TextWidget = require("ui/widget/textwidget")
+local UIManager = require("ui/uimanager")
+local lfs = require("libs/libkoreader-lfs")
+
+local Screen = Device.screen
+local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
+local ICONS = HERE .. "../icons/"
+
+local Kit = {}
+Kit.BLACK, Kit.WHITE = Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE
+Kit.GRAY = Blitbuffer.COLOR_GRAY
+Kit.LIGHT = Blitbuffer.COLOR_LIGHT_GRAY
+Kit.DARK = Blitbuffer.COLOR_DARK_GRAY
+Kit.FAINT = Blitbuffer.gray(0.08)
+Kit.MID = Blitbuffer.gray(0.55)
+
+function Kit.S(px) return Screen:scaleBySize(px) end
+local S = Kit.S
+function Kit.width() return Screen:getWidth() end
+function Kit.height() return Screen:getHeight() end
+
+-- Layout constants shared by all screens.
+function Kit.metrics()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    return {
+        w = w, h = h,
+        pad = S(12), gap = S(8),
+        top_h = S(50), nav_h = S(58), tab_h = S(40), row_h = S(58),
+        icon = S(26), small_icon = S(20),
+    }
+end
+
+local face_cache = {}
+function Kit.face(size, bold)
+    local key = size .. (bold and "b" or "")
+    if not face_cache[key] then
+        face_cache[key] = Font:getFace(bold and "NotoSans-Bold.ttf" or "cfont", size)
+    end
+    return face_cache[key]
+end
+
+Kit.Screen = InputContainer:extend{
+    name = "mangalibrary_screen",
+    covers_fullscreen = true,
+    page = 1,
+}
+
+function Kit.Screen:init()
+    self.m = Kit.metrics()
+    self.dimen = Geom:new{ x = 0, y = 0, w = self.m.w, h = self.m.h }
+    local range = self.dimen
+    self.ges_events = {
+        Tap = { GestureRange:new{ ges = "tap", range = range } },
+        Hold = { GestureRange:new{ ges = "hold", range = range } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = range } },
+    }
+    if Device:hasKeys() then
+        self.key_events = {
+            Back = { { Device.input.group.Back } },
+            NextPage = { { Device.input.group.PgFwd } },
+            PrevPage = { { Device.input.group.PgBack } },
+        }
+    end
+    self.ops, self.hits, self.widgets = {}, {}, {}
+    if self.setup then self:setup() end
+    self:rebuild()
+end
+
+function Kit.Screen:clear()
+    for _, widget in ipairs(self.widgets) do pcall(widget.free, widget, true) end
+    self.ops, self.hits, self.widgets = {}, {}, {}
+end
+
+function Kit.Screen:rebuild()
+    self:clear()
+    self:build()
+end
+
+-- Rebuild and request a repaint. "ui" is a fast partial refresh; pass
+-- "flashui" occasionally (page changes) to clear e-ink ghosting.
+function Kit.Screen:refresh(mode)
+    if self.closed then return end
+    self:rebuild()
+    UIManager:setDirty(self, mode or "ui")
+end
+
+function Kit.Screen:paintTo(bb, x, y)
+    self.dimen.x, self.dimen.y = x, y
+    bb:paintRect(x, y, self.m.w, self.m.h, Kit.WHITE)
+    for _, op in ipairs(self.ops) do
+        if op.kind == "rect" then
+            bb:paintRect(x + op.x, y + op.y, op.w, op.h, op.color)
+        elseif op.kind == "border" then
+            bb:paintBorder(x + op.x, y + op.y, op.w, op.h, op.size, op.color, op.radius)
+        elseif op.kind == "rrect" then
+            bb:paintRoundedRect(x + op.x, y + op.y, op.w, op.h, op.color, op.radius)
+        elseif op.kind == "widget" then
+            op.widget:paintTo(bb, x + op.x, y + op.y)
+        elseif op.kind == "invert" then
+            bb:invertRect(x + op.x, y + op.y, op.w, op.h)
+        end
+    end
+end
+
+-- Draw primitives ---------------------------------------------------------
+function Kit.Screen:rect(x, y, w, h, color)
+    self.ops[#self.ops + 1] = { kind = "rect", x = x, y = y, w = w, h = h, color = color or Kit.BLACK }
+end
+function Kit.Screen:border(x, y, w, h, size, color, radius)
+    self.ops[#self.ops + 1] = { kind = "border", x = x, y = y, w = w, h = h,
+        size = size or 1, color = color or Kit.BLACK, radius = radius }
+end
+function Kit.Screen:rrect(x, y, w, h, color, radius)
+    self.ops[#self.ops + 1] = { kind = "rrect", x = x, y = y, w = w, h = h,
+        color = color or Kit.BLACK, radius = radius or S(6) }
+end
+function Kit.Screen:invert(x, y, w, h)
+    self.ops[#self.ops + 1] = { kind = "invert", x = x, y = y, w = w, h = h }
+end
+function Kit.Screen:widget(widget, x, y)
+    self.widgets[#self.widgets + 1] = widget
+    self.ops[#self.ops + 1] = { kind = "widget", widget = widget, x = x, y = y }
+    return widget
+end
+-- Single line text, truncated with an ellipsis. align: left|center|right.
+-- Returns the rendered height.
+function Kit.Screen:text(str, x, y, w, opts)
+    opts = opts or {}
+    local widget = TextWidget:new{
+        text = tostring(str or ""), face = Kit.face(opts.size or 16, opts.bold),
+        max_width = w, fgcolor = opts.color or Kit.BLACK, bold = opts.bold and false,
+        padding = 0,
+    }
+    local size = widget:getSize()
+    local dx = 0
+    if opts.align == "center" then dx = math.floor((w - size.w) / 2)
+    elseif opts.align == "right" then dx = w - size.w end
+    local dy = opts.h and math.floor((opts.h - size.h) / 2) or 0
+    self:widget(widget, x + math.max(0, dx), y + dy)
+    return size.h, size.w
+end
+function Kit.Screen:measure(str, size, bold)
+    local widget = TextWidget:new{ text = tostring(str or ""), face = Kit.face(size or 16, bold), padding = 0 }
+    local dim = widget:getSize()
+    widget:free()
+    return dim.w, dim.h
+end
+-- Multi-line text box clipped to h with an ellipsis. Returns used height.
+function Kit.Screen:textbox(str, x, y, w, h, opts)
+    opts = opts or {}
+    local widget = TextBoxWidget:new{
+        text = tostring(str or ""), width = w, height = h,
+        face = Kit.face(opts.size or 16, opts.bold), fgcolor = opts.color or Kit.BLACK,
+        alignment = opts.align or "left", line_height = opts.line_height or 0.15,
+        height_overflow_show_ellipsis = true, height_adjust = not h and true or nil,
+    }
+    self:widget(widget, x, y)
+    return widget:getSize().h
+end
+function Kit.Screen:icon(name, x, y, size, opts)
+    local file = name:find("/", 1, true) and name or (ICONS .. name .. ".svg")
+    local widget = IconWidget:new{ file = file, width = size, height = size, alpha = true }
+    if opts and opts.invert then
+        -- Draw black-on-white, then invert the square: a white icon on black.
+        self:rect(x, y, size, size, Kit.WHITE)
+        self:widget(widget, x, y)
+        self:invert(x, y, size, size)
+        return
+    end
+    self:widget(widget, x, y)
+end
+function Kit.Screen:image(path, x, y, w, h, opts)
+    if type(path) ~= "string" or lfs.attributes(path, "mode") ~= "file" then return false end
+    local ok, widget = pcall(ImageWidget.new, ImageWidget, {
+        file = path, width = w, height = h, scale_factor = 0,
+        file_do_cache = false, alpha = false,
+        stretch_limit_percentage = opts and opts.stretch or nil,
+    })
+    if not ok then return false end
+    local ok_size, size = pcall(widget.getSize, widget)
+    if not ok_size then return false end
+    -- Centre fitted image inside the box.
+    self:widget(widget, x + math.floor((w - size.w) / 2), y + math.floor((h - size.h) / 2))
+    return true
+end
+function Kit.Screen:hit(x, y, w, h, on_tap, on_hold, data)
+    self.hits[#self.hits + 1] = { x = x, y = y, w = w, h = h, tap = on_tap, hold = on_hold, data = data }
+end
+
+-- Composite helpers -------------------------------------------------------
+-- Top app bar. opts: title, subtitle, back(fn), actions {{icon=, cb=, label=}}
+-- Returns its height.
+function Kit.Screen:topBar(opts)
+    local m = self.m
+    local h = m.top_h
+    local x = m.pad
+    if opts.selection then
+        self:rect(0, 0, m.w, h, Kit.BLACK)
+    end
+    local inv = opts.selection and { invert = true } or nil
+    if opts.back then
+        self:icon(opts.close_icon and "close" or "back", x, math.floor((h - m.icon) / 2), m.icon, inv)
+        self:hit(0, 0, x + m.icon + m.pad, h, opts.back)
+        x = x + m.icon + m.pad * 1.5
+    end
+    local actions = opts.actions or {}
+    local actions_w = #actions * (m.icon + m.pad * 1.6)
+    local tw = m.w - x - actions_w - m.pad
+    local color = opts.selection and Kit.WHITE or Kit.BLACK
+    if opts.subtitle then
+        self:text(opts.title, x, S(6), tw, { size = 19, bold = true, color = color })
+        self:text(opts.subtitle, x, S(29), tw, { size = 12, color = opts.selection and Kit.WHITE or Kit.DARK })
+    else
+        self:text(opts.title, x, 0, tw, { size = 20, bold = true, h = h, color = color })
+    end
+    local ax = m.w - m.pad - m.icon
+    for i = #actions, 1, -1 do
+        local action = actions[i]
+        if action.label then
+            local lw = self:measure(action.label, 15, true)
+            ax = ax - lw + m.icon
+            self:text(action.label, ax, 0, lw + 2, { size = 15, bold = true, h = h, color = color })
+            self:hit(ax - m.pad / 2, 0, lw + m.pad, h, action.cb, action.hold)
+        else
+            self:icon(action.icon, ax, math.floor((h - m.icon) / 2), m.icon, inv)
+            self:hit(ax - m.pad * 0.8, 0, m.icon + m.pad * 1.6, h, action.cb, action.hold)
+        end
+        ax = ax - m.icon - m.pad * 1.6
+    end
+    if not opts.selection and not opts.no_line then self:rect(0, h - 1, m.w, 1, Kit.GRAY) end
+    return h
+end
+
+Kit.TABS = {
+    { id = "library", label = "Library", icon = "library" },
+    { id = "updates", label = "Updates", icon = "updates" },
+    { id = "history", label = "History", icon = "history" },
+    { id = "browse", label = "Browse", icon = "browse" },
+    { id = "more", label = "More", icon = "more" },
+}
+-- Bottom navigation like Mihon. Returns its top y.
+function Kit.Screen:bottomNav(active, on_tab, badges)
+    local m = self.m
+    local y = m.h - m.nav_h
+    self:rect(0, y, m.w, 1, Kit.BLACK)
+    local tw = m.w / #Kit.TABS
+    for i, tab in ipairs(Kit.TABS) do
+        local x = math.floor((i - 1) * tw)
+        local is_active = tab.id == active
+        local isz = m.small_icon + S(2)
+        if is_active then
+            self:rrect(math.floor(x + tw / 2 - isz * 1.3), y + S(5), math.floor(isz * 2.6), isz + S(6), Kit.LIGHT, S(14))
+        end
+        self:icon(tab.icon, math.floor(x + (tw - isz) / 2), y + S(8), isz)
+        self:text(tab.label, x, y + S(8) + isz + S(3), math.floor(tw), { size = 11, bold = is_active, align = "center" })
+        local badge = badges and badges[tab.id]
+        if badge and badge ~= 0 then
+            self:badge(tostring(badge), math.floor(x + tw / 2 + isz * 0.4), y + S(3), true)
+        end
+        self:hit(x, y, math.ceil(tw), m.nav_h, function() on_tab(tab.id) end)
+    end
+    return y
+end
+
+-- Small rounded label (unread count, "Downloaded", language…).
+function Kit.Screen:badge(str, x, y, inverted, size)
+    local fs = size or 11
+    local w, h = self:measure(str, fs, true)
+    local bw, bh = w + S(8), h + S(2)
+    if inverted then self:rrect(x, y, bw, bh, Kit.BLACK, S(4))
+    else
+        self:rrect(x, y, bw, bh, Kit.WHITE, S(4))
+        self:border(x, y, bw, bh, 1, Kit.BLACK, S(4))
+    end
+    self:text(str, x + S(4), y + S(1), w + 1, { size = fs, bold = true, color = inverted and Kit.WHITE or Kit.BLACK })
+    return bw, bh
+end
+
+-- Horizontal tab strip (library categories, browse tabs). Paginates itself
+-- when the tabs do not fit. Returns its height.
+function Kit.Screen:tabStrip(tabs, active, y, on_select, opts)
+    local m = self.m
+    local h = m.tab_h
+    local widths, total = {}, 0
+    for i, tab in ipairs(tabs) do
+        local label = tab.label .. (tab.count and ("  " .. tab.count) or "")
+        local w = self:measure(label, 14, true) + 2 * m.pad
+        widths[i] = { w = w, label = label }
+        total = total + w
+    end
+    local fill = opts and opts.fill and total <= m.w
+    local x = 0
+    -- Keep the active tab visible: start from a window containing it.
+    self.tab_offset = self.tab_offset or 0
+    local start = 1
+    if total > m.w then
+        local acc = 0
+        for i = active, 1, -1 do
+            acc = acc + widths[i].w
+            if acc > m.w - S(40) then start = i + 1; break end
+            start = i
+        end
+        if start > 1 then
+            self:text("‹", 0, y, S(20), { size = 18, bold = true, h = h, align = "center" })
+            self:hit(0, y, S(22), h, function() on_select(math.max(1, start - 1)) end)
+            x = S(22)
+        end
+    end
+    for i = start, #tabs do
+        local w = fill and math.floor(m.w / #tabs) or widths[i].w
+        if x + w > m.w then
+            self:text("›", m.w - S(20), y, S(20), { size = 18, bold = true, h = h, align = "center" })
+            self:hit(m.w - S(24), y, S(24), h, function() on_select(i) end)
+            break
+        end
+        local is_active = i == active
+        self:text(widths[i].label, x, y, w, { size = 14, bold = is_active, h = h, align = "center",
+            color = is_active and Kit.BLACK or Kit.DARK })
+        if is_active then self:rect(x + S(6), y + h - S(4), w - S(12), S(3), Kit.BLACK) end
+        self:hit(x, y, w, h, function() on_select(i) end)
+        x = x + w
+    end
+    self:rect(0, y + h - 1, m.w, 1, Kit.LIGHT)
+    return h
+end
+
+-- Pager row: "‹  2 / 5  ›". Returns its height.
+function Kit.Screen:pager(page, total, y, on_page, extra_label)
+    local m = self.m
+    local h = S(36)
+    self:rect(0, y, m.w, 1, Kit.LIGHT)
+    local label = extra_label or string.format("%d / %d", page, math.max(1, total))
+    self:text(label, 0, y, m.w, { size = 13, h = h, align = "center", color = Kit.DARK })
+    if page > 1 then
+        self:icon("back", m.pad, y + math.floor((h - m.small_icon) / 2), m.small_icon)
+        self:hit(0, y, math.floor(m.w * 0.35), h, function() on_page(page - 1) end)
+    end
+    if page < total then
+        self:text("›", m.w - m.pad - S(20), y, S(20), { size = 22, bold = true, h = h, align = "center" })
+        self:hit(math.floor(m.w * 0.65), y, math.ceil(m.w * 0.35), h, function() on_page(page + 1) end)
+    end
+    return h
+end
+
+-- Pill button. style: "filled" | "outline" | "text". Returns width.
+function Kit.Screen:button(label, x, y, w, h, cb, style, icon)
+    style = style or "outline"
+    if style == "filled" then self:rrect(x, y, w, h, Kit.BLACK, S(8))
+    elseif style == "outline" then self:border(x, y, w, h, S(2), Kit.BLACK, S(8)) end
+    local color = style == "filled" and Kit.WHITE or Kit.BLACK
+    if icon then
+        local isz = math.min(h - S(10), self.m.small_icon)
+        local tw = self:measure(label, 14, true)
+        local total = isz + S(6) + tw
+        local sx = x + math.floor((w - total) / 2)
+        self:icon(icon, sx, y + math.floor((h - isz) / 2), isz, style == "filled" and { invert = true } or nil)
+        self:text(label, sx + isz + S(6), y, tw + 2, { size = 14, bold = true, h = h, color = color })
+    else
+        self:text(label, x, y, w, { size = 14, bold = true, h = h, align = "center", color = color })
+    end
+    if cb then self:hit(x, y, w, h, cb) end
+    return w
+end
+
+-- Centered message for empty/loading/error states.
+function Kit.Screen:centerMessage(text, y, h, opts)
+    local m = self.m
+    local bh = math.min(h, S(200))
+    local ty = y + math.floor((h - bh) / 2)
+    if opts and opts.icon then
+        self:icon(opts.icon, math.floor((m.w - S(48)) / 2), ty - S(56), S(48))
+    end
+    self:textbox(text, m.pad * 3, ty, m.w - m.pad * 6, bh, { size = 16, align = "center", color = Kit.DARK })
+    if opts and opts.button then
+        local bw = math.min(m.w - 6 * m.pad, S(220))
+        self:button(opts.button, math.floor((m.w - bw) / 2), ty + S(90), bw, S(42), opts.cb, "outline")
+    end
+end
+
+-- Event handling ------------------------------------------------------------
+local function find(hits, x, y)
+    for i = #hits, 1, -1 do
+        local h = hits[i]
+        if x >= h.x and x < h.x + h.w and y >= h.y and y < h.y + h.h then return h end
+    end
+end
+function Kit.Screen:onTap(_, ges)
+    local hit = find(self.hits, ges.pos.x - self.dimen.x, ges.pos.y - self.dimen.y)
+    if hit and hit.tap then hit.tap(hit.data) end
+    return true
+end
+function Kit.Screen:onHold(_, ges)
+    local hit = find(self.hits, ges.pos.x - self.dimen.x, ges.pos.y - self.dimen.y)
+    if hit then
+        if hit.hold then hit.hold(hit.data) elseif hit.tap then hit.tap(hit.data) end
+    end
+    return true
+end
+function Kit.Screen:onSwipe(_, ges)
+    local dir = ges.direction
+    if dir == "west" or dir == "north" then return self:onNextPage() end
+    if dir == "east" or dir == "south" then
+        if dir == "east" and self.swipe_back and (self.page or 1) <= 1 then return self:onBack() end
+        return self:onPrevPage()
+    end
+    return true
+end
+function Kit.Screen:onNextPage()
+    if self.goPage then self:goPage((self.page or 1) + 1) end
+    return true
+end
+function Kit.Screen:onPrevPage()
+    if self.goPage then self:goPage((self.page or 1) - 1) end
+    return true
+end
+function Kit.Screen:onBack()
+    if self.on_back then self.on_back() end
+    return true
+end
+function Kit.Screen:onClose() return self:onBack() end
+function Kit.Screen:onCloseWidget()
+    self.closed = true
+    self:clear()
+    if self.on_closed then self.on_closed() end
+end
+
+-- Grid helper: compute card size for a cover grid in a given area.
+function Kit.coverGrid(area_w, area_h, columns, pad, gap, title_lines)
+    columns = columns or (area_w >= S(560) and 3 or 2)
+    local card_w = math.floor((area_w - 2 * pad - gap * (columns - 1)) / columns)
+    local cover_h = math.floor(card_w * 1.45)
+    local title_h = S(16) * (title_lines or 2) + S(6)
+    local card_h = cover_h + title_h
+    local rows = math.max(1, math.floor((area_h - pad + gap) / (card_h + gap)))
+    -- If one row leaves lots of space, shrink covers slightly to fit another.
+    local extra = area_h - pad - rows * (card_h + gap)
+    if extra > card_h * 0.55 then
+        local target_h = math.floor((area_h - pad + gap) / (rows + 1)) - gap
+        cover_h = target_h - title_h
+        card_h = target_h
+        rows = rows + 1
+    end
+    return { columns = columns, rows = rows, card_w = card_w, card_h = card_h,
+        cover_h = cover_h, per_page = columns * rows }
+end
+
+-- Cover card: cover image (or title placeholder), badges, title below.
+function Kit.Screen:coverCard(item, x, y, g, opts)
+    opts = opts or {}
+    local w, ch = g.card_w, g.cover_h
+    self:rect(x, y, w, ch, Kit.FAINT)
+    local drawn = self:image(item.cover_path, x, y, w, ch)
+    if not drawn then
+        self:textbox(item.title or "", x + S(6), y + S(10), w - S(12), ch - S(20),
+            { size = 14, bold = true, align = "center", color = Kit.DARK })
+    end
+    self:border(x, y, w, ch, 1, Kit.GRAY)
+    if item.dim then
+        -- In-library marker for browse results (Mihon dims these).
+        self:badge("In library", x + S(4), y + S(4), true)
+    end
+    local bx = x + S(4)
+    if item.unread and item.unread > 0 then
+        local bw = self:badge(tostring(item.unread), bx, y + S(4), true)
+        bx = bx + bw + S(2)
+    end
+    if item.downloaded and item.downloaded > 0 then
+        self:badge(tostring(item.downloaded), bx, y + S(4), false)
+    end
+    if item.lang then
+        local lw = self:measure(item.lang, 10, true)
+        self:badge(item.lang, x + w - lw - S(12), y + S(4), false, 10)
+    end
+    if item.selected then
+        self:rect(x, y, w, S(5), Kit.BLACK)
+        self:border(x - S(3), y - S(3), w + S(6), ch + S(6), S(4), Kit.BLACK)
+        self:icon("checkbox", x + w - S(30), y + ch - S(30), S(26))
+    end
+    self:textbox(item.title or "Untitled", x, y + ch + S(4), w, g.card_h - ch - S(4),
+        { size = 13, bold = true, line_height = 0.05 })
+    self:hit(x, y, w, g.card_h, opts.on_tap, opts.on_hold, item)
+end
+
+return Kit

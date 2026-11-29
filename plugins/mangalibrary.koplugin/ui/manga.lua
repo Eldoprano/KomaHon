@@ -1,0 +1,519 @@
+-- Manga details (Mihon's MangaScreen): cover + info header, library/tracking
+-- buttons, description, chapter list with read/bookmark/download state,
+-- Start/Resume button, chapter selection mode.
+local TextViewer = require("ui/widget/textviewer")
+local UIManager = require("ui/uimanager")
+local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
+local Kit = dofile(HERE .. "kit.lua")
+local S = Kit.S
+
+local MangaScreen = Kit.Screen:extend{ name = "mangalibrary_manga", swipe_back = false }
+
+local STATUS = { ongoing = "Ongoing", completed = "Completed", hiatus = "On hiatus",
+    cancelled = "Cancelled", publishing_finished = "Publishing finished", unknown = "Unknown" }
+
+function MangaScreen:setup()
+    self.page = 1
+    self.selected = {}
+    self.key = self.app:entryKey(self.entry)
+end
+
+function MangaScreen:onShown()
+    local entry = self.app.library[self.key] or self.entry
+    self.entry = entry
+    local stale = not entry.favorite and os.time() - (entry.last_update or 0) > 3600
+    if (entry.chapters == nil or stale) and not self.loading then self:fetch() end
+    local cover = { cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers }
+    self.cover_item = cover
+    self.app.covers:start({ cover })
+end
+
+function MangaScreen:fetch()
+    local app = self.app
+    self.loading, self.error = true, nil
+    self:refresh()
+    app:online(function()
+        self.job = app:refreshManga(self.entry, function(err, entry)
+            self.loading, self.job = false, nil
+            if err then self.error = err else self.entry = entry end
+            if not self.closed then
+                self:refresh()
+                if self.entry.manga.cover_url and not app.covers:path(self.entry.manga.cover_url) then
+                    app.covers:start({ { cover_url = self.entry.manga.cover_url, cover_headers = self.entry.manga.cover_headers } })
+                end
+            end
+        end)
+    end)
+end
+
+function MangaScreen:onCloseWidget()
+    if self.job and not self.hidden_by_push then self.job:cancel(); self.job = nil; self.loading = false end
+    Kit.Screen.onCloseWidget(self)
+end
+
+function MangaScreen:onCoversUpdated() self:refresh() end
+function MangaScreen:onAppChanged() self:refresh() end
+
+function MangaScreen:chapters()
+    local app, entry = self.app, self.entry
+    local list = app.sortChapters(entry.chapters or {}, app:pref("chapter_sort_desc"))
+    local filter = app:pref("chapter_filter") or {}
+    if not next(filter) then return list end
+    local out = {}
+    for _, c in ipairs(list) do
+        local id = tostring(c.id)
+        local ok = true
+        if filter.unread and entry.read and entry.read[id] then ok = false end
+        if filter.downloaded and not app:isDownloaded(entry, id) then ok = false end
+        if filter.bookmarked and not (entry.bookmarks and entry.bookmarks[id]) then ok = false end
+        if ok then out[#out + 1] = c end
+    end
+    return out
+end
+
+local function fmt_date(t)
+    t = tonumber(t)
+    if not t or t <= 0 then return nil end
+    if t > 1e11 then t = t / 1000 end
+    return os.date("%d/%m/%y", t)
+end
+
+function MangaScreen:build()
+    local app, m, entry = self.app, self.m, self.entry
+    local nsel = 0
+    for _ in pairs(self.selected) do nsel = nsel + 1 end
+    local y
+    if nsel > 0 then
+        y = self:topBar{ title = nsel .. " selected", selection = true, close_icon = true,
+            back = function() self.selected = {}; self:refresh() end,
+            actions = {
+                { icon = "bookmark", cb = function() self:bookmarkSelected() end },
+                { icon = "done_all", cb = function() self:markSelected(true) end },
+                { icon = "download", cb = function() self:downloadSelected() end },
+                { icon = "delete", cb = function() self:deleteSelected() end },
+                { icon = "menu", cb = function() self:selectionMenu() end },
+            } }
+    else
+        y = self:topBar{ title = app:sourceName(entry.source), back = function() app:pop() end,
+            actions = {
+                { icon = "download", cb = function() self:downloadMenu() end },
+                { icon = "filter", cb = function() app:open("options", { kind = "chapters" }) end },
+                { icon = "menu", cb = function() self:overflow() end },
+            } }
+    end
+    local bottom_h = S(60)
+    local pager_h = S(36)
+    local list_bottom = m.h - bottom_h - pager_h
+    local chapters = self:chapters()
+    self.list = chapters
+    local row_h = S(62)
+    local header_h = 0
+    if self.page == 1 then
+        header_h = self:buildHeader(y)
+        self.header_h = header_h
+    elseif not self.header_h then
+        -- Measure the page-1 header without drawing it, so page offsets match.
+        local ops, hits, widgets = self.ops, self.hits, self.widgets
+        self.ops, self.hits, self.widgets = {}, {}, {}
+        self.header_h = self:buildHeader(y)
+        for _, w in ipairs(self.widgets) do pcall(w.free, w, true) end
+        self.ops, self.hits, self.widgets = ops, hits, widgets
+    end
+    local list_y = y + header_h
+    -- Chapter count row
+    if self.page == 1 then
+        local label = self.loading and "Loading chapters…" or (self.error and ("Error: " .. self.error))
+            or (#(entry.chapters or {}) .. " chapters" .. (#chapters ~= #(entry.chapters or {}) and
+                (" (" .. #chapters .. " shown)") or ""))
+        self:text(label, m.pad, list_y, m.w - 2 * m.pad - S(40), { size = 15, bold = true, h = S(34) })
+        if self.error then
+            self:hit(0, list_y, m.w, S(34), function() self:fetch() end)
+        end
+        list_y = list_y + S(34)
+    end
+    -- First page holds fewer rows because of the header.
+    local first_list_y = y + (self.header_h or header_h) + S(34)
+    local first_rows = math.max(1, math.floor((list_bottom - first_list_y) / row_h))
+    local other_top = y
+    local other_rows = math.max(1, math.floor((list_bottom - other_top) / row_h))
+    local total = #chapters <= first_rows and 1 or (1 + math.ceil((#chapters - first_rows) / other_rows))
+    self.total_pages = total
+    local first, count
+    if self.page == 1 then first, count = 1, first_rows
+    else first, count = first_rows + (self.page - 2) * other_rows + 1, other_rows end
+    for i = first, math.min(#chapters, first + count - 1) do
+        self:chapterRow(chapters[i], list_y + (i - first) * row_h, row_h)
+    end
+    if #chapters == 0 and not self.loading and entry.chapters then
+        self:centerMessage("No chapters" .. (next(app:pref("chapter_filter") or {}) and " match the filter." or "."),
+            list_y, list_bottom - list_y)
+    end
+    self:pager(self.page, total, list_bottom, function(p) self:goPage(p) end)
+    -- Start / Resume (Mihon's floating action button)
+    local by = m.h - bottom_h
+    self:rect(0, by, m.w, 1, Kit.GRAY)
+    local next_chapter, resuming = app:nextToRead(entry)
+    local label
+    if next_chapter then
+        label = (resuming and "Resume  " or (app:readCount(entry) > 0 and "Continue  " or "Start  ")) ..
+            (next_chapter.title or "")
+    elseif entry.chapters and #entry.chapters > 0 then label = "All chapters read"
+    end
+    if label then
+        self:button(label, m.pad, by + S(9), m.w - 2 * m.pad, bottom_h - S(18), function()
+            if next_chapter then app:openChapter(entry, next_chapter) end
+        end, next_chapter and "filled" or "outline", next_chapter and "play" or nil)
+    end
+end
+
+function MangaScreen:buildHeader(y)
+    local app, m, entry = self.app, self.m, self.entry
+    local manga = entry.manga
+    local cover_w = math.floor(m.w * 0.30)
+    local cover_h = math.floor(cover_w * 1.45)
+    local cy = y + m.pad
+    self:rect(m.pad, cy, cover_w, cover_h, Kit.FAINT)
+    if not self:image(app.covers:path(manga.cover_url), m.pad, cy, cover_w, cover_h) then
+        self:icon("book", m.pad + math.floor((cover_w - S(40)) / 2), cy + math.floor((cover_h - S(40)) / 2), S(40))
+    end
+    self:border(m.pad, cy, cover_w, cover_h, 1, Kit.GRAY)
+    local tx = m.pad * 2 + cover_w
+    local tw = m.w - tx - m.pad
+    local th = self:textbox(manga.title or "Untitled", tx, cy, tw, S(84), { size = 19, bold = true, line_height = 0.1 })
+    local ty = cy + math.min(th, S(84)) + S(6)
+    local author = manga.author or manga.artist
+    if author and author ~= "" then
+        if manga.artist and manga.author and manga.artist ~= manga.author then author = manga.author .. ", " .. manga.artist end
+        self:text(author, tx, ty, tw, { size = 13, color = Kit.DARK }); ty = ty + S(22)
+    end
+    local status = STATUS[manga.status or ""] or (manga.status and tostring(manga.status))
+    self:text((status and (status .. " • ") or "") .. app:sourceName(entry.source), tx, ty, tw, { size = 13, color = Kit.DARK })
+    ty = ty + S(22)
+    if entry.favorite then
+        local unread, dl = app:unreadCount(entry), app:downloadedCount(entry)
+        self:text(string.format("%d unread • %d downloaded", unread, dl), tx, ty, tw, { size = 13, color = Kit.DARK })
+    end
+    local by = cy + cover_h + m.pad
+    -- Action buttons: library, tracking, categories, reader mode.
+    local bh = S(56)
+    local actions = {
+        { icon = entry.favorite and "heart" or "heart_border", label = entry.favorite and "In library" or "Add to library",
+          cb = function() self:toggleFavorite() end },
+        { icon = "tracking", label = self:trackingLabel(), cb = function() app:open("tracking", { entry = entry }) end },
+        { icon = "label", label = "Categories", cb = function() app:open("categories", { assign = { entry } }) end },
+        { icon = "book", label = self:modeLabel(), cb = function() self:readerModeMenu() end },
+    }
+    local aw = math.floor((m.w - 2 * m.pad) / #actions)
+    for i, a in ipairs(actions) do
+        local ax = m.pad + (i - 1) * aw
+        self:icon(a.icon, ax + math.floor((aw - S(24)) / 2), by + S(4), S(24))
+        self:text(a.label, ax, by + S(32), aw, { size = 11, bold = i == 1 and entry.favorite, align = "center" })
+        self:hit(ax, by, aw, bh, a.cb)
+    end
+    by = by + bh + S(4)
+    -- Description, 3 lines; tap for the full text.
+    local desc = manga.description
+    if (not desc or desc == "") and self.loading then desc = "Loading…" end
+    if desc and desc ~= "" then
+        local dh = S(58)
+        self:textbox(desc, m.pad, by, m.w - 2 * m.pad, dh, { size = 13, color = Kit.DARK, line_height = 0.1 })
+        self:hit(0, by, m.w, dh, function()
+            UIManager:show(TextViewer:new{ title = manga.title or "", text = desc ..
+                (manga.genres and #manga.genres > 0 and ("\n\n" .. table.concat(manga.genres, " · ")) or "") ..
+                (manga.url and ("\n\n" .. manga.url) or "") })
+        end)
+        by = by + dh + S(2)
+    end
+    if manga.genres and #manga.genres > 0 then
+        self:text(table.concat(manga.genres, " · "), m.pad, by, m.w - 2 * m.pad, { size = 12, color = Kit.DARK })
+        by = by + S(22)
+    end
+    self:rect(0, by + S(2), m.w, 1, Kit.LIGHT)
+    return by + S(6) - y
+end
+
+function MangaScreen:trackingLabel()
+    local n = 0
+    for _ in pairs(self.entry.trackers or {}) do n = n + 1 end
+    return n > 0 and (n .. " tracker" .. (n > 1 and "s" or "")) or "Tracking"
+end
+function MangaScreen:modeLabel()
+    local mode = self.entry.viewer or self.app:pref("reader_mode")
+    return ({ ltr = "Left to right", rtl = "Right to left", vertical = "Vertical", webtoon = "Webtoon" })[mode] or "Reader"
+end
+
+function MangaScreen:chapterRow(chapter, y, h)
+    local app, m, entry = self.app, self.m, self.entry
+    local id = tostring(chapter.id)
+    local read = entry.read and entry.read[id]
+    local bookmarked = entry.bookmarks and entry.bookmarks[id]
+    local selected = self.selected[id]
+    local icon_w = S(46)
+    local x = m.pad
+    if selected then self:rect(0, y, m.w, h, Kit.LIGHT) end
+    if bookmarked then
+        self:icon("bookmark", x - S(4), y + S(8), S(16)); x = x + S(14)
+    end
+    local tw = m.w - x - icon_w - m.pad
+    self:text(chapter.title or ("Chapter " .. tostring(chapter.number or "?")), x, y + S(8), tw,
+        { size = 15, bold = not read, color = read and Kit.MID or Kit.BLACK })
+    local parts = {}
+    local date = fmt_date(chapter.date_upload)
+    if date then parts[#parts + 1] = date end
+    if chapter.scanlator and chapter.scanlator ~= "" then parts[#parts + 1] = chapter.scanlator end
+    local last = entry.last_page and entry.last_page[id]
+    if last and not read then parts[#parts + 1] = "Page " .. last end
+    if entry.fetched and (entry.fetched[id] or 0) > 0 and not read then parts[#parts + 1] = "NEW" end
+    if #parts > 0 then
+        self:text(table.concat(parts, " • "), x, y + S(34), tw, { size = 12, color = read and Kit.MID or Kit.DARK })
+    end
+    -- Download state on the right.
+    local ix = m.w - m.pad - S(30)
+    local iy = y + math.floor((h - S(28)) / 2)
+    local job = app:jobFor(entry, id)
+    local downloaded = app:isDownloaded(entry, id)
+    if downloaded then
+        self:icon("downloaded", ix, iy, S(28))
+    elseif job and job.status == "downloading" then
+        local label = (job.total and job.total > 0) and (math.floor(100 * (job.done or 0) / job.total) .. "%") or "…"
+        self:text(label, ix - S(10), y, S(48), { size = 12, bold = true, h = h, align = "center" })
+    elseif job and job.status == "queued" then
+        self:icon("queued", ix, iy, S(28))
+    elseif job and job.status == "failed" then
+        self:icon("error", ix, iy, S(28))
+    else
+        self:icon("download", ix, iy, S(28))
+    end
+    self:rect(m.pad, y + h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)
+    self:hit(0, y, m.w - icon_w - m.pad, h, function()
+        if next(self.selected) then return self:toggle(id) end
+        app:openChapter(entry, chapter)
+    end, function() self:toggle(id) end)
+    self:hit(m.w - icon_w - m.pad, y, icon_w + m.pad, h, function()
+        if next(self.selected) then return self:toggle(id) end
+        self:downloadIconTap(chapter, job, downloaded)
+    end, function() self:toggle(id) end)
+end
+
+function MangaScreen:downloadIconTap(chapter, job, downloaded)
+    local app, entry = self.app, self.entry
+    if downloaded then
+        app:menu(chapter.title or "Chapter", {
+            { text = "Read", callback = function() app:openChapter(entry, chapter) end },
+            { text = "Delete download", callback = function()
+                app:deleteDownloads(entry, { chapter.id }); self:refresh() end },
+            { text = "Saved at: " .. tostring(downloaded.path), enabled = false },
+        })
+    elseif job and (job.status == "queued" or job.status == "downloading") then
+        app:menu(chapter.title or "Chapter", {
+            { text = "Cancel download", callback = function() app.queue:cancel(job.id); self:refresh() end },
+            { text = "Open download queue", callback = function() app:open("downloads") end },
+        })
+    elseif job and job.status == "failed" then
+        app:menu("Download failed", {
+            { text = tostring(job.error or job.message or "Unknown error"), enabled = false },
+            { text = "Retry", callback = function() app.queue:retry(job.id); self:refresh() end },
+        })
+    else
+        app:downloadChapters(entry, { chapter })
+        self:refresh()
+    end
+end
+
+function MangaScreen:toggle(id)
+    self.selected[id] = not self.selected[id] or nil
+    self:refresh()
+end
+
+function MangaScreen:goPage(p)
+    if p < 1 or p > (self.total_pages or 1) or p == self.page then return end
+    self.page = p
+    self:refresh("partial")
+end
+
+function MangaScreen:selectedChapters()
+    local list = {}
+    for _, c in ipairs(self.entry.chapters or {}) do
+        if self.selected[tostring(c.id)] then list[#list + 1] = c end
+    end
+    return list
+end
+local function ids(chapters)
+    local out = {}
+    for _, c in ipairs(chapters) do out[#out + 1] = tostring(c.id) end
+    return out
+end
+function MangaScreen:markSelected(value)
+    self.app:markRead(self.entry, ids(self:selectedChapters()), value)
+    self.selected = {}
+    self:refresh()
+end
+function MangaScreen:bookmarkSelected()
+    local list = self:selectedChapters()
+    local all = true
+    for _, c in ipairs(list) do
+        if not (self.entry.bookmarks and self.entry.bookmarks[tostring(c.id)]) then all = false end
+    end
+    self.app:toggleBookmark(self.entry, ids(list), not all)
+    self.selected = {}
+    self:refresh()
+end
+function MangaScreen:downloadSelected()
+    self.app:downloadChapters(self.entry, self:selectedChapters())
+    self.selected = {}
+    self:refresh()
+end
+function MangaScreen:deleteSelected()
+    self.app:deleteDownloads(self.entry, ids(self:selectedChapters()))
+    self.selected = {}
+    self:refresh()
+end
+function MangaScreen:selectionMenu()
+    local app = self.app
+    app:menu("Chapters", {
+        { text = "Mark as unread", callback = function() self:markSelected(false) end },
+        { text = "Mark previous as read", callback = function()
+            -- Everything older than the oldest selected chapter.
+            local asc = app.sortChapters(self.entry.chapters or {}, false)
+            local first_index
+            for i, c in ipairs(asc) do
+                if self.selected[tostring(c.id)] then first_index = i; break end
+            end
+            local list = {}
+            for i = 1, (first_index or 1) - 1 do list[#list + 1] = tostring(asc[i].id) end
+            app:markRead(self.entry, list, true)
+            self.selected = {}
+            self:refresh()
+        end },
+        { text = "Select all", callback = function()
+            for _, c in ipairs(self.list or {}) do self.selected[tostring(c.id)] = true end
+            self:refresh()
+        end },
+        { text = "Select range between first and last selected", callback = function()
+            local first, last
+            for i, c in ipairs(self.list or {}) do
+                if self.selected[tostring(c.id)] then first = first or i; last = i end
+            end
+            if first then
+                for i = first, last do self.selected[tostring(self.list[i].id)] = true end
+            end
+            self:refresh()
+        end },
+        { text = "Invert selection", callback = function()
+            for _, c in ipairs(self.list or {}) do
+                local id = tostring(c.id)
+                self.selected[id] = not self.selected[id] or nil
+            end
+            self:refresh()
+        end },
+    })
+end
+
+function MangaScreen:toggleFavorite()
+    local app, entry = self.app, self.entry
+    if entry.favorite then
+        app:confirm("Remove \"" .. (entry.manga.title or "") .. "\" from the library?\nDownloads are kept.", "Remove", function()
+            app:setFavorite(entry, false)
+            self:refresh()
+        end)
+    else
+        app:setFavorite(entry, true)
+        if #app.categories > 0 and not app:pref("skip_category_prompt") then
+            app:open("categories", { assign = { entry } })
+        else
+            self:refresh()
+        end
+    end
+end
+
+function MangaScreen:unreadChapters(n)
+    local app, entry = self.app, self.entry
+    local out = {}
+    for _, c in ipairs(app.sortChapters(entry.chapters or {}, false)) do
+        if #out >= n then break end
+        local id = tostring(c.id)
+        if not (entry.read and entry.read[id]) and not app:isDownloaded(entry, id) then out[#out + 1] = c end
+    end
+    return out
+end
+
+function MangaScreen:downloadMenu()
+    local app = self.app
+    local function q(list) app:downloadChapters(self.entry, list); self:refresh() end
+    app:menu("Download", {
+        { text = "Next chapter", callback = function() q(self:unreadChapters(1)) end },
+        { text = "Next 5 chapters", callback = function() q(self:unreadChapters(5)) end },
+        { text = "Next 10 chapters", callback = function() q(self:unreadChapters(10)) end },
+        { text = "Custom…", callback = function()
+            app:input("How many unread chapters?", "20", function(text)
+                local n = tonumber(text)
+                if n and n > 0 then q(self:unreadChapters(math.floor(n))) end
+            end, { number = true })
+        end },
+        { text = "Unread", callback = function() q(self:unreadChapters(math.huge)) end },
+        { text = "All", callback = function() q(self.entry.chapters or {}) end },
+        { text = "Kobo volume (one CBZ for Kobo's reader)…", enabled = app.queue.enqueueVolume ~= nil,
+          callback = function() self:volumeMenu() end },
+    })
+end
+
+function MangaScreen:volumeMenu()
+    local app = self.app
+    local function queue(n)
+        local source = app.sources[self.entry.source]
+        if not source then return app:toast("Source not installed") end
+        local chapters = app.sortChapters(self.entry.chapters or {}, false)
+        local selected = app.queue:selectVolume(source, self.entry.manga, chapters, self.entry, n)
+        if #selected == 0 then return app:toast("No ungrouped chapters remain for another volume.") end
+        app:confirm(string.format("Build one CBZ from %s to %s (%d chapters)?\nKobo's own reader can then open it from My Books after \"Import manga\".",
+            selected[1].title or "?", selected[#selected].title or "?", #selected), "Queue volume", function()
+            app.queue:enqueueVolume(source, self.entry.manga, chapters, self.entry, n)
+            app:toast("Volume queued")
+        end)
+    end
+    app:menu("Chapters per volume", {
+        { text = "5", callback = function() queue(5) end },
+        { text = "10", callback = function() queue(10) end },
+        { text = "20", callback = function() queue(20) end },
+    })
+end
+
+function MangaScreen:readerModeMenu()
+    local app, entry = self.app, self.entry
+    local function set(mode)
+        entry.viewer = mode
+        app:save()
+        self:refresh()
+    end
+    app:menu("Reading mode for this manga", {
+        { text = "Default (" .. app:pref("reader_mode") .. ")", callback = function() set(nil) end },
+        { text = "Left to right (paged)", callback = function() set("ltr") end },
+        { text = "Right to left (manga)", callback = function() set("rtl") end },
+        { text = "Vertical (paged scroll)", callback = function() set("vertical") end },
+        { text = "Webtoon (continuous, fit width)", callback = function() set("webtoon") end },
+    })
+end
+
+function MangaScreen:overflow()
+    local app, entry = self.app, self.entry
+    app:menu(entry.manga.title or "Manga", {
+        { text = "Refresh chapters and details", callback = function() self:fetch() end },
+        { text = "Edit categories", callback = function() app:open("categories", { assign = { entry } }) end },
+        { text = "Tracking", callback = function() app:open("tracking", { entry = entry }) end },
+        { text = "Migrate to another source", callback = function() app:open("migrate", { entry = entry }) end },
+        { text = "Mark all as read", callback = function()
+            app:markRead(entry, ids(entry.chapters or {}), true); self:refresh() end },
+        { text = "Delete all downloads", callback = function()
+            local list = {}
+            for id in pairs(entry.downloads or {}) do list[#list + 1] = id end
+            app:confirm("Delete " .. #list .. " downloaded chapter file(s)?", "Delete", function()
+                app:deleteDownloads(entry, list); self:refresh()
+            end)
+        end },
+        { text = "Show source link", enabled = entry.manga.url ~= nil, callback = function()
+            app:message(entry.manga.url)
+        end },
+    })
+end
+
+return MangaScreen

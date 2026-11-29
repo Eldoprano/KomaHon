@@ -1,0 +1,357 @@
+-- Library tab: Mihon's main screen. Category tabs, cover grid with unread and
+-- download badges, search, filter/sort/display sheet, selection mode and
+-- library update.
+local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
+local Kit = dofile(HERE .. "kit.lua")
+local S = Kit.S
+
+local Library = Kit.Screen:extend{ name = "mangalibrary_library" }
+
+function Library:setup()
+    self.page = 1
+    self.selected = {}
+    self.cat_index = self.app.settings:readSetting("library_last_category") or 1
+end
+
+function Library:categoryTabs()
+    local app = self.app
+    local tabs = {}
+    local counts = app:pref("show_category_counts")
+    local uncategorized = #app:favorites("")
+    if uncategorized > 0 or #app.categories == 0 then
+        tabs[#tabs + 1] = { label = "Default", key = "", count = counts and uncategorized or nil }
+    end
+    for _, name in ipairs(app.categories) do
+        tabs[#tabs + 1] = { label = name, key = name, count = counts and #app:favorites(name) or nil }
+    end
+    return tabs
+end
+
+local function latest_upload(entry)
+    local best = 0
+    for _, c in ipairs(entry.chapters or {}) do best = math.max(best, tonumber(c.date_upload) or 0) end
+    return best
+end
+
+function Library:entries(category)
+    local app = self.app
+    local list = app:favorites(category)
+    local filter = app:pref("library_filter") or {}
+    local query = self.query and self.query:lower()
+    local out = {}
+    for _, entry in ipairs(list) do
+        local ok = true
+        if query and not ((entry.manga.title or ""):lower():find(query, 1, true)
+            or (entry.manga.author or ""):lower():find(query, 1, true)) then ok = false end
+        if ok and (filter.downloaded or app:pref("downloaded_only")) and app:downloadedCount(entry) == 0 then ok = false end
+        if ok and filter.unread and app:unreadCount(entry) == 0 then ok = false end
+        if ok and filter.started and app:readCount(entry) == 0 and not entry.history then ok = false end
+        if ok and filter.bookmarked and not (entry.bookmarks and next(entry.bookmarks)) then ok = false end
+        if ok and filter.completed and entry.manga.status ~= "completed" then ok = false end
+        if ok then out[#out + 1] = entry end
+    end
+    local sort, desc = app:pref("library_sort"), app:pref("library_sort_desc")
+    local function title(e) return (e.manga.title or ""):lower() end
+    local keyfn = ({
+        alpha = title,
+        total = function(e) return #(e.chapters or {}) end,
+        last_read = function(e) return e.history and e.history.time or 0 end,
+        last_update = function(e) return e.last_update or 0 end,
+        unread = function(e) return app:unreadCount(e) end,
+        latest = latest_upload,
+        added = function(e) return e.date_added or 0 end,
+    })[sort] or title
+    table.sort(out, function(a, b)
+        local ka, kb = keyfn(a), keyfn(b)
+        if ka == kb then return title(a) < title(b) end
+        if desc then return ka > kb end
+        return ka < kb
+    end)
+    return out
+end
+
+function Library:build()
+    local app, m = self.app, self.m
+    local y = 0
+    local nsel = 0
+    for _ in pairs(self.selected) do nsel = nsel + 1 end
+    if nsel > 0 then
+        y = self:topBar{ title = nsel .. " selected", selection = true, close_icon = true,
+            back = function() self.selected = {}; self:refresh() end,
+            actions = {
+                { icon = "label", cb = function() self:changeCategories() end },
+                { icon = "done_all", cb = function() self:markSelected(true) end },
+                { icon = "download", cb = function() self:downloadSelected() end },
+                { icon = "delete", cb = function() self:removeSelected() end },
+                { icon = "menu", cb = function() self:selectionMenu() end },
+            } }
+    else
+        y = self:topBar{ title = self.query and ('"' .. self.query .. '"') or "Library",
+            subtitle = app.update_status,
+            back = self.query and function() self.query = nil; self.page = 1; self:refresh() end or nil,
+            actions = {
+                { icon = "search", cb = function() self:search() end },
+                { icon = "filter", cb = function() app:open("options", { kind = "library_display", on_change = function() self.page = 1 end }) end },
+                { icon = "refresh", cb = function() self:updateLibrary() end, hold = function() app:cancelUpdate() end },
+                { icon = "menu", cb = function() self:overflow() end },
+            } }
+    end
+    local tabs = app:pref("show_category_tabs") and self:categoryTabs() or {}
+    local category
+    if #tabs > 1 or (#tabs == 1 and #app.categories > 0) then
+        self.cat_index = math.max(1, math.min(self.cat_index, #tabs))
+        y = y + self:tabStrip(tabs, self.cat_index, y, function(i)
+            self.cat_index, self.page = i, 1
+            app.settings:saveSetting("library_last_category", i)
+            self:refresh()
+        end)
+        category = tabs[self.cat_index].key
+    end
+    self.category = category
+    local nav_y = m.h - m.nav_h
+    local pager_h = S(36)
+    local area_h = nav_y - y - pager_h
+    local entries = self:entries(category)
+    self.current = entries
+    if #entries == 0 then
+        local msg = self.query and "No matches in your library." or
+            (next(app:pref("library_filter") or {}) and "No manga match the active filters." or
+            "Your library is empty.\nBrowse sources and tap the heart to add manga.")
+        self:centerMessage(msg, y, area_h, { icon = "library",
+            button = not self.query and "Browse sources" or nil,
+            cb = function() app:showTab("browse") end })
+    elseif app:pref("library_display") == "list" then
+        self:buildList(entries, y, area_h)
+    else
+        self:buildGrid(entries, y, area_h)
+    end
+    self:pager(self.page, self.total_pages or 1, nav_y - pager_h, function(p) self:goPage(p) end)
+    local updates = 0
+    for _, row in ipairs(app:updatesFeed(99)) do
+        if not (row.entry.read and row.entry.read[tostring(row.chapter.id)]) then updates = updates + 1 end
+    end
+    self:bottomNav("library", function(id) app:showTab(id) end, { updates = updates })
+end
+
+function Library:itemFor(entry)
+    local app = self.app
+    local item = { title = entry.manga.title, entry = entry,
+        cover_url = entry.manga.cover_url, cover_headers = entry.manga.cover_headers,
+        cover_path = app.covers:path(entry.manga.cover_url),
+        unread = app:pref("show_unread_badge") and app:unreadCount(entry) or nil,
+        downloaded = app:pref("show_download_badge") and app:downloadedCount(entry) or nil,
+        lang = app:pref("show_lang_badge") and app.sources[entry.source] and app.sources[entry.source].lang or nil,
+        selected = self.selected[entry._key] }
+    return item
+end
+
+function Library:buildGrid(entries, y, area_h)
+    local app, m = self.app, self.m
+    local cols = app:pref("library_columns")
+    local g = Kit.coverGrid(m.w, area_h, cols ~= 0 and cols or nil, m.pad, m.gap)
+    self.total_pages = math.max(1, math.ceil(#entries / g.per_page))
+    self.page = math.max(1, math.min(self.page, self.total_pages))
+    local first = (self.page - 1) * g.per_page + 1
+    local visible = {}
+    for i = first, math.min(#entries, first + g.per_page - 1) do
+        local slot = i - first
+        local col, row = slot % g.columns, math.floor(slot / g.columns)
+        local x = m.pad + col * (g.card_w + m.gap)
+        local cy = y + m.pad + row * (g.card_h + m.gap)
+        local item = self:itemFor(entries[i])
+        visible[#visible + 1] = item
+        self:coverCard(item, x, cy, g, {
+            on_tap = function(it) self:tapEntry(it.entry) end,
+            on_hold = function(it) self:toggleSelect(it.entry) end,
+        })
+    end
+    self.visible = visible
+end
+
+function Library:buildList(entries, y, area_h)
+    local app, m = self.app, self.m
+    local row_h = S(72)
+    local per = math.max(1, math.floor((area_h - m.pad) / row_h))
+    self.total_pages = math.max(1, math.ceil(#entries / per))
+    self.page = math.max(1, math.min(self.page, self.total_pages))
+    local first = (self.page - 1) * per + 1
+    local visible = {}
+    for i = first, math.min(#entries, first + per - 1) do
+        local ry = y + (i - first) * row_h
+        local item = self:itemFor(entries[i])
+        visible[#visible + 1] = item
+        local thumb_w = math.floor((row_h - S(10)) / 1.4)
+        self:rect(m.pad, ry + S(5), thumb_w, row_h - S(10), Kit.FAINT)
+        self:image(item.cover_path, m.pad, ry + S(5), thumb_w, row_h - S(10))
+        local tx = m.pad * 2 + thumb_w
+        self:text(item.title, tx, ry + S(10), m.w - tx - S(90), { size = 15, bold = true })
+        local sub = app:sourceName(entries[i].source)
+        self:text(sub, tx, ry + S(38), m.w - tx - S(90), { size = 12, color = Kit.DARK })
+        local bx = m.w - m.pad
+        if item.downloaded and item.downloaded > 0 then
+            local w = self:measure(tostring(item.downloaded), 11, true) + S(8)
+            bx = bx - w
+            self:badge(tostring(item.downloaded), bx, ry + S(24), false)
+        end
+        if item.unread and item.unread > 0 then
+            local w = self:measure(tostring(item.unread), 11, true) + S(8)
+            bx = bx - w - S(4)
+            self:badge(tostring(item.unread), bx, ry + S(24), true)
+        end
+        if item.selected then self:rect(0, ry, S(6), row_h, Kit.BLACK) end
+        self:rect(tx, ry + row_h - 1, m.w - tx, 1, Kit.LIGHT)
+        self:hit(0, ry, m.w, row_h, function() self:tapEntry(item.entry) end,
+            function() self:toggleSelect(item.entry) end)
+    end
+    self.visible = visible
+end
+
+function Library:onShown()
+    if self.visible then self.app.covers:start(self.visible) end
+    if self.app:pref("update_on_open") and not self.app.update_job
+        and os.time() - (self.app:pref("last_library_update") or 0) > 12 * 3600 then
+        self.app:updateLibrary()
+    end
+end
+function Library:onCoversUpdated() self:refresh() end
+function Library:onAppChanged(reason)
+    if reason == "queue" then return end -- badges refresh on next build
+    self:refresh()
+end
+
+function Library:goPage(p)
+    if p < 1 or p > (self.total_pages or 1) or p == self.page then return end
+    self.page = p
+    self:refresh("partial")
+    self.app.covers:start(self.visible or {})
+end
+
+function Library:tapEntry(entry)
+    if next(self.selected) then return self:toggleSelect(entry) end
+    self.app:open("manga", { entry = entry })
+end
+
+function Library:toggleSelect(entry)
+    local key = entry._key
+    self.selected[key] = not self.selected[key] or nil
+    self:refresh()
+end
+
+function Library:selectedEntries()
+    local list = {}
+    for key in pairs(self.selected) do
+        if self.app.library[key] then list[#list + 1] = self.app.library[key] end
+    end
+    return list
+end
+
+function Library:markSelected(value)
+    for _, entry in ipairs(self:selectedEntries()) do
+        local ids = {}
+        for _, c in ipairs(entry.chapters or {}) do ids[#ids + 1] = c.id end
+        self.app:markRead(entry, ids, value)
+    end
+    self.selected = {}
+    self:refresh()
+end
+
+function Library:downloadSelected()
+    local app = self.app
+    app:menu("Download", {
+        { text = "Next unread chapter", callback = function() self:queueUnread(1) end },
+        { text = "Next 5 unread", callback = function() self:queueUnread(5) end },
+        { text = "Next 10 unread", callback = function() self:queueUnread(10) end },
+        { text = "All unread", callback = function() self:queueUnread(math.huge) end },
+    })
+end
+function Library:queueUnread(n)
+    local app = self.app
+    for _, entry in ipairs(self:selectedEntries()) do
+        local list = {}
+        for _, c in ipairs(app.sortChapters(entry.chapters or {}, false)) do
+            if #list >= n then break end
+            if not (entry.read and entry.read[tostring(c.id)]) and not app:isDownloaded(entry, c.id) then
+                list[#list + 1] = c
+            end
+        end
+        app:downloadChapters(entry, list)
+    end
+    self.selected = {}
+    self:refresh()
+end
+
+function Library:removeSelected()
+    local entries = self:selectedEntries()
+    self.app:confirm("Remove " .. #entries .. " manga from the library?\nDownloaded files are kept.", "Remove", function()
+        for _, entry in ipairs(entries) do self.app:setFavorite(entry, false) end
+        self.selected = {}
+        self:refresh()
+    end)
+end
+
+function Library:changeCategories()
+    local entries = self:selectedEntries()
+    self.app:open("categories", { assign = entries, on_done = function() self.selected = {} end })
+end
+
+function Library:selectionMenu()
+    local app = self.app
+    app:menu("Selection", {
+        { text = "Select all in this category", callback = function()
+            for _, entry in ipairs(self.current or {}) do self.selected[entry._key] = true end
+            self:refresh()
+        end },
+        { text = "Invert selection", callback = function()
+            for _, entry in ipairs(self.current or {}) do
+                self.selected[entry._key] = not self.selected[entry._key] or nil
+            end
+            self:refresh()
+        end },
+        { text = "Mark as unread", callback = function() self:markSelected(false) end },
+        { text = "Delete downloads", callback = function()
+            for _, entry in ipairs(self:selectedEntries()) do
+                local ids = {}
+                for id in pairs(entry.downloads or {}) do ids[#ids + 1] = id end
+                app:deleteDownloads(entry, ids, true)
+            end
+            self.selected = {}
+            self:refresh()
+        end },
+    })
+end
+
+function Library:search()
+    self.app:input("Search library", self.query or "", function(text)
+        text = text:match("^%s*(.-)%s*$")
+        self.query = text ~= "" and text or nil
+        self.page = 1
+        self:refresh()
+    end, { hint = "Title or author" })
+end
+
+function Library:updateLibrary()
+    local app = self.app
+    if app.update_job then
+        return app:confirm("A library update is running.\n" .. (app.update_status or ""), "Stop", function() app:cancelUpdate() end)
+    end
+    app:updateLibrary(self.category ~= nil and self.category ~= "" and self.category or nil)
+    self:refresh()
+end
+
+function Library:overflow()
+    local app = self.app
+    app:menu("Library", {
+        { text = "Update library", callback = function() app:updateLibrary() end },
+        { text = "Update this category", enabled = self.category ~= nil, callback = function()
+            app:updateLibrary(self.category ~= "" and self.category or "") end },
+        { text = "Open random manga", callback = function()
+            local list = self.current or {}
+            if #list > 0 then app:open("manga", { entry = list[math.random(#list)] }) end
+        end },
+        { text = "Edit categories", callback = function() app:open("categories") end },
+        { text = "Download queue", callback = function() app:open("downloads") end },
+        { text = "Settings", callback = function() app:open("options", { kind = "settings" }) end },
+    })
+end
+
+return Library

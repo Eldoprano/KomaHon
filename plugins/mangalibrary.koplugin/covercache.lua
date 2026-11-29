@@ -9,9 +9,9 @@ local Zip = dofile(HERE .. "zip.lua")
 
 local Cache = {}
 Cache.__index = Cache
-Cache.MAX_IMAGES = 9
+Cache.MAX_IMAGES = 30
 Cache.MAX_IMAGE_BYTES = 1024 * 1024
-Cache.MAX_CACHE_BYTES = 48 * 1024 * 1024
+Cache.MAX_CACHE_BYTES = 120 * 1024 * 1024
 Cache.MAX_SECONDS = 150
 
 local function key(url)
@@ -39,7 +39,7 @@ local function image_type(path)
     local file = assert(io.open(path, "rb"))
     local head = file:read(32) or ""
     local size = file:seek("end")
-    if not size or size < 8 or size > Cache.MAX_IMAGE_BYTES then
+    if not size or size < 8 or size > Cache.MAX_IMAGE_BYTES * 3 then
         file:close()
         error("Cover exceeds size limit or is empty")
     end
@@ -88,7 +88,7 @@ function Cache.new(dir, on_update, client_factory)
 end
 
 function Cache:path(url)
-    if type(url) ~= "string" or not url:match("^https://") then return nil end
+    if type(url) ~= "string" or not url:match("^https?://") then return nil end
     local prefix = self.dir .. "/" .. key(url)
     for _, suffix in ipairs({ "jpg", "png", "webp", "gif" }) do
         local path = prefix .. "." .. suffix
@@ -140,12 +140,13 @@ function Cache:start(items)
     local visible, missing = {}, {}
     for i = 1, math.min(#items, Cache.MAX_IMAGES) do
         local item = items[i]
-        if type(item.cover_url) == "string" and item.cover_url:match("^https://") then
+        if type(item.cover_url) == "string" and item.cover_url:match("^https?://") then
             local path = self:path(item.cover_url)
             if path then item.cover_path = path
             else
                 visible[#visible + 1] = item
                 missing[#missing + 1] = { url = item.cover_url,
+                    headers = item.cover_headers,
                     prefix = self.dir .. "/" .. key(item.cover_url) }
             end
         end
@@ -161,7 +162,10 @@ function Cache:start(items)
             if os.time() - started >= Cache.MAX_SECONDS then break end
             local part = cover.prefix .. ".part"
             local ok, err = pcall(function()
-                http:download(cover.url, part, nil, Cache.MAX_IMAGE_BYTES)
+                -- Plain http only for user-configured servers (Suwayomi) whose
+                -- cover URLs carry the server's auth headers.
+                http:download(cover.url, part, cover.headers, Cache.MAX_IMAGE_BYTES * 3, nil,
+                    { allow_http = cover.url:match("^http://") ~= nil })
                 local ext = image_type(part)
                 assert(os.rename(part, cover.prefix .. "." .. ext))
             end)

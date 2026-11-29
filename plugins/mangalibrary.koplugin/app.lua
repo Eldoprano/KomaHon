@@ -1,0 +1,797 @@
+-- Application core: one instance per KOReader process (plugins are re-created
+-- for each FileManager/ReaderUI, the app is not). Owns library state, sources,
+-- the download queue, covers, background jobs and screen navigation.
+local ButtonDialog = require("ui/widget/buttondialog")
+local ConfirmBox = require("ui/widget/confirmbox")
+local DataStorage = require("datastorage")
+local Device = require("device")
+local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
+local LuaSettings = require("luasettings")
+local NetworkMgr = require("ui/network/manager")
+local UIManager = require("ui/uimanager")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
+
+local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
+local HTTP = dofile(HERE .. "http.lua")
+local Async = dofile(HERE .. "async.lua")
+local CoverCache = dofile(HERE .. "covercache.lua")
+local Queue = dofile(HERE .. "queue.lua")
+local LibraryFile = dofile(HERE .. "libraryfile.lua")
+local Extensions = dofile(HERE .. "extensions.lua")
+
+local App = {}
+App.__index = App
+App.HERE = HERE
+App.VERSION = "0.3.0"
+
+local DEFAULT_PREFS = {
+    library_columns = 0,            -- 0 = automatic
+    library_display = "grid",       -- grid | list
+    library_sort = "alpha", library_sort_desc = false,
+    library_filter = {},            -- downloaded/unread/started/bookmarked/completed = true|false
+    show_unread_badge = true, show_download_badge = true, show_lang_badge = false,
+    show_category_tabs = true, show_category_counts = true,
+    chapter_sort = "number", chapter_sort_desc = true,
+    chapter_filter = {},            -- unread/downloaded/bookmarked
+    downloaded_only = false, incognito = false,
+    start_in_manga = true,          -- open Manga Library when KOReader starts
+    auto_download_new = false, auto_download_limit = 5,
+    delete_after_read = false,
+    update_only_ongoing = false, update_skip_unread = false,
+    update_on_open = false, last_library_update = 0,
+    reader_mode = "ltr",            -- ltr | rtl | vertical | webtoon
+    reader_fit = "page",            -- page | width
+    tracker_auto_update = true,
+    double_tap_zoom = true,
+    browse_langs = { all = true, en = true },
+    show_nsfw = false,
+    open_next_at_end = "ask",       -- ask | always | never
+}
+
+local function now() return os.time() end
+
+function App.get()
+    local existing = package.loaded["mangalibrary.app_instance"]
+    if existing then return existing end
+    local app = setmetatable({}, App)
+    package.loaded["mangalibrary.app_instance"] = app
+    app:init()
+    return app
+end
+
+function App:init()
+    self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/mangalibrary.lua")
+    self.library = self.settings:readSetting("library") or {}
+    self.categories = self.settings:readSetting("categories") or {}
+    self.prefs = self.settings:readSetting("prefs") or {}
+    self.stack = {}
+    self.update_status = nil
+    self.sources, self.source_errors = {}, {}
+    self.http = HTTP.new(function(fn)
+        -- Blocking per-request fork used by code that runs on the UI thread.
+        local Trapper = require("ui/trapper")
+        local completed, ok, value = Trapper:dismissableRunInSubprocess(function()
+            local success, result = pcall(fn)
+            return success, result
+        end, "Connecting… Tap to cancel.")
+        if not completed then error("Cancelled", 0) end
+        if not ok then error(tostring(value), 0) end
+        return value
+    end)
+    self.http_direct = HTTP.new() -- for code already inside a background job
+    self.extensions = Extensions.new(self)
+    self:loadSources()
+    self:migrate()
+    self.covers = CoverCache.new(DataStorage:getDataDir() .. "/cache/mangalibrary-covers", function()
+        local top = self:top()
+        if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
+    end)
+    self.queue = Queue.new{
+        settings = self.settings, library = self.library, sources = self.sources,
+        root = function() return self:downloadDir() end,
+        on_change = function(items) self:onQueueChange(items) end,
+    }
+    self.queue:start()
+end
+
+-- Older (September) builds stored entries without `favorite`. Everything they
+-- saved was explicitly added, so keep it in the library.
+function App:migrate()
+    if self.settings:readSetting("model_version") == 2 then return end
+    for _, entry in pairs(self.library) do
+        if entry.favorite == nil then entry.favorite = true end
+        entry.date_added = entry.date_added or now()
+        entry.fetched = entry.fetched or {}
+    end
+    self.settings:saveSetting("model_version", 2)
+    self:save()
+end
+
+function App:pref(key)
+    local value = self.prefs[key]
+    if value == nil then return DEFAULT_PREFS[key] end
+    return value
+end
+function App:setPref(key, value)
+    self.prefs[key] = value
+    self:save()
+end
+
+function App:save()
+    self.settings:saveSetting("library", self.library)
+    self.settings:saveSetting("categories", self.categories)
+    self.settings:saveSetting("prefs", self.prefs)
+    self.settings:flush()
+end
+
+function App:downloadDir()
+    local configured = self.settings:readSetting("download_dir")
+    if configured then return configured end
+    if Device:isKobo() then return "/mnt/onboard/Manga" end
+    if Device:isKindle() then return "/mnt/us/manga" end
+    if Device:isPocketBook() then return "/mnt/ext1/Manga" end
+    if Device:isAndroid() then
+        local ok, android = pcall(require, "android")
+        if ok and android.getExternalStoragePath then return android.getExternalStoragePath() .. "/Manga" end
+    end
+    return DataStorage:getFullDataDir() .. "/manga"
+end
+
+-- Sources ------------------------------------------------------------------
+local function valid_source(source)
+    return type(source) == "table" and source.id and source.name
+        and type(source.chapters) == "function" and type(source.pages) == "function"
+        and (type(source.search) == "function" or type(source.popular) == "function")
+end
+
+function App:registerSource(source, origin)
+    if not valid_source(source) then return false end
+    source.origin = source.origin or origin
+    source.lang = source.lang or source.language or "en"
+    -- Older adapters only implemented search(""), which meant popular.
+    if not source.popular then
+        function source.popular(src, http, page) return src:search(http, "", page) end
+    end
+    if not source.search then
+        function source.search(src, http, query, page) return src:popular(http, page) end
+    end
+    self.sources[source.id] = source
+    return true
+end
+
+function App:loadSources()
+    for id in pairs(self.sources) do self.sources[id] = nil end
+    self.source_errors = {}
+    local function load_dir(dir, origin)
+        if lfs.attributes(dir, "mode") ~= "directory" then return end
+        for file in lfs.dir(dir) do
+            if file:match("%.lua$") then
+                local ok, source = pcall(dofile, dir .. "/" .. file)
+                if not (ok and self:registerSource(source, origin)) then
+                    self.source_errors[#self.source_errors + 1] = file .. (ok and "" or (": " .. tostring(source)))
+                    logger.warn("mangalibrary: cannot load source", file, source)
+                end
+            end
+        end
+    end
+    load_dir(HERE .. "sources", "builtin")
+    load_dir(self.extensions:installDir(), "extension")
+    self.extensions:registerRemoteSources()
+end
+
+function App:sourceList()
+    local list = {}
+    for _, source in pairs(self.sources) do list[#list + 1] = source end
+    table.sort(list, function(a, b)
+        if (a.lang or "") ~= (b.lang or "") then return (a.lang or "") < (b.lang or "") end
+        return a.name:lower() < b.name:lower()
+    end)
+    return list
+end
+function App:source(id) return self.sources[id] end
+function App:sourceName(id)
+    local source = self.sources[id]
+    return source and source.name or (tostring(id) .. " (not installed)")
+end
+
+-- Library ------------------------------------------------------------------
+function App.key(source_id, manga_id) return source_id .. ":" .. tostring(manga_id) end
+
+function App:entry(source_id, manga, create)
+    local key = App.key(source_id, manga.id)
+    local entry = self.library[key]
+    if not entry and create ~= false then
+        entry = { source = source_id, manga = {}, downloads = {}, read = {}, favorite = false,
+            fetched = {} }
+        self.library[key] = entry
+    end
+    if entry then
+        for k, v in pairs(manga) do
+            if v ~= nil and v ~= "" and (k ~= "title" or not entry.manga.title) then entry.manga[k] = v end
+        end
+        entry.manga.id = manga.id
+    end
+    return entry, key
+end
+function App:lookup(key) return self.library[key] end
+function App:entryKey(entry) return App.key(entry.source, entry.manga.id) end
+
+function App:setFavorite(entry, value)
+    entry.favorite = value and true or false
+    if value then
+        entry.date_added = entry.date_added or now()
+        -- Chapters already known are not "new" updates.
+        entry.fetched = entry.fetched or {}
+        for _, chapter in ipairs(entry.chapters or {}) do
+            entry.fetched[tostring(chapter.id)] = entry.fetched[tostring(chapter.id)] or 0
+        end
+    end
+    self:save()
+end
+
+function App:favorites(category)
+    local list = {}
+    for key, entry in pairs(self.library) do
+        if entry.favorite then
+            entry._key = key
+            if not category then list[#list + 1] = entry
+            elseif category == "" then
+                if not entry.categories or #entry.categories == 0 then list[#list + 1] = entry end
+            else
+                for _, name in ipairs(entry.categories or {}) do
+                    if name == category then list[#list + 1] = entry; break end
+                end
+            end
+        end
+    end
+    return list
+end
+
+function App:isDownloaded(entry, chapter_id)
+    local record = entry.downloads and entry.downloads[tostring(chapter_id)]
+    return record and record.path and lfs.attributes(record.path, "mode") == "file" and record or nil
+end
+function App:unreadCount(entry)
+    local count = 0
+    for _, chapter in ipairs(entry.chapters or {}) do
+        if not (entry.read and entry.read[tostring(chapter.id)]) then count = count + 1 end
+    end
+    return count
+end
+function App:downloadedCount(entry)
+    local count = 0
+    for id in pairs(entry.downloads or {}) do
+        if self:isDownloaded(entry, id) then count = count + 1 end
+    end
+    return count
+end
+function App:readCount(entry)
+    local count = 0
+    for _, chapter in ipairs(entry.chapters or {}) do
+        if entry.read and entry.read[tostring(chapter.id)] then count = count + 1 end
+    end
+    return count
+end
+
+-- Mihon orders chapters by source order; we sort by number, then upload date.
+function App.sortChapters(chapters, desc)
+    local rows = {}
+    for index, chapter in ipairs(chapters or {}) do rows[#rows + 1] = { c = chapter, i = index } end
+    table.sort(rows, function(a, b)
+        local an, bn = tonumber(a.c.number), tonumber(b.c.number)
+        if an and bn and an ~= bn then return an < bn end
+        if an and not bn then return true end
+        if bn and not an then return false end
+        local ad, bd = tonumber(a.c.date_upload) or 0, tonumber(b.c.date_upload) or 0
+        if ad ~= bd then return ad < bd end
+        return a.i > b.i -- sources usually list newest first
+    end)
+    local out = {}
+    if desc then
+        for i = #rows, 1, -1 do out[#out + 1] = rows[i].c end
+    else
+        for _, row in ipairs(rows) do out[#out + 1] = row.c end
+    end
+    return out
+end
+
+-- Kobo Nickel may have marked an imported CBZ as finished.
+function App:refreshNickelStatus(entry)
+    if not Device:isKobo() then return end
+    entry.read = entry.read or {}
+    for id, record in pairs(entry.downloads or {}) do
+        local manual = entry.read_manual and entry.read_manual[id]
+        if manual == nil and record.path and not record.volume_member then
+            local status = LibraryFile.nickelStatus(record.path)
+            if status and status.indexed and status.read_status == 2 then entry.read[id] = true end
+        end
+    end
+end
+
+function App:markRead(entry, ids, value)
+    entry.read = entry.read or {}
+    entry.read_manual = entry.read_manual or {}
+    for _, id in ipairs(ids) do
+        id = tostring(id)
+        entry.read[id] = value or nil
+        entry.read_manual[id] = value and true or false
+        if value and entry.last_page then entry.last_page[id] = nil end
+    end
+    self:save()
+    if value then self:onChaptersRead(entry, ids) end
+end
+function App:toggleBookmark(entry, ids, value)
+    entry.bookmarks = entry.bookmarks or {}
+    for _, id in ipairs(ids) do entry.bookmarks[tostring(id)] = value or nil end
+    self:save()
+end
+
+-- Trackers and delete-after-read hook for chapters marked read anywhere.
+function App:onChaptersRead(entry, ids)
+    if self:pref("tracker_auto_update") and entry.trackers and next(entry.trackers) then
+        local highest
+        for _, chapter in ipairs(entry.chapters or {}) do
+            if entry.read[tostring(chapter.id)] and tonumber(chapter.number) then
+                highest = math.max(highest or 0, math.floor(tonumber(chapter.number)))
+            end
+        end
+        if highest then self:updateTrackers(entry, highest) end
+    end
+    if self:pref("delete_after_read") then
+        self:deleteDownloads(entry, ids, true)
+    end
+end
+
+function App:updateTrackers(entry, chapter_number)
+    local ok, Trackers = pcall(dofile, HERE .. "trackers/init.lua")
+    if not ok or type(Trackers) ~= "table" or not Trackers.onChapterRead then return end
+    local creds = self.settings:readSetting("trackers") or {}
+    local key = self:entryKey(entry)
+    self:job(function(http)
+        return Trackers.onChapterRead(http, creds, entry, chapter_number)
+    end, function(result)
+        local current = self.library[key]
+        if current and type(result) == "table" then
+            current.trackers = current.trackers or {}
+            for name, state in pairs(result) do
+                if type(state) == "table" and not state.error and current.trackers[name] then
+                    for k, v in pairs(state) do current.trackers[name][k] = v end
+                end
+            end
+            self:save()
+        end
+    end, function(err) logger.warn("mangalibrary tracker update failed", err) end)
+end
+
+function App:deleteDownloads(entry, ids, quiet)
+    local removed = 0
+    for _, id in ipairs(ids) do
+        id = tostring(id)
+        local record = entry.downloads and entry.downloads[id]
+        if record and record.path and not record.volume_member then
+            if os.remove(record.path) then removed = removed + 1 end
+            entry.downloads[id] = nil
+        end
+    end
+    self:save()
+    if not quiet then self:toast(removed .. " download(s) deleted") end
+    return removed
+end
+
+function App:recordHistory(entry, chapter_id, page)
+    if self:pref("incognito") then return end
+    entry.history = { chapter_id = tostring(chapter_id), time = now(), page = page }
+    if page then
+        entry.last_page = entry.last_page or {}
+        entry.last_page[tostring(chapter_id)] = page
+    end
+    self:save()
+end
+
+function App:chapterById(entry, id)
+    id = tostring(id)
+    for _, chapter in ipairs(entry.chapters or {}) do
+        if tostring(chapter.id) == id then return chapter end
+    end
+end
+
+-- Next unread chapter in reading order (ascending), Mihon's "Resume".
+function App:nextToRead(entry)
+    local chapters = App.sortChapters(entry.chapters or {}, false)
+    if entry.history and entry.history.chapter_id then
+        local id = entry.history.chapter_id
+        if not (entry.read and entry.read[id]) and self:chapterById(entry, id) then
+            return self:chapterById(entry, id), true
+        end
+    end
+    for _, chapter in ipairs(chapters) do
+        if not (entry.read and entry.read[tostring(chapter.id)]) then return chapter, false end
+    end
+end
+
+function App:nextChapter(entry, chapter)
+    local chapters = App.sortChapters(entry.chapters or {}, false)
+    for i, row in ipairs(chapters) do
+        if tostring(row.id) == tostring(chapter.id) then return chapters[i + 1] end
+    end
+end
+
+-- Background jobs -----------------------------------------------------------
+-- fn(http) runs in a subprocess with a direct HTTP client.
+function App:job(fn, on_done, on_error, opts)
+    local http = self.http_direct
+    return Async.run(function() return fn(http) end, on_done, on_error, opts)
+end
+
+-- Run network work after making sure Wi-Fi is up.
+function App:online(fn)
+    if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return fn() end
+    NetworkMgr:runWhenOnline(fn)
+end
+
+-- Fetch details + chapters, merge into entry. cb(err)
+function App:refreshManga(entry, cb, opts)
+    local source = self.sources[entry.source]
+    if not source then return cb and cb("Source " .. tostring(entry.source) .. " is not installed") end
+    local manga = {}
+    for k, v in pairs(entry.manga) do manga[k] = v end
+    local key = self:entryKey(entry)
+    return self:job(function(http)
+        local details
+        if source.details and not (opts and opts.chapters_only) then
+            local ok, value = pcall(source.details, source, http, manga)
+            if ok then details = value else details = { _error = tostring(value) } end
+        end
+        local chapters = source:chapters(http, manga)
+        return { details = details, chapters = chapters }
+    end, function(result)
+        local current = self.library[key] or entry
+        self:mergeFetched(current, result.details, result.chapters)
+        if cb then cb(nil, current) end
+    end, function(err)
+        if cb then cb(err) end
+    end, { timeout = 180 })
+end
+
+function App:mergeFetched(entry, details, chapters)
+    if type(details) == "table" and not details._error then
+        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url" }) do
+            if details[k] ~= nil and details[k] ~= "" then entry.manga[k] = details[k] end
+        end
+    end
+    local new = {}
+    if type(chapters) == "table" then
+        entry.fetched = entry.fetched or {}
+        local first_fetch = entry.chapters == nil
+        local t = now()
+        for _, chapter in ipairs(chapters) do
+            local id = tostring(chapter.id)
+            if entry.fetched[id] == nil then
+                entry.fetched[id] = (first_fetch or not entry.favorite) and 0 or t
+                if not first_fetch and entry.favorite then new[#new + 1] = chapter end
+            end
+        end
+        entry.chapters = chapters
+        entry.last_update = t
+    end
+    self:save()
+    return new
+end
+
+-- Library update (Mihon's pull-to-refresh / "Update library").
+function App:updateLibrary(category, on_progress)
+    if self.update_job then return self:toast("Library update already running") end
+    local entries = {}
+    for _, entry in ipairs(self:favorites(category)) do
+        local status = entry.manga.status
+        local skip = (self:pref("update_only_ongoing") and status == "completed")
+            or (self:pref("update_skip_unread") and self:unreadCount(entry) > 0)
+        if not skip and self.sources[entry.source] then entries[#entries + 1] = entry end
+    end
+    if #entries == 0 then return self:toast("Nothing to update") end
+    local index, new_total, failures = 0, 0, {}
+    local auto = self:pref("auto_download_new")
+    local function step()
+        index = index + 1
+        if index > #entries then
+            self.update_job, self.update_status = nil, nil
+            self:setPref("last_library_update", now())
+            self:toast(new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters"
+                .. (#failures > 0 and (" · " .. #failures .. " failed") or ""))
+            self.last_update_failures = failures
+            self:notifyTop()
+            return
+        end
+        local entry = entries[index]
+        self.update_status = string.format("Updating %d/%d: %s", index, #entries, entry.manga.title or "")
+        self:notifyTop()
+        if on_progress then on_progress(index, #entries) end
+        local key = self:entryKey(entry)
+        local before = {}
+        for id in pairs(entry.fetched or {}) do before[id] = true end
+        self.update_job = self:refreshManga(entry, function(err, current)
+            if err then
+                failures[#failures + 1] = (entry.manga.title or "?") .. ": " .. tostring(err)
+            else
+                local fresh = {}
+                for _, chapter in ipairs(current.chapters or {}) do
+                    if not before[tostring(chapter.id)] and (current.fetched[tostring(chapter.id)] or 0) > 0 then
+                        fresh[#fresh + 1] = chapter
+                    end
+                end
+                new_total = new_total + #fresh
+                if auto and #fresh > 0 then
+                    local limit = self:pref("auto_download_limit")
+                    local list = App.sortChapters(fresh, false)
+                    for i = 1, math.min(#list, limit) do
+                        self.queue:enqueue(self.sources[current.source], current.manga, list[i])
+                    end
+                end
+            end
+            UIManager:nextTick(step)
+        end, { chapters_only = false })
+        if self.update_job then self.update_job.key = key end
+    end
+    self:online(step)
+end
+function App:cancelUpdate()
+    if self.update_job and self.update_job.cancel then self.update_job:cancel() end
+    self.update_job, self.update_status = nil, nil
+    self:notifyTop()
+end
+
+-- Updates feed: chapters that appeared after the manga was in the library.
+function App:updatesFeed(limit)
+    local rows = {}
+    for key, entry in pairs(self.library) do
+        if entry.favorite and entry.fetched then
+            for _, chapter in ipairs(entry.chapters or {}) do
+                local t = entry.fetched[tostring(chapter.id)]
+                if t and t > 0 then
+                    rows[#rows + 1] = { key = key, entry = entry, chapter = chapter, time = t }
+                end
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.time ~= b.time then return a.time > b.time end
+        return (tonumber(a.chapter.number) or 0) > (tonumber(b.chapter.number) or 0)
+    end)
+    while limit and #rows > limit do rows[#rows] = nil end
+    return rows
+end
+
+function App:historyFeed()
+    local rows = {}
+    for key, entry in pairs(self.library) do
+        if entry.history and entry.history.time then
+            rows[#rows + 1] = { key = key, entry = entry, time = entry.history.time,
+                chapter = self:chapterById(entry, entry.history.chapter_id) }
+        end
+    end
+    table.sort(rows, function(a, b) return a.time > b.time end)
+    return rows
+end
+
+-- Downloads -------------------------------------------------------------------
+function App:downloadChapters(entry, chapters)
+    local source = self.sources[entry.source]
+    if not source then return self:toast("Source not installed") end
+    local added = 0
+    for _, chapter in ipairs(App.sortChapters(chapters, false)) do
+        if not self:isDownloaded(entry, chapter.id) then
+            local _, is_new = self.queue:enqueue(source, entry.manga, chapter)
+            if is_new then added = added + 1 end
+        end
+    end
+    if added > 0 then self:toast(added .. " chapter(s) queued") end
+    return added
+end
+
+function App:jobFor(entry, chapter_id)
+    local key = App.key(entry.source, entry.manga.id) .. ":" .. tostring(chapter_id)
+    for _, job in ipairs(self.queue:list()) do
+        if job.kind ~= "volume" and job.chapter and job.source_id == entry.source
+            and tostring(job.manga.id) == tostring(entry.manga.id)
+            and tostring(job.chapter.id) == tostring(chapter_id) then
+            return job
+        end
+    end
+    return nil, key
+end
+
+function App:onQueueChange(items)
+    -- Open a chapter that the user tapped while it was downloading.
+    if self.pending_open then
+        local p = self.pending_open
+        local entry = self.library[p.key]
+        local job = entry and self:jobFor(entry, p.chapter_id)
+        if entry and self:isDownloaded(entry, p.chapter_id) then
+            self.pending_open = nil
+            if p.dialog then UIManager:close(p.dialog) end
+            local chapter = self:chapterById(entry, p.chapter_id) or { id = p.chapter_id }
+            UIManager:nextTick(function() self:openChapter(entry, chapter) end)
+        elseif job and job.status == "failed" then
+            self.pending_open = nil
+            if p.dialog then UIManager:close(p.dialog) end
+            self:message("Download failed: " .. tostring(job.error or job.message))
+        elseif job and p.dialog and job.total and job.total > 0 then
+            p.dialog.text = string.format("Downloading %s… %d/%d pages", job.chapter.title or "chapter", job.done or 0, job.total)
+        end
+    end
+    self:notifyTop("queue")
+end
+
+function App:notifyTop(reason)
+    local top = self:top()
+    if top and not top.closed and top.onAppChanged then top:onAppChanged(reason) end
+end
+
+-- Reading -------------------------------------------------------------------------
+function App:openChapter(entry, chapter)
+    local record = self:isDownloaded(entry, chapter.id)
+    if record then
+        local Reading = dofile(HERE .. "reading.lua")
+        return Reading.open(self, entry, chapter, record)
+    end
+    -- Not downloaded: download now (priority) and open when finished.
+    local source = self.sources[entry.source]
+    if not source then return self:message("Source not installed: " .. tostring(entry.source)) end
+    local job = self.queue:enqueue(source, entry.manga, chapter)
+    if self.queue.prioritize then self.queue:prioritize(job.id) end
+    local dialog = InfoMessage:new{ text = "Downloading " .. (chapter.title or "chapter") .. "…\nTap to keep browsing; it will open when ready.",
+        dismissable = true }
+    self.pending_open = { key = self:entryKey(entry), chapter_id = tostring(chapter.id), dialog = dialog }
+    dialog.dismiss_callback = function() if self.pending_open then self.pending_open.dialog = nil end end
+    UIManager:show(dialog)
+end
+
+-- Navigation -------------------------------------------------------------------------
+function App:top() return self.stack[#self.stack] end
+
+function App:_show(screen)
+    screen.closed = false
+    screen.on_back = screen.on_back or function() self:pop() end
+    if screen.covers_fullscreen ~= false then
+        screen:rebuild()
+    end
+    UIManager:show(screen, "flashui")
+    if screen.onShown then screen:onShown() end
+end
+
+function App:push(screen)
+    local top = self:top()
+    if top then
+        top.hidden_by_push = true
+        UIManager:close(top)
+    end
+    self.stack[#self.stack + 1] = screen
+    self:_show(screen)
+end
+
+function App:replace(screen)
+    local top = table.remove(self.stack)
+    if top then UIManager:close(top) end
+    self.stack[#self.stack + 1] = screen
+    self:_show(screen)
+end
+
+function App:pop()
+    local top = table.remove(self.stack)
+    if top then UIManager:close(top) end
+    local prev = self:top()
+    if prev then self:_show(prev)
+    else self:onExitApp() end
+end
+
+function App:closeAll()
+    self.covers:stop()
+    for i = #self.stack, 1, -1 do UIManager:close(self.stack[i]) end
+    self.stack = {}
+end
+
+-- Root tab screens replace the whole stack.
+function App:showTab(id, opts)
+    self.covers:stop()
+    for i = #self.stack, 1, -1 do UIManager:close(self.stack[i]) end
+    self.stack = {}
+    local module = ({ library = "library", updates = "updates", history = "history",
+        browse = "browse", more = "more" })[id] or "library"
+    local Screen = dofile(HERE .. "ui/" .. module .. ".lua")
+    local screen = Screen:new{ app = self, opts = opts }
+    self.stack[1] = screen
+    self.current_tab = id
+    self:_show(screen)
+end
+
+function App:open(module, args)
+    local Screen = dofile(HERE .. "ui/" .. module .. ".lua")
+    args = args or {}
+    args.app = self
+    local screen = Screen:new(args)
+    self:push(screen)
+    return screen
+end
+
+function App:home()
+    if #self.stack > 0 then
+        local top = self:top()
+        UIManager:close(top)
+        self:_show(top)
+        return
+    end
+    self:showTab("library")
+end
+
+-- Leaving the manga UI (back on the root): go to KOReader's file browser.
+function App:onExitApp()
+    self.covers:stop()
+    self.stack = {}
+end
+
+function App:exitToSystem()
+    local function quit()
+        self:closeAll()
+        self.queue:stop()
+        local FileManager = require("apps/filemanager/filemanager")
+        if FileManager.instance then FileManager.instance:onClose() end
+        UIManager:quit()
+    end
+    if self.queue:hasPending() then
+        self:confirm("Downloads are still running. Exit and resume them next time?", "Exit", quit)
+    else quit() end
+end
+
+-- Dialog helpers ---------------------------------------------------------------------
+function App:message(text, timeout)
+    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = timeout })
+end
+function App:toast(text)
+    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false })
+end
+function App:confirm(text, ok_text, ok_cb, cancel_cb)
+    UIManager:show(ConfirmBox:new{ text = text, ok_text = ok_text or "OK",
+        ok_callback = ok_cb, cancel_callback = cancel_cb })
+end
+function App:input(title, value, cb, opts)
+    opts = opts or {}
+    local dialog
+    dialog = InputDialog:new{
+        title = title, input = value or "", input_hint = opts.hint,
+        text_type = opts.password and "password" or nil,
+        input_type = opts.number and "number" or nil,
+        description = opts.description,
+        buttons = {{
+            { text = "Cancel", id = "close", callback = function() UIManager:close(dialog) end },
+            { text = opts.ok or "OK", is_enter_default = true, callback = function()
+                local text = dialog:getInputText()
+                UIManager:close(dialog)
+                cb(text)
+            end },
+        }},
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+-- items: {{ text=, callback=, enabled= }} shown as a vertical button list.
+function App:menu(title, items)
+    local dialog
+    local buttons = {}
+    for _, item in ipairs(items) do
+        if item.text then
+            local cb = item.callback
+            buttons[#buttons + 1] = {{ text = item.text, enabled = item.enabled ~= false, align = "left",
+                callback = function()
+                    UIManager:close(dialog)
+                    if cb then cb() end
+                end }}
+        end
+    end
+    dialog = ButtonDialog:new{ title = title, title_align = "left", buttons = buttons }
+    UIManager:show(dialog)
+    return dialog
+end
+
+return App
