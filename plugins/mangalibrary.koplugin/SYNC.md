@@ -146,6 +146,46 @@ local lib, cats, stats = sync:syncNow(app.library, app.categories)
 upload never drops another device's entries. It is a small `.tachibk`, not
 part of the settings file.
 
+## Any Mihon extension through Suwayomi
+
+Sources without a native adapter (NHentai, MangaFire, Bato, …) run as the
+real Mihon extension on a [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
+Set one up once (Browse → Extensions → Suwayomi server, or a settings import
+with a `suwayomi` block); after that:
+
+- Synced manga from unknown sources land in the library as
+  `suwayomi:<mihon source id>`, with Mihon's own manga/chapter URLs as ids.
+- Opening one whose extension the server lacks installs exactly that
+  extension on the server (same name, source id checked). The server only
+  keeps what is actually read.
+- A manga the server has never seen is added through a one-manga backup
+  upload, not as a favourite, so the server's own library stays empty.
+- When an extension changed its chapter URLs (MangaFire did), read marks,
+  bookmarks and pages follow by chapter number, like Mihon's migration.
+- Exported/synced back, the ids are the extension's URLs again, so the
+  phone sees the progress.
+
+Extensions removed from Keiyoushi (NHentai, Hitomi) need the repository the
+phone uses: add it on the server (Browse → Extensions → Suwayomi server →
+repositories). E-Hentai/ExHentai and merged entries are built into
+Komikku/TachiyomiSY and have no extension.
+
+### Reference deployment (Debian VPS, 2 GB RAM)
+
+Unit files and the updater script are in `tools/suwayomi-vps/`.
+
+- `/opt/suwayomi`: release tarball with bundled JRE, Electron removed.
+- `suwayomi.service`: user `suwayomi`, data in `/var/lib/suwayomi/data`,
+  `-Xmx384m`, `MemoryMax=750M`, listens on 127.0.0.1:4567 only; about
+  560 MB resident.
+- `server.conf`: `authMode = BASIC_AUTH`, Keiyoushi in `extensionStores`,
+  `kcefEnabled = false`, library updates off (the e-reader does its own).
+- Caddy: `suwayomi.<domain> { encode gzip; reverse_proxy 127.0.0.1:4567 }`.
+- `suwayomi-update-extensions.timer`: every 6 h runs
+  `/usr/local/bin/suwayomi-update-extensions`, which refreshes the
+  repositories and updates every installed extension with a new version
+  (`journalctl -u suwayomi-update-extensions` shows what changed).
+
 ## Limitations
 
 * Sync never applies app or extension settings from a backup (preferences,
