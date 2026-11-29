@@ -20,7 +20,16 @@ package.loaded["mangalibrary.boot"] = boot
 function Manga:onDispatcherRegisterActions()
     Dispatcher:registerAction("mangalibrary_open", { category = "none", event = "MangaLibraryOpen",
         title = "Manga Library", general = true })
+    Dispatcher:registerAction("mangalibrary_next_chapter", { category = "none", event = "MangaNextChapter",
+        title = "Manga: next chapter", reader = true })
+    Dispatcher:registerAction("mangalibrary_prev_chapter", { category = "none", event = "MangaPrevChapter",
+        title = "Manga: previous chapter", reader = true })
+    Dispatcher:registerAction("mangalibrary_back", { category = "none", event = "MangaBackToManga",
+        title = "Manga: back to manga page", reader = true })
 end
+function Manga:onMangaNextChapter() return Reading.gotoChapter(self.app, self.ui, 1) end
+function Manga:onMangaPrevChapter() return Reading.gotoChapter(self.app, self.ui, -1) end
+function Manga:onMangaBackToManga() return Reading.backToManga(self.app, self.ui) end
 
 function Manga:init()
     self.app = App.get()
@@ -43,6 +52,13 @@ function Manga:init()
 end
 
 function Manga:addToMainMenu(items)
+    local reader_items = self.ui and self.ui.document and Reading.menuItems(self.app, self.ui)
+    if reader_items then
+        table.insert(reader_items, 1, { text = "Open Manga Library", callback = function()
+            Reading.backToManga(self.app, self.ui) end, separator = true })
+        items.mangalibrary = { text = "Manga", sorting_hint = "navi", sub_item_table = reader_items }
+        return
+    end
     items.mangalibrary = { text = "Manga Library", sorting_hint = "search",
         callback = function() self.app:home() end }
 end
@@ -60,10 +76,17 @@ function Manga:onReaderReady()
     if not ok then logger.warn("mangalibrary onReaderReady", err) end
 end
 function Manga:onPageUpdate(page)
-    if self.ui and self.ui.document then pcall(Reading.onPageUpdate, self.app, self.ui, page) end
+    if os.getenv("MANGA_DEBUG") then print("DBG onPageUpdate", page, self.app.reading and self.app.reading.path, self.ui.document and self.ui.document.file) end
+    if self.ui and self.ui.document then
+        local ok, err = pcall(Reading.onPageUpdate, self.app, self.ui, page)
+        if not ok then logger.warn("mangalibrary onPageUpdate", err) end
+    end
 end
 function Manga:onCloseDocument()
-    if self.ui and self.ui.document then pcall(Reading.onCloseDocument, self.app, self.ui) end
+    if self.ui and self.ui.document then
+        local ok, err = pcall(Reading.onCloseDocument, self.app, self.ui)
+        if not ok then logger.warn("mangalibrary onCloseDocument", err) end
+    end
 end
 
 return Manga

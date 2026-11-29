@@ -13,7 +13,10 @@ function Tracking:setup()
     self.load_error = not ok and tostring(Trackers) or nil
 end
 
-function Tracking:creds(id) return (self.app.settings:readSetting("trackers") or {})[id] end
+function Tracking:creds(id)
+    local all = self._creds or self.app.settings:readSetting("trackers") or {}
+    return all[id]
+end
 
 function Tracking:build()
     local app, m, entry = self.app, self.m, self.entry
@@ -69,9 +72,19 @@ end
 function Tracking:run(fn, done)
     local app = self.app
     self.status = "Working…"; self:refresh()
+    local all = app.settings:readSetting("trackers") or {}
+    self._creds = all
     app:online(function()
-        app:job(fn, function(result)
+        app:job(function(http)
+            -- Tokens may be refreshed in the child; send them back.
+            local value = fn(http)
+            return { value = value, creds = all }
+        end, function(r)
             self.status = nil
+            if type(r) == "table" and type(r.creds) == "table" then
+                app.settings:saveSetting("trackers", r.creds); app:save()
+            end
+            local result = type(r) == "table" and r.value or nil
             if done then done(result) end
             if not self.closed then self:refresh() end
         end, function(err)

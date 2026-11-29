@@ -19,7 +19,7 @@ end
 
 function BackupScreen:dirs()
     local app = self.app
-    local dirs = { app:downloadDir() .. "/backups", app:downloadDir(), DataStorage:getFullDataDir(),
+    local dirs = { "/mnt/onboard/Mihon", app:downloadDir() .. "/backups", app:downloadDir(), DataStorage:getFullDataDir(),
         DataStorage:getSettingsDir(), "/mnt/onboard", "/mnt/onboard/Download", "/mnt/sd", "/mnt/us",
         "/mnt/ext1", "/sdcard/Download", os.getenv("HOME") }
     return dirs
@@ -149,7 +149,8 @@ function BackupScreen:restore(path)
     app:job(function()
         local Backup = dofile(app.HERE .. "backup.lua")
         local backup = Backup.read(path)
-        return Backup.toLibrary(backup, { resolve_source = resolve })
+        return Backup.toLibrary(backup, { resolve_source = resolve,
+            suwayomi_fallback = app.settings:readSetting("suwayomi") ~= nil })
     end, function(result)
         local added, updated = self:merge(result)
         local unknown = result.unknown_sources or {}
@@ -210,18 +211,39 @@ function BackupScreen:sync()
     self:say("Syncing with " .. cfg.url .. "…")
     local library, categories = app.library, app.categories
     local resolve = self:resolver()
+    local state = app.settings:readSetting("sync_state") or {}
+    local foreign = DataStorage:getSettingsDir() .. "/mangalibrary-sync-foreign.lua"
     app:online(function()
         app:job(function(http)
             local Sync = dofile(app.HERE .. "sync.lua")
-            local client = Sync.new(http, cfg)
-            return client:syncNow(library, categories, { resolve_source = resolve })
+            local client = Sync.new(http, { url = cfg.url, api_key = cfg.api_key,
+                allow_http = cfg.url:match("^http://") ~= nil, state = state,
+                resolve_source = resolve, suwayomi_fallback = app.settings:readSetting("suwayomi") ~= nil,
+                foreign_path = foreign })
+            local _, _, stats = client:syncNow(library, categories)
+            -- syncNow edits the (child's copy of the) tables; send them back.
+            return { library = library, categories = categories, state = client.state, stats = stats }
         end, function(result)
             result = result or {}
-            local added, updated = self:merge({ library = result.library or {}, categories = result.categories })
-            app.settings:saveSetting("last_sync", os.time()); app:save()
+            -- Replace contents in place: the download queue shares these tables.
+            if type(result.library) == "table" then
+                for k in pairs(app.library) do if result.library[k] == nil then app.library[k] = nil end end
+                for k, v in pairs(result.library) do app.library[k] = v end
+            end
+            if type(result.categories) == "table" then
+                for i = #app.categories, 1, -1 do app.categories[i] = nil end
+                for i, c in ipairs(result.categories) do app.categories[i] = c end
+            end
+            app.settings:saveSetting("sync_state", result.state)
+            app.settings:saveSetting("last_sync", os.time())
+            app:save()
             local stats = result.stats or {}
-            self:say(string.format("Sync complete.\n%d new manga here, %d merged.\nRemote: %s",
-                added, updated, tostring(stats.summary or stats.remote or "updated")))
+            local parts = {}
+            for k, v in pairs(stats) do
+                if type(v) ~= "table" then parts[#parts + 1] = k .. ": " .. tostring(v) end
+            end
+            table.sort(parts)
+            self:say("Sync complete.\n" .. table.concat(parts, "\n"))
             self.busy, self.done = false, true
             if not self.closed then self:refresh() end
         end, function(err)

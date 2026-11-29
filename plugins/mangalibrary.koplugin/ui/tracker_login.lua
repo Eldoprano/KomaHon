@@ -13,6 +13,12 @@ function Login:setup()
     local ok, url = pcall(function() return t.loginUrl and t.loginUrl(self.cfg) end)
     self.url = ok and url or nil
     self.url_error = not ok and tostring(url) or nil
+    -- loginUrl may create a one-time PKCE verifier: persist it so the code
+    -- can still be exchanged after a restart (e.g. a USB session).
+    local all = self.app.settings:readSetting("tracker_config") or {}
+    all[t.id] = self.cfg
+    self.app.settings:saveSetting("tracker_config", all)
+    self.app:save()
 end
 
 function Login:build()
@@ -50,7 +56,7 @@ function Login:build()
     if t.login_kind == "password" then
         self:button("Enter username and password", m.pad, y, bw, S(50), function() self:password() end, "filled")
     else
-        self:button(t.login_kind == "oauth_pkce_code_paste" and "Paste authorization code" or "Paste access token",
+        self:button((t.login_kind == "oauth_pkce_code_paste" or t.login_kind == "oauth_code_paste") and "Paste authorization code" or "Paste access token",
             m.pad, y, bw, S(50), function() self:paste() end, "filled")
     end
     y = y + S(64)

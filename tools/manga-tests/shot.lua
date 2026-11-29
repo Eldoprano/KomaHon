@@ -3,6 +3,7 @@
 local root = assert(arg[1], "Pass repository root")
 local scenario = arg[2]
 os.execute("rm -rf /tmp/mangalibrary-shot && mkdir -p /tmp/mangalibrary-shot")
+os.remove("settings/mangalibrary.lua"); os.remove("settings/mangalibrary.lua.old")
 G_reader_settings = require("luasettings"):open("/tmp/mangalibrary-shot/settings.lua")
 G_defaults = require("luadefaults"):open()
 local Device = require("device")

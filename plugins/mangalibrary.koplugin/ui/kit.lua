@@ -182,18 +182,40 @@ function Kit.Screen:icon(name, x, y, size, opts)
     end
     self:widget(widget, x, y)
 end
+-- Decoded, scaled covers are cached (LRU) so page turns and refreshes on slow
+-- e-readers do not decode JPEGs again.
+local bb_cache, bb_order, BB_MAX = {}, {}, 48
+local function cached_bb(path, w, h)
+    local attr = lfs.attributes(path)
+    if not attr or attr.mode ~= "file" then return nil end
+    local key = path .. "|" .. w .. "x" .. h .. "|" .. tostring(attr.modification)
+    local hit = bb_cache[key]
+    if hit then return hit end
+    local RenderImage = require("ui/renderimage")
+    local ok, bb = pcall(RenderImage.renderImageFile, RenderImage, path, false)
+    if not ok or not bb then return nil end
+    local iw, ih = bb:getWidth(), bb:getHeight()
+    local scale = math.min(w / iw, h / ih)
+    local tw, th = math.max(1, math.floor(iw * scale + 0.5)), math.max(1, math.floor(ih * scale + 0.5))
+    local ok2, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, bb, tw, th, true)
+    if not ok2 or not scaled then pcall(bb.free, bb); return nil end
+    bb_cache[key] = scaled
+    bb_order[#bb_order + 1] = key
+    while #bb_order > BB_MAX do
+        local old = table.remove(bb_order, 1)
+        if bb_cache[old] then pcall(bb_cache[old].free, bb_cache[old]); bb_cache[old] = nil end
+    end
+    return scaled
+end
+Kit.cached_bb = cached_bb
 function Kit.Screen:image(path, x, y, w, h, opts)
-    if type(path) ~= "string" or lfs.attributes(path, "mode") ~= "file" then return false end
-    local ok, widget = pcall(ImageWidget.new, ImageWidget, {
-        file = path, width = w, height = h, scale_factor = 0,
-        file_do_cache = false, alpha = false,
-        stretch_limit_percentage = opts and opts.stretch or nil,
-    })
-    if not ok then return false end
-    local ok_size, size = pcall(widget.getSize, widget)
-    if not ok_size then return false end
-    -- Centre fitted image inside the box.
-    self:widget(widget, x + math.floor((w - size.w) / 2), y + math.floor((h - size.h) / 2))
+    if type(path) ~= "string" then return false end
+    local bb = cached_bb(path, w, h)
+    if not bb then return false end
+    local widget = ImageWidget:new{ image = bb, image_disposable = false, width = bb:getWidth(),
+        height = bb:getHeight(), alpha = false }
+    local bw, bh = bb:getWidth(), bb:getHeight()
+    self:widget(widget, x + math.floor((w - bw) / 2), y + math.floor((h - bh) / 2))
     return true
 end
 function Kit.Screen:hit(x, y, w, h, on_tap, on_hold, data)

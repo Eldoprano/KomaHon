@@ -90,7 +90,16 @@ end
 function Reading.onPageUpdate(app, ui, page)
     local reading, entry = current(app, ui)
     if not reading then return end
+    -- KOReader flips through pages while computing zoom during load; only
+    -- count pages once the document reported ReaderReady.
+    if not reading.ready then return end
     reading.page = page
+    local okc, total = pcall(ui.document.getPageCount, ui.document)
+    if not okc then total = nil end
+    if total and page >= total and not (entry.read and entry.read[reading.chapter_id]) and not reading.member then
+        -- Reaching the last page counts as read (Mihon does the same).
+        app:markRead(entry, { reading.chapter_id }, true)
+    end
     -- Throttle writes: history is saved when the page settles or on close.
     if reading.save_scheduled then return end
     reading.save_scheduled = true
@@ -98,11 +107,6 @@ function Reading.onPageUpdate(app, ui, page)
         reading.save_scheduled = false
         if app.reading == reading then app:recordHistory(entry, reading.chapter_id, reading.page) end
     end)
-    local total = ui.document.info and ui.document.info.number_of_pages
-    if total and page >= total and not (entry.read and entry.read[reading.chapter_id]) and not reading.member then
-        -- Reaching the last page counts as read (Mihon does the same).
-        app:markRead(entry, { reading.chapter_id }, true)
-    end
 end
 
 function Reading.endOfChapter(app, ui)
@@ -125,7 +129,7 @@ function Reading.endOfChapter(app, ui)
         else
             app.return_to = "chapter"
             app.pending_next = { key = reading.key, chapter = next_chapter }
-            ui:onClose()
+            ui:onHome()
         end
     end
     if next_chapter and policy == "always" then
@@ -147,12 +151,82 @@ function Reading.endOfChapter(app, ui)
     end
     buttons[#buttons + 1] = {{ text = "Back to manga", callback = function()
         UIManager:close(dialog)
-        ui:onClose()
+        ui:onHome()
     end }}
     buttons[#buttons + 1] = {{ text = "Stay on this page", callback = function() UIManager:close(dialog) end }}
     dialog = ButtonDialog:new{ title = text, buttons = buttons, name = "end_document" }
     UIManager:show(dialog)
     return true
+end
+
+-- Previous/next chapter from inside the reader (menu or gesture).
+function Reading.gotoChapter(app, ui, delta)
+    local reading, entry = current(app, ui)
+    if not reading then return false end
+    local list = app.sortChapters(entry.chapters or {}, false)
+    local index
+    for i, c in ipairs(list) do if tostring(c.id) == reading.chapter_id then index = i end end
+    local target = index and list[index + delta]
+    if not target then
+        app:toast(delta > 0 and "This is the last chapter" or "This is the first chapter")
+        return true
+    end
+    if delta > 0 and not (entry.read and entry.read[reading.chapter_id]) then
+        app:markRead(entry, { reading.chapter_id }, true)
+    end
+    local record = app:isDownloaded(entry, target.id)
+    if record then
+        app.reading = { key = reading.key, chapter_id = tostring(target.id), path = record.path,
+            member = record.volume_member }
+        app:recordHistory(entry, target.id, nil)
+        ui:switchDocument(record.path, true)
+    else
+        app.pending_next = { key = reading.key, chapter = target }
+        app.return_pending = true
+        ui:onHome()
+    end
+    return true
+end
+
+function Reading.backToManga(app, ui)
+    if not current(app, ui) then return false end
+    app.return_pending = true
+    ui:onHome()
+    return true
+end
+
+function Reading.menuItems(app, ui)
+    local reading, entry = current(app, ui)
+    if not reading then return nil end
+    local chapter = app:chapterById(entry, reading.chapter_id) or {}
+    local function mode_item(mode, label)
+        return { text = label, checked_func = function() return (entry.viewer or app:pref("reader_mode")) == mode end,
+            callback = function()
+                entry.viewer = mode; app:save()
+                Reading.applyMode(app, ui, entry)
+                local Reader2 = dofile(HERE .. "reader.lua")
+                Reader2.configure(ui, nil, { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom"),
+                    scroll = mode == "webtoon" or mode == "vertical" })
+            end }
+    end
+    return {
+        { text = (entry.manga.title or "") .. " · " .. (chapter.title or ""), enabled = false, separator = true },
+        { text = "Next chapter", callback = function() Reading.gotoChapter(app, ui, 1) end },
+        { text = "Previous chapter", callback = function() Reading.gotoChapter(app, ui, -1) end },
+        { text = "Back to manga page", callback = function() Reading.backToManga(app, ui) end, separator = true },
+        { text_func = function() return (entry.read and entry.read[reading.chapter_id]) and "Mark chapter unread" or "Mark chapter read" end,
+          callback = function()
+            app:markRead(entry, { reading.chapter_id }, not (entry.read and entry.read[reading.chapter_id]))
+          end },
+        { text_func = function() return (entry.bookmarks and entry.bookmarks[reading.chapter_id]) and "Remove chapter bookmark" or "Bookmark chapter" end,
+          callback = function()
+            app:toggleBookmark(entry, { reading.chapter_id }, not (entry.bookmarks and entry.bookmarks[reading.chapter_id]))
+          end, separator = true },
+        { text = "Reading mode", sub_item_table = {
+            mode_item("ltr", "Left to right"), mode_item("rtl", "Right to left (manga)"),
+            mode_item("vertical", "Vertical"), mode_item("webtoon", "Webtoon (continuous)"),
+        } },
+    }
 end
 
 function Reading.onReaderReady(app, ui)
@@ -167,6 +241,7 @@ function Reading.onReaderReady(app, ui)
         end
     end
     if not reading then return end
+    UIManager:nextTick(function() reading.ready = true end)
     -- After a seamless switchDocument the after_open callback does not run.
     if not ui._mangalibrary_hooked then
         local mode = Reading.applyMode(app, ui, entry)

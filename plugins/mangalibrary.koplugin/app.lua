@@ -99,6 +99,19 @@ end
 -- Older (September) builds stored entries without `favorite`. Everything they
 -- saved was explicitly added, so keep it in the library.
 function App:migrate()
+    -- September builds kept one AniList token and entry.anilist links.
+    local legacy = self.settings:readSetting("anilist_token")
+    if legacy then
+        local ok, Trackers = pcall(dofile, HERE .. "trackers/init.lua")
+        if ok and type(Trackers) == "table" and Trackers.migrateLegacy then
+            local creds = self.settings:readSetting("trackers") or {}
+            if Trackers.migrateLegacy(creds, legacy, self.library) then
+                self.settings:saveSetting("trackers", creds)
+                self.settings:delSetting("anilist_token")
+                self:save()
+            end
+        end
+    end
     if self.settings:readSetting("model_version") == 2 then return end
     for _, entry in pairs(self.library) do
         if entry.favorite == nil then entry.favorite = true end
@@ -350,18 +363,23 @@ function App:updateTrackers(entry, chapter_number)
     local creds = self.settings:readSetting("trackers") or {}
     local key = self:entryKey(entry)
     self:job(function(http)
-        return Trackers.onChapterRead(http, creds, entry, chapter_number)
-    end, function(result)
+        -- Runs in a child: return the updated links and (refreshed) tokens.
+        local results = Trackers.onChapterRead(http, creds, entry, chapter_number)
+        return { results = results, links = entry.trackers, creds = creds }
+    end, function(r)
         local current = self.library[key]
-        if current and type(result) == "table" then
-            current.trackers = current.trackers or {}
-            for name, state in pairs(result) do
-                if type(state) == "table" and not state.error and current.trackers[name] then
-                    for k, v in pairs(state) do current.trackers[name][k] = v end
-                end
-            end
-            self:save()
+        if current and type(r) == "table" and type(r.links) == "table" then
+            current.trackers = r.links
         end
+        if type(r) == "table" and type(r.creds) == "table" then
+            self.settings:saveSetting("trackers", r.creds)
+        end
+        self:save()
+        local errors = {}
+        for id, res in pairs(type(r) == "table" and r.results or {}) do
+            if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
+        end
+        if #errors > 0 then logger.warn("mangalibrary tracker update", table.concat(errors, "; ")) end
     end, function(err) logger.warn("mangalibrary tracker update failed", err) end)
 end
 

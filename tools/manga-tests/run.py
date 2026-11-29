@@ -10,7 +10,7 @@ import zipfile
 repo = Path(__file__).resolve().parents[2]
 runtime = Path(sys.argv[1]).resolve()
 env = dict(os.environ, MANGA_REPO=str(repo), SDL_VIDEODRIVER="dummy")
-for name in ("sources", "anilist", "tokenfile", "libraryfile", "download_validation", "volume", "volume_queue", "http", "grid", "queue", "reader", "reader_native", "koreaderaccess", "ui", "launch"):
+for name in ("sources", "suwayomi", "anilist", "tokenfile", "trackers", "trackers_anilist", "trackers_mal", "trackers_kitsu", "trackers_mangaupdates", "trackers_optional", "libraryfile", "download_validation", "volume", "volume_queue", "http", "grid", "queue", "reader", "reader_native", "koreaderaccess", "backup", "sync", "ui", "launch"):
     print(f"[tests] {name}", flush=True)
     # Each subprocess has its own module cache; HTTP mocks cannot leak into UI.
     script = repo / f"tools/manga-tests/{name}.lua"
@@ -27,6 +27,17 @@ for name in ("sources", "anilist", "tokenfile", "libraryfile", "download_validat
         assert match, "Missing archive manifest"
         subprocess.run([sys.executable, str(repo / "tools/manga-tests/download_zip.py"),
                         str(Path(match[1]).parent)], check=True, timeout=15)
+    if name == "backup":
+        found = {k: re.search(rf"BACKUP_{k}=(.+)", result.stdout) for k in ("FIXTURE", "EXPORT", "NATIVE", "EXPECT")}
+        assert all(found.values()), "Missing backup fixture paths"
+        # Independent pure-Python protobuf decoder with Mihon's field numbers.
+        subprocess.run([sys.executable, str(repo / "tools/manga-tests/backup_check.py")]
+                       + [found[k][1] for k in ("FIXTURE", "EXPORT", "NATIVE", "EXPECT")],
+                       check=True, timeout=30)
+        real = re.search(r"BACKUP_REAL=(.+)\|(.+)", result.stdout)
+        if real:
+            subprocess.run([sys.executable, str(repo / "tools/manga-tests/backup_check.py"), "--generic",
+                            real[1], real[2]], check=True, timeout=60)
     if name == "volume":
         match = re.search(r"VOLUME_MANIFEST=(.+)", result.stdout)
         assert match, "Missing volume archive manifest"
