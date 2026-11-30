@@ -552,25 +552,71 @@ function App:sourceGone(id)
     return not id:match("^suwayomi:")
 end
 
---- Library manga whose source is gone, sorted by title.
-function App:goneEntries()
+--- The id of a removed source's manga, however it was written: the library
+-- can hold one manga twice, as "<slug>" (the source's own id) and as
+-- "/manga/<slug>" (Mihon's url, from a backup or a sync).
+function App:goneMangaId(entry)
+    local id = tostring(entry.manga.id)
+    local removed = self:removedSources().get(entry.source)
+    local mihon = removed and removed.mihon
+    return mihon and mihon.manga_id(id, { title = entry.manga.title }) or id
+end
+
+local function count_keys(t)
+    local n = 0
+    for _ in pairs(t or {}) do n = n + 1 end
+    return n
+end
+
+--- The other library copies of a manga whose source is gone (same source,
+-- same manga under another id).
+function App:goneTwins(entry)
     local list = {}
-    for _, entry in pairs(self.library) do
-        if entry.favorite and self:sourceGone(entry.source) then list[#list + 1] = entry end
+    if not self:sourceGone(entry.source) then return list end
+    local id = self:goneMangaId(entry)
+    for _, other in pairs(self.library) do
+        if other ~= entry and other.favorite and other.source == entry.source and self:goneMangaId(other) == id then
+            list[#list + 1] = other
+        end
     end
-    table.sort(list, function(a, b) return (a.manga.title or ""):lower() < (b.manga.title or ""):lower() end)
     return list
+end
+
+--- Library manga whose source is gone, sorted by title; a manga the library
+-- holds twice comes once (the copy with more read chapters). The second
+-- value maps such an entry to its other copies.
+function App:goneEntries()
+    local list, twins, first = {}, {}, {}
+    for _, entry in pairs(self.library) do
+        if entry.favorite and self:sourceGone(entry.source) then
+            local key = entry.source .. "\0" .. self:goneMangaId(entry)
+            local group = first[key]
+            if group then group[#group + 1] = entry else first[key] = { entry } end
+        end
+    end
+    for _, group in pairs(first) do
+        table.sort(group, function(a, b)
+            local ar, br = count_keys(a.read), count_keys(b.read)
+            if ar ~= br then return ar > br end
+            return tostring(a.manga.id) < tostring(b.manga.id)
+        end)
+        local main = table.remove(group, 1)
+        list[#list + 1] = main
+        if #group > 0 then twins[main] = group end
+    end
+    table.sort(list, function(a, b)
+        local at, bt = (a.manga.title or ""):lower(), (b.manga.title or ""):lower()
+        if at ~= bt then return at < bt end
+        return self:entryKey(a) < self:entryKey(b)
+    end)
+    return list, twins
 end
 
 --- How many (cached until the library or the sources change).
 function App:goneCount()
     if self.gone_count and self.gone_gen == self.lib_gen then return self.gone_count end
-    local n = 0
-    for _, entry in pairs(self.library) do
-        if entry.favorite and self:sourceGone(entry.source) then n = n + 1 end
-    end
-    self.gone_count, self.gone_gen = n, self.lib_gen
-    return n
+    self.gone_count, self.gone_gen = #self:goneEntries(), self.lib_gen
+    return self.gone_count
 end
 
 App.GONE_TEXT = "Source not available"

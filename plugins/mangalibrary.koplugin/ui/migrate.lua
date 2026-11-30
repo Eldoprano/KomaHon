@@ -22,9 +22,9 @@ end
 
 function Migrate:build()
     local app, m = self.app, self.m
-    local list = {}
+    local list, twins = {}, {}
     if self.gone then
-        list = app:goneEntries()
+        list, twins = app:goneEntries()
     elseif self.source_id then
         for _, entry in ipairs(app:favorites()) do
             if entry.source == self.source_id then list[#list + 1] = entry end
@@ -56,8 +56,9 @@ function Migrate:build()
         local entry = list[i]
         local ry = y + (i - first) * row_h
         self:text(entry.manga.title or "", m.pad, ry + S(8), m.w - 2 * m.pad - S(40), { size = 15, bold = true })
+        local copies = twins[entry] and (" · " .. (#twins[entry] + 1) .. " copies in library") or ""
         self:text((self.gone and (app:sourceName(entry.source, true) .. " · ") or "") .. app:readCount(entry)
-            .. " read · " .. #(entry.chapters or {}) .. " chapters", m.pad, ry + S(34),
+            .. " read · " .. #(entry.chapters or {}) .. " chapters" .. copies, m.pad, ry + S(34),
             m.w - 2 * m.pad, { size = 12, color = Kit.DARK })
         self:icon("swap", m.w - m.pad - S(28), ry + S(18), S(28))
         self:rect(m.pad, ry + row_h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)
@@ -88,10 +89,14 @@ function Migrate:run(old, source, item, remove_old)
     app:toast("Fetching chapters from " .. source.name .. "…")
     app:refreshManga(new, function(err, entry)
         if err then return app:message("Migration failed:\n" .. tostring(err)) end
-        -- Map read state by chapter number.
+        -- Map read state by chapter number. A manga of a removed source can
+        -- be in the library twice: what was read in either copy counts.
+        local olds = { old, unpack(app:goneTwins(old)) }
         local read_numbers = {}
-        for _, c in ipairs(old.chapters or {}) do
-            if old.read and old.read[tostring(c.id)] and tonumber(c.number) then read_numbers[tonumber(c.number)] = true end
+        for _, from in ipairs(olds) do
+            for _, c in ipairs(from.chapters or {}) do
+                if from.read and from.read[tostring(c.id)] and tonumber(c.number) then read_numbers[tonumber(c.number)] = true end
+            end
         end
         local ids = {}
         for _, c in ipairs(entry.chapters or {}) do
@@ -105,7 +110,9 @@ function Migrate:run(old, source, item, remove_old)
         entry.fetched = entry.fetched or {}
         for _, c in ipairs(entry.chapters or {}) do entry.fetched[tostring(c.id)] = 0 end
         app:setFavorite(entry, true)
-        if remove_old then app:setFavorite(old, false) end
+        if remove_old then
+            for _, from in ipairs(olds) do app:setFavorite(from, false) end
+        end
         app:save()
         app:message("Migrated: " .. #ids .. " read chapter(s) carried over.")
         -- Back to the migrate list / manga page.
