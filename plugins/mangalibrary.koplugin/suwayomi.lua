@@ -16,6 +16,7 @@ Suwayomi.ID_PREFIX = "suwayomi:"
 Suwayomi.KEIYOUSHI_REPO = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
 Suwayomi.LOCAL_SOURCE_ID = "0"
 
+local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)") or "./"
 local EMPTY_OBJECT = setmetatable({}, { __jsontype = "object" })
 
 local function log(fmt, ...)
@@ -84,6 +85,58 @@ local STATUS = {
 }
 
 ---------------------------------------------------------------------------
+-- Which server
+---------------------------------------------------------------------------
+
+local function server_key(url)
+    if type(url) ~= "string" then return nil end
+    url = url:gsub("%s+", ""):gsub("/+$", ""):gsub("/api/graphql$", ""):gsub("/+$", "")
+    local scheme, rest = url:match("^(%a+)://(.+)$")
+    if not scheme then scheme, rest = "http", url end
+    if rest == "" then return nil end
+    return scheme:lower() .. "://" .. rest:lower()
+end
+
+--- The KomaHon server: the Suwayomi server used until the reader sets their
+-- own. `suwayomi_url` of buildconfig.lua (buildconfig.local.lua wins), or
+-- $MANGA_LIBRARY_SUWAYOMI_URL ("none": no default server). nil when unset.
+function Suwayomi.defaultUrl(plugin_dir)
+    local url = os.getenv("MANGA_LIBRARY_SUWAYOMI_URL")
+    if not url then
+        for _, name in ipairs({ "buildconfig.lua", "buildconfig.local.lua" }) do
+            local ok, t = pcall(dofile, (plugin_dir or HERE) .. name)
+            if ok and type(t) == "table" and t.suwayomi_url ~= nil then url = t.suwayomi_url end
+        end
+    end
+    if type(url) ~= "string" or not url:match("^https://[^%s/]+%.[^%s]+$") then return nil end
+    return (url:gsub("/+$", ""))
+end
+
+--- The server to talk to: the reader's own (settings key `suwayomi`, used
+-- as stored), else the KomaHon server, without a login. A config for the
+-- KomaHon server has `shared = true`: it is the same server for everybody,
+-- so nothing that changes it is offered (see Suwayomi.SHARED_NOTE).
+-- Returns cfg (nil: no server at all), shared.
+function Suwayomi.config(settings, plugin_dir)
+    local own = settings and settings:readSetting("suwayomi")
+    local default = Suwayomi.defaultUrl(plugin_dir)
+    if type(own) == "table" and nonempty(own.url) then
+        if default and server_key(own.url) == server_key(default) and not nonempty(own.username) then
+            local cfg = {}
+            for k, v in pairs(own) do cfg[k] = v end
+            cfg.shared = true
+            return cfg, true
+        end
+        return own, false
+    end
+    if not default then return nil, false end
+    return { url = default, auth_mode = "none", avif_proxy = true, shared = true }, true
+end
+
+Suwayomi.SHARED_NAME = "KomaHon server"
+Suwayomi.SHARED_NOTE = "The KomaHon server picks its extension repositories"
+
+---------------------------------------------------------------------------
 -- Client
 ---------------------------------------------------------------------------
 
@@ -118,6 +171,9 @@ function Suwayomi.new(http, cfg)
     -- avif_proxy: the server has suwayomi-jpeg-proxy (komahon-backend)
     -- under /jpeg/ (AVIF pages, e.g. Hitomi, become JPEG for KOReader).
     self.avif_proxy = cfg.avif_proxy == true
+    -- shared: the KomaHon server (Suwayomi.config). Requests that would
+    -- change it for everybody are not sent.
+    self.shared = cfg.shared == true
     return self
 end
 
@@ -162,6 +218,18 @@ local function auth_error(code)
         .. "); check username, password and auth mode"
 end
 
+-- The reason in a refusal body, or nil when it has none.
+local function refusal(body)
+    if type(body) ~= "string" or body == "" then return nil end
+    local data = json.decode(body)
+    local first = type(data) == "table" and type(data.errors) == "table" and data.errors[1]
+    local msg = type(first) == "table" and first.message or first
+    if type(msg) ~= "string" then return nil end
+    msg = (msg:match("^([^\r\n]*)") or msg):gsub("^%s+", ""):gsub("%s+$", "")
+    return msg ~= "" and msg:sub(1, 300) or nil
+end
+Suwayomi._refusal = refusal
+
 function Suwayomi:_post(http, payload)
     local headers = { ["Content-Type"] = "application/json", Accept = "application/json" }
     for k, v in pairs(self:authHeaders()) do headers[k] = v end
@@ -172,6 +240,12 @@ function Suwayomi:_post(http, payload)
     })
     local code = tonumber(res.code) or 200
     local rh = res.headers or {}
+    if code == 403 then
+        -- A gate in front of the server (the KomaHon server has one) says
+        -- why it refused: { "errors": [ { "message": "..." } ] }.
+        local refused = refusal(res.body)
+        if refused then return nil, "Suwayomi: " .. refused end
+    end
     if code == 401 or code == 403 or (code == 404 and (rh["www-authenticate"] or rh["WWW-Authenticate"])) then
         return nil, auth_error(code), true
     end
@@ -262,6 +336,12 @@ end
 -- schema generation we talk to.
 function Suwayomi:schema(http)
     if self._schema then return self._schema end
+    if self.shared then
+        -- The KomaHon server runs the current schema; its gate does not
+        -- let introspection through.
+        self._schema = { stores = true, fetch_both = true, legacy_fetch = false }
+        return self._schema
+    end
     local ok, data = pcall(self.gql, self, '{__type(name:"Mutation"){fields{name}}}', nil, http)
     local names = {}
     if ok and data.__type and type(data.__type.fields) == "table" then
@@ -581,7 +661,9 @@ function Suwayomi:createManga(source_id, list, source_name, http)
     local code = tonumber(res.code) or 200
     if code == 401 or code == 403 then
         self.cookie = nil
-        error("Suwayomi refused the upload (HTTP " .. code .. "): " .. tostring(res.body or ""):sub(1, 80), 0)
+        local refused = code == 403 and refusal(res.body)
+        error(refused and ("Suwayomi: " .. refused)
+            or ("Suwayomi refused the upload (HTTP " .. code .. "): " .. tostring(res.body or ""):sub(1, 80)), 0)
     end
     local data = json.decode(res.body or "")
     if type(data) ~= "table" or type(data.data) ~= "table" or not data.data.restoreBackup then
@@ -610,10 +692,25 @@ function Suwayomi:resolveManga(source_id, manga, http)
     if not id and is_numeric_id(url) then return tonumber(url) end -- entry from an older plugin version
     if not id then
         log("adding %s to the server", url)
-        self:createManga(source_id, { { url = url, title = manga.title } }, manga.source_name, http)
-        id = self:findManga(source_id, url, http)
+        -- The KomaHon server takes no uploads (its gate refuses them).
+        local created, err = false, nil
+        if not self.shared then
+            created, err = pcall(self.createManga, self, source_id, { { url = url, title = manga.title } },
+                manga.source_name, http)
+        end
+        if created then id = self:findManga(source_id, url, http) end
+        if not id and nonempty(manga.title) then
+            -- A search makes the server keep a row for every result: the
+            -- manga is usually among the results for its own title.
+            pcall(self.browse, self, source_id, "SEARCH", 1, manga.title, nil, http)
+            id = self:findManga(source_id, url, http)
+        end
+        if not id then
+            error(err or "The server has not seen this manga yet. Find it once in Browse (search its source), "
+                .. "then open it again.", 0)
+        end
     end
-    return assert(id, "Suwayomi could not find this manga")
+    return id
 end
 
 -- Numeric chapter id for a chapter whose id is the Mihon URL.
@@ -814,6 +911,7 @@ end
 
 -- pref: an entry from preferences() (needs position and type).
 function Suwayomi:setPreference(source_id, pref, value, http)
+    assert(not self.shared, "Source settings cannot be changed on the " .. Suwayomi.SHARED_NAME)
     local field
     for _, kind in pairs(PREF_KIND) do if kind[1] == pref.type then field = kind[4] end end
     assert(field and tonumber(pref.position), "Unknown Suwayomi preference")
@@ -1036,10 +1134,33 @@ function Suwayomi:updateExtension(pkg, http)
 end
 
 function Suwayomi:uninstallExtension(pkg, http)
+    if self.shared then error("Extensions stay installed on the " .. Suwayomi.SHARED_NAME, 0) end
     log("uninstalling extension %s", tostring(pkg))
     local e = self:_patch_extension(pkg, { uninstall = true }, http)
     assert(not (e and e.installed), "Suwayomi could not uninstall " .. tostring(pkg))
     return true
+end
+
+-- Extension updates happen on the server (it also updates its extensions
+-- by itself every few hours): reload the repositories' indexes, update
+-- every installed extension that has a newer version, and return the fresh
+-- lists. One failing extension does not stop the others.
+-- Returns { updated = { names }, failed = { "name: why" }, ext =, src = }.
+function Suwayomi:updateExtensions(http)
+    local updated, failed = {}, {}
+    local list = self:extensions(nil, http)
+    local pending = {}
+    for _, e in ipairs(list) do
+        if e.installed and e.has_update then pending[#pending + 1] = e end
+    end
+    for i, e in ipairs(pending) do
+        log("extension update [%d/%d] %s", i, #pending, e.name)
+        local ok, err = pcall(self.updateExtension, self, e.pkg, http)
+        if ok then updated[#updated + 1] = e.name
+        else failed[#failed + 1] = e.name .. ": " .. tostring(err) end
+    end
+    if #pending > 0 then list = self:extensions({ cached = true }, http) end
+    return { updated = updated, failed = failed, ext = list, src = self:sources(nil, http) }
 end
 
 local function valid_repo(url)
@@ -1081,11 +1202,79 @@ function Suwayomi:installForSource(source_id, source_name, lang, http)
         self:installExtension(e.pkg, http)
         sources = self:sources(nil, http)
         if has(sources) then return sources, e end
-        log("%s does not provide source %s; removing it again", e.pkg, sid)
-        pcall(self.uninstallExtension, self, e.pkg, http)
+        if not self.shared then
+            log("%s does not provide source %s; removing it again", e.pkg, sid)
+            pcall(self.uninstallExtension, self, e.pkg, http)
+        end
     end
     error("No extension for " .. tostring(source_name) .. " in the Suwayomi server's repositories. "
-        .. "Add the repository that has it (Browse → Extensions → Suwayomi server).", 0)
+        .. (self.shared and (Suwayomi.SHARED_NOTE .. "; your own Suwayomi server can use others (Settings → Suwayomi server).")
+            or "Add the repository that has it (Browse → Extensions → Extension repos)."), 0)
+end
+
+-- The extensions a list of Mihon sources needs that the server does not run
+-- yet (after a backup was restored). wanted = { { id =, name =, lang = } }.
+-- An extension is matched by the source's name, as installForSource does.
+-- Of several with that name (one per language) the one whose language gives
+-- exactly this source id wins (Mihon's id is a hash of name, language and
+-- version), then the source's language when known, then "all".
+-- Returns { install = { { pkg =, name =, lang =, sources = { ids } } },
+--           unknown = { { id =, name = } } }  (no extension in the repos).
+function Suwayomi:missingExtensions(wanted, http)
+    local have = {}
+    for _, s in ipairs(self:sources(nil, http)) do have[s.id] = true end
+    local need = {}
+    for _, w in ipairs(wanted or {}) do
+        local id = str(w.id)
+        if id and id:match("^%-?%d+$") and not have[id] then need[#need + 1] = { id = id, name = w.name, lang = w.lang } end
+    end
+    local out = { install = {}, unknown = {} }
+    if #need == 0 then return out end
+    local by_name, installed_name = {}, {}
+    for _, e in ipairs(self:extensions(nil, http)) do
+        local key = ext_name(e.name)
+        if e.installed then installed_name[key] = true
+        else
+            by_name[key] = by_name[key] or {}
+            table.insert(by_name[key], e)
+        end
+    end
+    local by_pkg = {}
+    local Backup = dofile(HERE .. "backup.lua")
+    local function rank(e, w)
+        if e.lang ~= "all" then
+            local ok, id = pcall(Backup.sourceId, tostring(w.name), e.lang, 1)
+            if ok and id == w.id then return 0 end
+        end
+        return (e.lang == w.lang) and 1 or (e.lang == "all") and 2 or 3
+    end
+    table.sort(need, function(a, b) return a.id < b.id end)
+    for _, w in ipairs(need) do
+        local key = ext_name(w.name)
+        local list = key ~= "" and by_name[key] or nil
+        if list then
+            table.sort(list, function(a, b)
+                local ra, rb = rank(a, w), rank(b, w)
+                if ra ~= rb then return ra < rb end
+                if a.lang ~= b.lang then return a.lang < b.lang end
+                return a.pkg < b.pkg
+            end)
+            local e = list[1]
+            local row = by_pkg[e.pkg]
+            if not row then
+                row = { pkg = e.pkg, name = e.name, lang = e.lang, sources = {} }
+                by_pkg[e.pkg] = row
+                out.install[#out.install + 1] = row
+            end
+            row.sources[#row.sources + 1] = w.id
+        elseif key ~= "" and not installed_name[key] then
+            -- (An installed extension of that name which lacks this id is
+            -- another language of it: nothing more to install by name.)
+            out.unknown[#out.unknown + 1] = { id = w.id, name = w.name }
+        end
+    end
+    table.sort(out.install, function(a, b) return a.name:lower() < b.name:lower() end)
+    return out
 end
 
 -- Returns a list of repository URLs, plus detailed entries
@@ -1112,6 +1301,7 @@ end
 -- Adds a repository. Modern servers canonicalise the URL (Keiyoushi's
 -- index.min.json becomes .../index.pb); the stored URL is returned.
 function Suwayomi:addRepo(url, http)
+    if self.shared then error(Suwayomi.SHARED_NOTE, 0) end
     assert(valid_repo(url), "Extension repository must be an https:// URL")
     if self:schema(http).stores then
         local data = self:gql("mutation($u:String!){addExtensionStore(input:{indexUrl:$u}){extensionStore{indexUrl name}}}",
@@ -1126,6 +1316,7 @@ function Suwayomi:addRepo(url, http)
 end
 
 function Suwayomi:removeRepo(url, http)
+    if self.shared then error(Suwayomi.SHARED_NOTE, 0) end
     if self:schema(http).stores then
         self:gql("mutation($u:String!){removeExtensionStore(input:{indexUrl:$u}){extensionStore{indexUrl}}}",
             { u = url }, http)
@@ -1138,6 +1329,7 @@ function Suwayomi:removeRepo(url, http)
 end
 
 function Suwayomi:_set_legacy_repos(list, http)
+    if self.shared then error(Suwayomi.SHARED_NOTE, 0) end
     self:gql("mutation($r:[String!]!){setSettings(input:{settings:{extensionRepos:$r}}){settings{extensionRepos}}}",
         { r = list }, http)
 end
@@ -1146,6 +1338,7 @@ end
 -- (by original or canonical URL) are left alone; others are added; stores
 -- not in the list are removed. Returns the resulting URL list.
 function Suwayomi:setRepos(list, http)
+    if self.shared then error(Suwayomi.SHARED_NOTE, 0) end
     for _, u in ipairs(list) do assert(valid_repo(u), "Extension repository must be an https:// URL: " .. tostring(u)) end
     if not self:schema(http).stores then
         self:_set_legacy_repos(list, http)
@@ -1227,6 +1420,7 @@ end
 -- { added = { {url=, name=} }, failed = { {url=, name=, error=} },
 --   ext = extensions, src = sources }.
 function Suwayomi:addMissingRepos(wanted, http)
+    if self.shared then error(Suwayomi.SHARED_NOTE, 0) end
     local missing = Suwayomi.missingRepos((self:repos(http)), wanted)
     local added, failed = {}, {}
     if #missing > 0 then
