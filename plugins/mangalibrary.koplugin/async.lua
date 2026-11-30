@@ -45,10 +45,21 @@ function Async.run(fn, on_done, on_error, opts)
         record_error(msg)
         if caller_on_error then caller_on_error(msg) end
     end
+    -- A callback that raises would end KOReader (it runs from a UIManager
+    -- task): log it instead. The job slot is free again either way. (Jobs
+    -- run inline, in tests, still raise.)
+    local function guarded(cb)
+        return cb and function(value)
+            local ok, err = xpcall(cb, debug.traceback, value)
+            if not ok then record_error("callback failed: " .. tostring(err)) end
+        end
+    end
+    local inline = opts.sync or os.getenv("MANGA_LIBRARY_SYNC_JOBS") == "1"
+    if not inline then on_done, on_error = guarded(on_done), guarded(on_error) end
     Async.seq = Async.seq + 1
     local job = { id = Async.seq, cancelled = false, started = os.time() }
     function job.cancel(self) self.cancelled = true end
-    if opts.sync or os.getenv("MANGA_LIBRARY_SYNC_JOBS") == "1" then
+    if inline then
         -- Tests / environments without fork.
         local ok, result = pcall(fn)
         if ok then if on_done then on_done(result) end
