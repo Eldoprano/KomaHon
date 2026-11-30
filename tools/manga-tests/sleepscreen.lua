@@ -67,8 +67,8 @@ check(Sleep.mode(app) == nil and ss.screensaver_type ~= "disable" and ss.screens
 app:showTab("library")
 check(app:pref("sleep_screen") == "page", "default is the current page")
 ss = setup()
-check(ss.screensaver_type == "disable" and ss.show_message and ss.screensaver_background == "none",
-    "page: the screen stays, with the message")
+check(ss.screensaver_type == "random_image" and ss.image_file == Sleep.LOGO and ss.show_message
+    and ss.screensaver_background == "white", "page, on a menu or list screen: the logo, with the message")
 local expect = {
     logo = { type = "random_image", file = Sleep.LOGO },
     name = { type = "random_image", file = Sleep.NAME },
@@ -87,12 +87,24 @@ end
 -- NSFW override: the manga page of an adult manga, and a chapter in the reader.
 app:setPref("sleep_screen", "page")
 app:open("manga", { entry = safe })
-check(setup().screensaver_type == "disable", "page stays for an ordinary manga")
+check(Sleep.mode(app) == "logo", "manga page without a cached cover: the logo")
+local cover = tmp .. "/cover.png"
+require("ffi/blitbuffer").new(40, 60, require("ffi/blitbuffer").TYPE_BB8):writePNG(cover)
+local coverPath = app.coverPath
+app.coverPath = function(_, e) return e == safe and cover or nil end
+ss = setup()
+check(ss.screensaver_type == "random_image" and ss.image_file == cover and ss.screensaver_background == "white",
+    "manga page: that manga's cover")
 app:pop()
 app:open("manga", { entry = adult })
 ss = setup()
 check(ss.screensaver_type == "random_image" and ss.image_file == Sleep.LOGO, "NSFW manga page: the logo")
 check(setup("poweroff").image_file == Sleep.LOGO, "NSFW manga page: the logo on power off")
+app.coverPath = function() return cover end
+app:setPref("sleep_screen", "page_always")
+check(setup().image_file == cover, "'Always the current page': an NSFW manga page shows its cover")
+app:setPref("sleep_screen", "page")
+app.coverPath = coverPath
 app:setPref("sleep_screen", "text")
 check(setup().screensaver_type == "message", "other choices hide the page already")
 app:setPref("sleep_screen", "page")

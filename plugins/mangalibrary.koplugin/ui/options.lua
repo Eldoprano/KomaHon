@@ -286,8 +286,8 @@ KINDS.settings = function(self, app)
         toggle(app, "double_tap_zoom", "Double-tap to zoom"),
         choice(self, app, { title = "Sleep screen", get = function() return app:pref("sleep_screen") end,
             set = function(v) app:setPref("sleep_screen", v) end, options = {
-                { value = "page", label = "Current page", sub = "With the sleep message. 18+ manga show the logo instead" },
-                { value = "page_always", label = "Always the current page" },
+                { value = "page", label = "Current page", sub = "Reader page, manga cover, or logo; 18+ manga get the logo" },
+                { value = "page_always", label = "Always the current page", sub = "Same, also for manga marked 18+" },
                 { value = "logo", label = "Logo" },
                 { value = "name", label = "Name only" },
                 { value = "text", label = "Text only", sub = "A white screen with the sleep message" } } }),

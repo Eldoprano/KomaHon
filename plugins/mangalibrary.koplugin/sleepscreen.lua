@@ -1,11 +1,13 @@
 -- KomaHon's sleep and power-off screen (setting "Sleep screen"):
---   page  the page on screen stays, with the sleep message (KOReader's
---         "Leave screen as-is")
+--   page  in the reader, the page on screen stays with the sleep message
+--         (KOReader's "Leave screen as-is"); on a manga page, that manga's
+--         cover; on any other KomaHon screen (menus, lists), the logo
+--   page_always  the same, but an NSFW manga's page or cover stays too
 --   logo  the KomaHon logo
 --   name  the "komahon" lettering
 --   text  a white screen with the sleep message
--- An NSFW manga (open in the reader, or its manga page on screen) never
--- stays on screen: "page" turns into the logo.
+-- With "page", an NSFW manga (open in the reader, or its manga page on
+-- screen) never stays on screen: it turns into the logo.
 --
 -- Applies only while KomaHon is in use (a KomaHon screen is up, or a chapter
 -- opened from it is in the reader); reading ordinary books keeps KOReader's
@@ -40,40 +42,50 @@ function Sleep.isNsfw(app, entry)
     return false
 end
 
--- The manga in use, and whether KomaHon is in use at all.
+-- Whether KomaHon is in use, the manga in use, and where:
+-- "reader", "manga" (its manga page) or "screen" (any other KomaHon screen).
 function Sleep.current(app)
     local ReaderUI = require("apps/reader/readerui")
     local reader = ReaderUI.instance
     if reader and reader.document then
         local _, entry = Reading.current(app, reader)
-        return entry ~= nil, entry
+        return entry ~= nil, entry, "reader"
     end
     local top = app.top and app:top()
     if not top or top.closed then return false end
-    return true, top.entry
+    if top.name == "mangalibrary_manga" and top.entry then return true, top.entry, "manga" end
+    return true, top.entry, "screen"
 end
 
--- The effective mode for this sleep, or nil to leave KOReader alone.
+-- The effective mode for this sleep ("page", "cover", "logo", "name",
+-- "text"), or nil to leave KOReader alone. For "cover", also its file.
 function Sleep.mode(app)
-    local active, entry = Sleep.current(app)
+    local active, entry, where = Sleep.current(app)
     if not active then return nil end
     local mode = app:pref("sleep_screen") or "page"
-    if mode == "page" and Sleep.isNsfw(app, entry) then mode = "logo" end
-    if mode == "page_always" then mode = "page" end -- the page stays, 18+ or not
-    return mode
+    if mode ~= "page" and mode ~= "page_always" then return mode end
+    if mode == "page" and Sleep.isNsfw(app, entry) then return "logo" end
+    if where == "reader" then return "page" end
+    if where == "manga" then
+        local cover = app.coverPath and app:coverPath(entry)
+        if cover and require("libs/libkoreader-lfs").attributes(cover, "mode") == "file" then
+            return "cover", cover
+        end
+    end
+    return "logo" -- menus and lists make a poor sleep screen
 end
 
 -- Change what Screensaver:setup chose (ss is the Screensaver module).
 function Sleep.apply(app, ss)
     if not ss.ui then return end
-    local mode = Sleep.mode(app)
+    local mode, file = Sleep.mode(app)
     if not mode then return end
     ss.image = nil
     ss.overlay_message = nil -- the message below says "Powered off" already
     ss.show_message = true
-    if mode == "logo" or mode == "name" then
-        ss.screensaver_type = "random_image" -- an image file, shown as is
-        ss.image_file = mode == "logo" and Sleep.LOGO or Sleep.NAME
+    if mode == "logo" or mode == "name" or mode == "cover" then
+        ss.screensaver_type = "random_image" -- an image file, fitted to the screen
+        ss.image_file = mode == "cover" and file or mode == "logo" and Sleep.LOGO or Sleep.NAME
         ss.screensaver_background = "white"
     elseif mode == "text" then
         ss.screensaver_type = "message"
