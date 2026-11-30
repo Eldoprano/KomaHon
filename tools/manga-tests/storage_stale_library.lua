@@ -59,15 +59,21 @@ check(entry and entry.read.c2 == true and entry.history.chapter_id == "c2" and e
 app.settings.data.library = { [KEY] = { source = "mangadex", favorite = true,
     manga = { id = "m1", title = "One" }, read = { c1 = true }, downloads = {}, fetched = {},
     history = { chapter_id = "c1", time = 1, page = 4 },
-    chapters = { { id = "c1", number = 1 } } } }
+    chapters = { { id = "c1", number = 1 } } },
+    ["mangadex:only-in-copy"] = { source = "mangadex", favorite = true,
+        manga = { id = "only-in-copy", title = "Never got its own file" }, read = { z = true }, downloads = {}, fetched = {} } }
 app.settings:flush()
 check(on_disk().library ~= nil, "(the stale copy is in the settings file)")
 app = start()
 entry = app.library[KEY]
 check(entry and entry.read.c2 == true and entry.history.chapter_id == "c2", "the per-manga files win over a stale copy")
 check(#entry.chapters == 3, "chapter lists too")
+check(app.library["mangadex:only-in-copy"] and app.library["mangadex:only-in-copy"].read.z,
+    "a manga that only the copy has is kept")
 app:flush()
 check(on_disk().library == nil, "and the copy is removed")
+app = start()
+check(app.library["mangadex:only-in-copy"] and app.library[KEY].read.c2, "both are there at the next start")
 
 -- A library from before per-manga files (no files yet) is still moved out.
 os.execute("rm -rf '" .. sdir .. "/mangalibrary-chapters' '" .. sdir .. "/mangalibrary-library'")

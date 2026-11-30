@@ -248,22 +248,12 @@ end
 function App:loadLibrary()
     self.entry_saved = {} -- key -> exact text last written (skip unchanged files)
     local legacy = self.settings:readSetting("library")
-    if type(legacy) == "table" then
-        -- Once manga have their own files those are the library. A copy in
-        -- the settings file is then a stale one (older builds left one
-        -- behind when a download was interrupted): loading it would undo
-        -- everything read since it was written.
-        for file in lfs.dir(self:libraryDir()) do
-            if file:match("^%x+%.lua$") then
-                logger.warn("mangalibrary: ignoring the stale library copy in the settings file")
-                self.settings.data.library = nil
-                self.settings_dirty, self.dirty = true, true
-                legacy = nil
-                break
-            end
-        end
+    local dir = self:libraryDir()
+    local has_files = false
+    for file in lfs.dir(dir) do
+        if file:match("^%x+%.lua$") then has_files = true; break end
     end
-    if type(legacy) == "table" then
+    if type(legacy) == "table" and not has_files then
         -- Older versions kept the library in the settings file: move it out
         -- on the next flush.
         self.library = legacy
@@ -271,7 +261,6 @@ function App:loadLibrary()
         return
     end
     self.library = {}
-    local dir = self:libraryDir()
     for file in lfs.dir(dir) do
         if file:match("^%x+%.lua$") then
             local f = io.open(dir .. "/" .. file, "rb")
@@ -289,6 +278,23 @@ function App:loadLibrary()
                 end
             end
         end
+    end
+    if type(legacy) == "table" then
+        -- Once manga have their own files those are the library. A copy in
+        -- the settings file is then an older one (earlier builds left one
+        -- behind when a download was interrupted): taking it whole would
+        -- undo everything read since. Only manga that have no file yet
+        -- come from it, then it is dropped.
+        for key, entry in pairs(legacy) do
+            if self.library[key] == nil and type(entry) == "table" then
+                self.library[key] = entry
+                self.dirty_keys = self.dirty_keys or {}
+                self.dirty_keys[key] = true
+            end
+        end
+        logger.warn("mangalibrary: dropping the old library copy in the settings file")
+        self.settings.data.library = nil
+        self.settings_dirty, self.dirty = true, true
     end
 end
 
