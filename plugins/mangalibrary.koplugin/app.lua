@@ -18,6 +18,8 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Async = dofile(HERE .. "async.lua")
 local CoverCache = dofile(HERE .. "covercache.lua")
+local ColdStore = dofile(HERE .. "coldstore.lua")
+local Memory = dofile(HERE .. "memory.lua")
 local DirectHosts = dofile(HERE .. "directhosts.lua")
 local Stream = dofile(HERE .. "stream.lua")
 local Queue = dofile(HERE .. "queue.lua")
@@ -59,6 +61,10 @@ local DEFAULT_PREFS = {
 
 local function now() return os.time() end
 
+-- Chapter lists stay in their files and are read when a screen needs them
+-- (coldstore.lua). false: every list is held in memory, as older builds did.
+App.LAZY_CHAPTERS = true
+
 function App.get()
     local existing = package.loaded["mangalibrary.app_instance"]
     if existing then return existing end
@@ -78,6 +84,7 @@ function App:init()
         settings.saveSetting = function(s, ...) self.ui_gen = (self.ui_gen or 0) + 1; return save_setting(s, ...) end
         settings.delSetting = function(s, ...) self.ui_gen = (self.ui_gen or 0) + 1; return del_setting(s, ...) end
     end
+    Memory.log("start")
     self:loadLibrary()
     self.categories = self.settings:readSetting("categories") or {}
     self.prefs = self.settings:readSetting("prefs") or {}
@@ -99,6 +106,7 @@ function App:init()
     self.http_direct = HTTP.new() -- for code already inside a background job
     self.extensions = Extensions.new(self)
     self:loadChapterFiles()
+    self:setupMemory()
     self:loadSources()
     self:migrate()
     pcall(self.pruneTemporary, self)
@@ -210,7 +218,9 @@ function App:save(entry)
     if type(entry) == "table" and entry.manga and entry.source then
         self.dirty_keys = self.dirty_keys or {}
         self.dirty_keys[self:entryKey(entry)] = true
+        if self._count_cache then self._count_cache[entry] = nil end
     else
+        self._count_cache = nil
         self.dirty_all = true
         self.settings_dirty = true
     end
@@ -252,7 +262,8 @@ local function entry_file(dir, key)
 end
 
 function App:loadLibrary()
-    self.entry_saved = {} -- key -> exact text last written (skip unchanged files)
+    self.entry_saved = {} -- key -> hash of the text last written (skip unchanged files)
+    self.store = self:_newStore()
     local legacy = self.settings:readSetting("library")
     local dir = self:libraryDir()
     local has_files = false
@@ -278,7 +289,8 @@ function App:loadLibrary()
                 local ok, rec = pcall(fn)
                 if ok and type(rec) == "table" and type(rec.key) == "string" and type(rec.entry) == "table" then
                     self.library[rec.key] = rec.entry
-                    self.entry_saved[rec.key] = text
+                    self.entry_saved[rec.key] = ColdStore.hash(text)
+                    self.store:coolMihon(rec.key, rec.entry)
                 else
                     logger.warn("mangalibrary: unreadable library file", file)
                 end
@@ -314,24 +326,91 @@ local function chapter_file(dir, key)
     if #name > 180 then name = name:sub(1, 120) .. "_" .. #key .. "_" .. name:sub(-50) end
     return dir .. "/" .. name .. ".lua"
 end
+function App:_newStore()
+    return ColdStore.new{
+        entry_path = function(key) return entry_file(self:libraryDir(), key) end,
+        chapter_path = function(key) return chapter_file(self:chapterDir(), key) end,
+    }
+end
 function App:loadChapterFiles()
     self.chapters_saved = setmetatable({}, { __mode = "v" })
     local dir = self:chapterDir()
     for key, entry in pairs(self.library) do
-        if entry.chapters then
+        if rawget(entry, "chapters") then
             -- Older format kept chapters inline: written out on next flush.
+        elseif App.LAZY_CHAPTERS then
+            self.store:adopt(key, entry)
         else
-            local fn = loadfile(chapter_file(dir, key))
-            if fn then
-                setfenv(fn, {})
-                local ok, chapters = pcall(fn)
-                if ok and type(chapters) == "table" then
-                    entry.chapters = chapters
-                    self.chapters_saved[key] = chapters
-                end
+            local chapters = ColdStore.loadTable(chapter_file(dir, key))
+            if chapters then
+                entry.chapters = chapters
+                self.chapters_saved[key] = chapters
             end
         end
     end
+end
+
+-- Every manga as a plain table that holds its chapter list and all of its
+-- Mihon data: what a sync or a backup works on. Called in the background
+-- task that needs it (the tables of the UI process stay small).
+function App:warmLibrary()
+    local store = self.store
+    for key, entry in pairs(self.library) do
+        store:warmMihon(entry)
+        if store:keyOf(entry) then
+            local unwritten = store:pending(key)
+            store:release(entry)
+            if not unwritten then self.chapters_saved[key] = rawget(entry, "chapters") end
+            store:forget(key)
+        end
+    end
+end
+
+-- The opposite, for every manga whose files hold what memory holds.
+function App:coolLibrary()
+    local store = self.store
+    if self.dirty_all then return end
+    local busy = {}
+    for key in pairs(self.dirty_keys or {}) do busy[key] = true end
+    for key in pairs(self.unsaved_keys or {}) do busy[key] = true end
+    local work = self.flush_work
+    if work then for i = work.i, #work.keys do busy[work.keys[i]] = true end end
+    for key, entry in pairs(self.library) do
+        if not busy[key] and self.entry_saved[key] then
+            store:coolMihon(key, entry)
+            if App.LAZY_CHAPTERS and not store:keyOf(entry) then
+                local list = rawget(entry, "chapters")
+                if list == nil or self.chapters_saved[key] == list then store:adopt(key, entry, list) end
+            end
+        end
+    end
+end
+
+-- Memory log, what to free when memory is short, the one message when
+-- background work cannot start (memory.lua).
+function App:setupMemory()
+    collectgarbage("collect")
+    local n = 0
+    for _ in pairs(self.library) do n = n + 1 end
+    Memory.log("library loaded, " .. n .. " manga")
+    Memory.context = function()
+        local parts = {}
+        if Async.running > 0 then parts[#parts + 1] = Async.running .. " task(s)" end
+        if self.queue and self.queue.worker then parts[#parts + 1] = "downloading" end
+        if self.reading then parts[#parts + 1] = "reading" end
+        return table.concat(parts, ", ")
+    end
+    Memory.tell = function(text) self:message(text) end
+    Memory.onFree("chapter lists", function() self.store:dropLists() end)
+    Memory.onFree("covers", function()
+        -- Drawn screens hold these images; hidden ones build theirs again.
+        if #self.stack > 0 then return end
+        local Kit = dofile(HERE .. "ui/kit.lua")
+        if Kit.dropImages then Kit.dropImages() end
+    end)
+    Memory.startPeriodic(function()
+        return #self.stack > 0 or self.reading ~= nil or (self.queue and self.queue.worker ~= nil)
+    end)
 end
 
 -- Returns true only when the whole text is in place. A full disk often shows
@@ -354,6 +433,7 @@ end
 -- Write (or remove) the files of one manga. Unchanged files are not written.
 function App:_flushKey(key, cdir, ldir)
     local dump = require("dump")
+    local store = self.store
     local entry = self.library[key]
     if not entry then
         -- Left the library.
@@ -362,28 +442,42 @@ function App:_flushKey(key, cdir, ldir)
             os.remove(chapter_file(cdir, key))
             self.entry_saved[key] = nil
         end
+        store:forget(key)
         return
     end
-    local chapters = entry.chapters
+    -- An adopted entry (coldstore.lua) has a list to write only after one
+    -- was assigned; a plain one holds its list.
+    local adopted = store:keyOf(entry) ~= nil
+    local chapters
+    if adopted then chapters = store:pending(key) else chapters = rawget(entry, "chapters") end
     local failed = false
-    if chapters and self.chapters_saved[key] ~= chapters then
+    if chapters and (adopted or self.chapters_saved[key] ~= chapters) then
         if write_atomic(chapter_file(cdir, key), "return " .. dump(chapters) .. "\n") then
-            self.chapters_saved[key] = chapters
+            if adopted then store:written(key, chapters) else self.chapters_saved[key] = chapters end
         else
             failed = true
         end
     end
-    entry.chapters = nil
+    -- The file carries all of the Mihon data: read the parts memory dropped.
+    store:warmMihon(entry)
+    if not adopted then rawset(entry, "chapters", nil) end
     local ok, text = pcall(dump, { key = key, entry = entry })
-    entry.chapters = chapters
+    if not adopted then rawset(entry, "chapters", chapters) end
     if ok then
         text = "return " .. text .. "\n"
-        if text ~= self.entry_saved[key] then
+        local hash = ColdStore.hash(text)
+        local in_file = hash == self.entry_saved[key]
+        if not in_file then
             if write_atomic(entry_file(ldir, key), text) then
-                self.entry_saved[key] = text
+                self.entry_saved[key] = hash
+                in_file = true
             else
                 failed = true
             end
+        end
+        if in_file then
+            store:coolMihon(key, entry)
+            if App.LAZY_CHAPTERS and not adopted and not failed then store:adopt(key, entry, chapters) end
         end
     else
         logger.warn("mangalibrary: cannot save", key, text)
@@ -714,14 +808,40 @@ function App:isDownloaded(entry, chapter_id)
     local record = entry.downloads and entry.downloads[tostring(chapter_id)]
     return record and record.path and lfs.attributes(record.path, "mode") == "file" and record or nil
 end
-function App:unreadCount(entry)
-    local count = 0
-    local hidden = self:excludedScanlators(entry)
-    for _, chapter in ipairs(entry.chapters or {}) do
-        if not (entry.read and entry.read[tostring(chapter.id)])
-            and not self:scanlatorHidden(entry, chapter, hidden) then count = count + 1 end
+-- Unread and read chapters of a manga. Counted once and kept until its
+-- chapter list, read marks or scanlator filter change: the library asks for
+-- every manga (filters, sorting, badges), and counting needs the chapter
+-- list, which is in a file.
+function App:_counts(entry)
+    local cache = self._count_cache
+    if not cache then
+        cache = setmetatable({}, { __mode = "k" })
+        self._count_cache = cache
     end
-    return count
+    local marks = 0
+    for _, v in pairs(entry.read or {}) do if v then marks = marks + 1 end end
+    local gen = self.store:gen(entry)
+    local excluded = entry.mihon and entry.mihon.excluded_scanlators
+    local c = cache[entry]
+    if c and c.gen == gen and c.marks == marks and c.read_table == entry.read and c.excluded == excluded then
+        return c
+    end
+    local unread, read = 0, 0
+    local hidden = self:excludedScanlators(entry)
+    local list = self.store:quietly(function() return entry.chapters end)
+    for _, chapter in ipairs(list or {}) do
+        if entry.read and entry.read[tostring(chapter.id)] then
+            read = read + 1
+        elseif not self:scanlatorHidden(entry, chapter, hidden) then
+            unread = unread + 1
+        end
+    end
+    c = { gen = gen, marks = marks, read_table = entry.read, excluded = excluded, unread = unread, read = read }
+    cache[entry] = c
+    return c
+end
+function App:unreadCount(entry)
+    return self:_counts(entry).unread
 end
 -- Cover fields for an entry, as the cover cache expects them. Library manga
 -- keep their covers; a downloaded chapter's first page stands in when the
@@ -925,11 +1045,9 @@ function App:pruneTemporary()
     end
 end
 function App:readCount(entry)
-    local count = 0
-    for _, chapter in ipairs(entry.chapters or {}) do
-        if entry.read and entry.read[tostring(chapter.id)] then count = count + 1 end
-    end
-    return count
+    -- No read marks: nothing to count, and no chapter list to read.
+    if not entry.read or next(entry.read) == nil then return 0 end
+    return self:_counts(entry).read
 end
 
 -- Mihon orders chapters by source order; we sort by number, then upload date.
@@ -1147,11 +1265,12 @@ end
 function App:nextToRead(entry)
     self._next_cache = self._next_cache or setmetatable({}, { __mode = "k" })
     local c = self._next_cache[entry]
-    if c and c.gen == (self.lib_gen or 0) and c.chapters == entry.chapters and c.history == entry.history then
+    local list_gen = self.store:gen(entry)
+    if c and c.gen == (self.lib_gen or 0) and c.chapters == list_gen and c.history == entry.history then
         return c.chapter, c.resuming
     end
     local chapter, resuming = self:_nextToRead(entry)
-    self._next_cache[entry] = { gen = self.lib_gen or 0, chapters = entry.chapters, history = entry.history,
+    self._next_cache[entry] = { gen = self.lib_gen or 0, chapters = list_gen, history = entry.history,
         chapter = chapter, resuming = resuming }
     return chapter, resuming
 end
@@ -1516,6 +1635,7 @@ function App:syncNow(cb, opts)
             -- chapter list and write every file again (many seconds without
             -- a response on a Kobo): find out here, in the background, what
             -- the sync changed and send back only that.
+            self:warmLibrary()
             local snap = App.syncSnapshot(library)
             local _, _, stats = client:syncNow(library, categories)
             local result = App.syncDiff(library, snap)
@@ -1554,6 +1674,7 @@ function App:syncNow(cb, opts)
             self:saveSettings()
             -- "sync_idle": nothing changed, so screens that show the library
             -- do not redraw (a settings page still updates its "last sync").
+            self:coolLibrary()
             self:notifyTop((#touched > 0 or categories_changed) and "sync" or "sync_idle")
             if cb then cb(nil, result.stats or {}) end
         end, function(err)
@@ -1561,6 +1682,7 @@ function App:syncNow(cb, opts)
             self.sync_status = nil
             os.remove(progress)
             self.last_sync_attempt = os.time()
+            self:coolLibrary()
             logger.warn("mangalibrary: sync failed", err)
             if cb then cb(tostring(err)) end
         end, { timeout = 300 })
@@ -1841,10 +1963,17 @@ end
 
 function App:historyFeed()
     local rows = {}
+    local row_mt = { __index = function(row, field)
+        if field ~= "chapter" then return nil end
+        local chapter = self:chapterById(row.entry, row.entry.history and row.entry.history.chapter_id) or false
+        rawset(row, "chapter", chapter)
+        return chapter
+    end }
     for key, entry in pairs(self.library) do
         if entry.history and entry.history.time then
-            rows[#rows + 1] = { key = key, entry = entry, time = entry.history.time,
-                chapter = self:chapterById(entry, entry.history.chapter_id) }
+            -- row.chapter is looked up when a row is shown (the chapter
+            -- list is in a file).
+            rows[#rows + 1] = setmetatable({ key = key, entry = entry, time = entry.history.time }, row_mt)
         end
     end
     table.sort(rows, function(a, b) return a.time > b.time end)

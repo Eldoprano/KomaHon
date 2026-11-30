@@ -5,6 +5,7 @@ local UIManager = require("ui/uimanager")
 local ffiutil = require("ffi/util")
 local buffer = require("string.buffer")
 local logger = require("logger")
+local Memory = dofile(debug.getinfo(1, "S").source:sub(2):match("(.*/)") .. "memory.lua")
 
 local Async = { jobs = {}, seq = 0 }
 
@@ -23,8 +24,11 @@ end
 
 -- At most MAX_RUNNING children at once: every fork copies the page tables
 -- of a large KOReader process, and on a 256 MB Kobo too many at once makes
--- fork() fail. Extra jobs wait their turn; a failed fork is retried.
+-- fork() fail. Extra jobs wait their turn; a failed fork is retried after
+-- memory was freed (memory.lua). Once forks keep failing, waiting does not
+-- help: each further job gets one try, and the reader one message for all.
 Async.MAX_RUNNING = 2
+Async.GIVE_UP_AFTER = 6 -- failed forks in a row
 Async.running = 0
 Async.waiting = {}
 local RETRY_DELAYS = { 0.3, 1, 2.5 }
@@ -35,6 +39,10 @@ local function start_next()
         launch()
     end
 end
+
+-- How an error starts when the task never ran (screens can tell it from a
+-- failure of the task itself; the reader was told already, see memory.lua).
+Async.START_ERROR = "Could not start background task"
 
 -- fn() runs in the child. on_done(result) / on_error(message) run in parent.
 -- Returns a job handle with :cancel().
@@ -82,24 +90,25 @@ function Async.run(fn, on_done, on_error, opts)
         Async.running = Async.running + 1
         attempt = attempt + 1
         job.started = os.time()
-        local pid, fd = ffiutil.runInSubProcess(function(_, write_fd)
+        local pid, fd = Memory.fork(function(_, write_fd)
             local ok, result = pcall(fn)
             local payload_ok, payload = pcall(buffer.encode, { ok = ok, result = ok and result or tostring(result) })
             if not payload_ok then
                 payload = buffer.encode({ ok = false, result = "Could not serialize result: " .. tostring(payload) })
             end
             ffiutil.writeToFD(write_fd, payload, true)
-        end, true)
+        end, true, opts.name or "background task")
         if not pid then
             release()
             local why = tostring(fd or "unknown error")
             logger.warn("mangalibrary: background task did not start (attempt " .. attempt .. "):", why)
-            collectgarbage("collect")
             local delay = RETRY_DELAYS[attempt]
+            if (Memory.fork_failures or 0) >= Async.GIVE_UP_AFTER then delay = nil end
+            Memory.forkFailed(why, delay ~= nil or job.cancelled)
             if delay and not job.cancelled then
                 UIManager:scheduleIn(delay, launch)
             elseif on_error and not job.cancelled then
-                on_error("Could not start background task (" .. why .. ")")
+                on_error(Async.START_ERROR .. " (" .. why .. ")")
             end
             return
         end

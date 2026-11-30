@@ -6,6 +6,7 @@ local lfs = require("libs/libkoreader-lfs")
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Download = dofile(HERE .. "download.lua")
+local Memory = dofile(HERE .. "memory.lua")
 
 local Queue = {}
 Queue.__index = Queue
@@ -13,6 +14,8 @@ Queue.MAX_ITEMS = 300
 Queue.MAX_NEXT = 20
 Queue.MAX_SECONDS = Download.MAX_SECONDS + 120
 Queue.POLL_SECONDS = 0.5
+Queue.SPAWN_TRIES = 4           -- starts of one chapter's worker before it fails
+Queue.SPAWN_RETRY_SECONDS = 30
 
 local function compact(value)
     return tostring(value or ""):gsub("[%z\r\n]", " "):sub(1, 500)
@@ -378,6 +381,8 @@ end
 
 function Queue:_next()
     if self.worker or self.paused then return end
+    if self.spawn_wait_until and os.time() < self.spawn_wait_until then return end
+    self.spawn_wait_until = nil
     -- Offline: wait (the app restarts the queue when Wi-Fi connects).
     if self.is_online and not self.is_online() then
         self.waiting_network = true
@@ -405,7 +410,7 @@ function Queue:_spawn(item, source)
     local progress_path, result_path = base .. ".progress", base .. ".result"
     local root = self.root()
     local download, http_factory = self.download, self.http_factory
-    local pid, err = ffiutil.runInSubProcess(function()
+    local pid, err = Memory.fork(function()
         local ok, result = pcall(function()
             local http = http_factory() -- never use the UI's modal HTTP executor in a child
             local pages = source:pages(http, item.chapter)
@@ -417,14 +422,28 @@ function Queue:_spawn(item, source)
         end)
         local prefix = ok and "OK\n" or "ERR\n"
         pcall(atomic, result_path, prefix .. tostring(result))
-    end)
+    end, nil, "download")
     if not pid then
+        -- No memory for a worker right now: the chapter stays queued and is
+        -- tried again later (the reader is told once, memory.lua). Only a
+        -- chapter that keeps failing to start is given up.
+        item.spawn_failures = (item.spawn_failures or 0) + 1
+        if Memory.isMemoryError(err) and item.spawn_failures < Queue.SPAWN_TRIES then
+            item.message = "Waiting for free memory"
+            Memory.forkFailed(err)
+            self.spawn_wait_until = os.time() + Queue.SPAWN_RETRY_SECONDS
+            self:_save()
+            UIManager:scheduleIn(Queue.SPAWN_RETRY_SECONDS, function() self:_schedule() end)
+            return
+        end
+        item.spawn_failures = nil
         item.status, item.error = "failed", "Could not start download worker: " .. compact(err)
         item.message = item.error
         self:_save()
         self:_schedule()
         return
     end
+    item.spawn_failures = nil
     item.status, item.done, item.total = "downloading", 0, 0
     item.message, item.error = "Starting", nil
     self.worker = { item = item, pid = pid, progress = progress_path,
