@@ -334,6 +334,8 @@ end
 KINDS.download_options = function(self, app)
     return "Download options", {
         toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
+        toggle(app, "preload_next", "Preload next chapters while reading",
+            "The next 1 to 3 chapters, fewer when they are long. Removed a day after reading"),
         choice(self, app, { title = "Download ahead while reading", get = function() return app:pref("download_ahead") or 0 end,
             set = function(v) app:setPref("download_ahead", v) end, options = {
                 { value = 0, label = "Off" }, { value = 2, label = "2 chapters" }, { value = 3, label = "3 chapters" },

@@ -1,6 +1,7 @@
 -- Read online: open a chapter with 2 of 5 pages downloaded, turn onto a page
 -- that is still missing, let it arrive, then finish the download and move
--- to the real CBZ. Run through shot.lua (see AGENTS.md).
+-- to the real CBZ at a page the preview lacks. Run through shot.lua (see
+-- AGENTS.md).
 local Blitbuffer = require("ffi/blitbuffer")
 local UIManager = require("ui/uimanager")
 local Event = require("ui/event")
@@ -76,18 +77,20 @@ UIManager:nextTick(function()
             later(1, function()
             check(app.reading.stream.waiting == 3, "waiting for page 3")
             shot("stream_01_placeholder")
-            add_page(3); add_page(4); add_page(5)
-            job.done = 5
+            add_page(3)
+            job.done = 4
             app:onQueueChange({ job })
             later(2.5, function()
                 local ui2 = ReaderUI.instance
                 check(ui2.document.file == preview, "still the preview")
-                check(app.reading and app.reading.stream and app.reading.stream.built == 5, "preview rebuilt with five pages")
+                check(app.reading and app.reading.stream and app.reading.stream.built == 4, "preview extended to four pages")
                 check(ui2.paging.current_page == 3, "reopened at page 3: " .. tostring(ui2.paging.current_page))
                 check(app.reading.page_browser == nil, "page grid closed by the reload")
                 check(app.reading.path == preview, "still reading the same chapter")
                 shot("stream_02_arrived")
-                -- The download finishes: the real CBZ takes over at the next page turn.
+                -- The download finishes: pages the preview has are read from
+                -- it as before, and the real CBZ takes over at a page it lacks.
+                add_page(4)
                 local entries = {}
                 for i = 1, 5 do
                     entries[i] = { path = working .. "/" .. string.format("%04d", i), name = string.format("%04d.png", i) }
@@ -98,6 +101,10 @@ UIManager:nextTick(function()
                 app:onQueueChange({ job })
                 check(ReaderUI.instance.document.file == preview, "no reload while reading a real page")
                 later(1, function()
+                    ReaderUI.instance:handleEvent(Event:new("GotoPage", 2))
+                    later(1.5, function()
+                    check(ReaderUI.instance.document.file == preview and ReaderUI.instance.paging.current_page == 2,
+                        "a page the preview has: no reopening")
                     ReaderUI.instance:handleEvent(Event:new("GotoPage", 4))
                     later(3, function()
                         local ui3 = ReaderUI.instance
@@ -107,6 +114,7 @@ UIManager:nextTick(function()
                         check(lfs.attributes(preview, "mode") == nil, "preview removed")
                         print("stream scenario: " .. checks .. " checks passed"); io.stdout:flush()
                         UIManager:quit()
+                    end)
                     end)
                 end)
             end)

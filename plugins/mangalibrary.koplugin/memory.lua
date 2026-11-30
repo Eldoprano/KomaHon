@@ -17,7 +17,7 @@ local logger = require("logger")
 if package.loaded["mangalibrary/memory"] then return package.loaded["mangalibrary/memory"] end
 local Memory = {
     LOW_MB = 40,            -- below this much available memory: free before forking
-    FORK_LOG_SECONDS = 30,  -- "before fork" lines, unless memory is low
+    FORK_LOG_SECONDS = 5,   -- a burst of forks (covers) gets one "before fork" line, unless memory is low
     PERIODIC_SECONDS = 240,
     TELL_SECONDS = 300,     -- at most one "not enough memory" message in this time
     hooks = {},

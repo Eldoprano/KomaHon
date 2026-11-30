@@ -47,6 +47,7 @@ local DEFAULT_PREFS = {
     auto_download_new = false, auto_download_limit = 5,
     delete_after_read = false,
     download_ahead = 0,             -- chapters to fetch ahead while reading
+    preload_next = true,            -- have the next chapters ready while reading (App:preloadNext)
     update_only_ongoing = false, update_skip_unread = false,
     update_on_open = false, last_library_update = 0,
     reader_mode = "ltr",            -- ltr | rtl | vertical | webtoon
@@ -405,8 +406,8 @@ function App:setupMemory()
     Memory.onFree("covers", function()
         -- Drawn screens hold these images; hidden ones build theirs again.
         if #self.stack > 0 then return end
-        local Kit = dofile(HERE .. "ui/kit.lua")
-        if Kit.dropImages then Kit.dropImages() end
+        self._kit = self._kit or dofile(HERE .. "ui/kit.lua")
+        if self._kit.dropImages then self._kit.dropImages() end
     end)
     Memory.startPeriodic(function()
         return #self.stack > 0 or self.reading ~= nil or (self.queue and self.queue.worker ~= nil)
@@ -905,11 +906,11 @@ function App:isKept(entry, chapter_id)
     return record and not record.temporary and record or nil
 end
 
--- A chapter read online becomes a normal download.
+-- A chapter read online or preloaded becomes a download that stays.
 function App:keepDownload(entry, chapter_id)
     local record = self:isDownloaded(entry, chapter_id)
-    if not (record and record.temporary) then return false end
-    record.temporary, record.expires = nil, nil
+    if not (record and (record.temporary or record.preloaded)) then return false end
+    record.temporary, record.preloaded, record.expires = nil, nil, nil
     self:save(entry)
     return true
 end
@@ -1028,13 +1029,15 @@ function App:pruneCovers()
     if removed > 0 then logger.info("mangalibrary: removed", removed, "covers of manga no longer in the library") end
 end
 
--- Remove chapters read online whose day is over (never the open one).
+-- Remove chapters read online and preloaded chapters whose day is over
+-- (never the open one).
 function App:pruneTemporary()
     local t = os.time()
     for key, entry in pairs(self.library) do
         local changed = false
         for id, record in pairs(entry.downloads or {}) do
-            if type(record) == "table" and record.temporary and (tonumber(record.expires) or 0) < t
+            if type(record) == "table" and (record.temporary or record.preloaded)
+                and (tonumber(record.expires) or 0) < t
                 and not (self.reading and self.reading.key == key and self.reading.chapter_id == id) then
                 if record.path then App.removeChapterFile(record.path) end
                 entry.downloads[id] = nil
@@ -1082,6 +1085,11 @@ function App:markRead(entry, ids, value, opts)
         if entry.last_page and (value or entry.read[id]) then entry.last_page[id] = nil end
         entry.read[id] = value or nil
         entry.read_manual[id] = value and true or false
+        -- A preloaded chapter stays one more day once it was read.
+        local record = entry.downloads and entry.downloads[id]
+        if value and type(record) == "table" and record.preloaded then
+            record.expires = math.min(tonumber(record.expires) or math.huge, os.time() + Queue.PRELOAD_READ_SECONDS)
+        end
     end
     self:save(entry)
     if value then self:onChaptersRead(entry, ids, opts) end
@@ -2113,6 +2121,83 @@ function App:downloadAhead(entry, chapter)
     end
 end
 
+-- Preloading: while a chapter is read, the next ones are downloaded in the
+-- background (the download queue's worker), so turning past the last page
+-- opens the next chapter at once. How many depends on their length:
+--   next chapter under 10 pages   the next 3
+--   under 20 pages                the next 2
+--   up to 80 pages                the next 1
+--   more (whole volumes)          none: the reader waits for it or downloads it
+-- The length is the chapter's page count where the server gives one,
+-- otherwise that of the chapter being read.
+function App.preloadCount(pages)
+    pages = tonumber(pages)
+    if not pages or pages <= 0 then return 0 end
+    if pages < 10 then return 3 end
+    if pages < 20 then return 2 end
+    if pages <= App.PRELOAD_MAX_PAGES then return 1 end
+    return 0
+end
+App.PRELOAD_MAX_PAGES = 80
+App.PRELOAD_MIN_FREE = 300 * 1024 * 1024 -- storage left below which nothing is preloaded
+
+function App:chapterPages(entry, chapter)
+    local n = tonumber(chapter.page_count)
+    if n and n > 0 then return n end
+    local record = entry.downloads and entry.downloads[tostring(chapter.id)]
+    n = type(record) == "table" and tonumber(record.pages)
+    return n and n > 0 and n or nil
+end
+
+-- current_pages: pages of the open chapter (from the reader).
+-- A preloaded chapter is a download like any other, in the folder chosen
+-- for downloads. It is removed a day after it was read, or after a week
+-- unread (pruneTemporary), unless the reader downloads or keeps it. Never
+-- asks for Wi-Fi, and waits while memory or storage is short.
+-- Returns the number of chapters queued.
+function App:preloadNext(entry, chapter, current_pages)
+    if self:pref("preload_next") == false then return 0 end
+    local source = self.sources[entry.source]
+    if not source or not self:isOnline() or self.queue:isPaused() then return 0 end
+    local list = self:visibleChapters(entry, App.sortChapters(entry.chapters or {}, false))
+    local index
+    for i, c in ipairs(list) do
+        if tostring(c.id) == tostring(chapter.id) then index = i; break end
+    end
+    local following = index and list[index + 1]
+    if not following then return 0 end
+    local count = App.preloadCount(self:chapterPages(entry, following)
+        or tonumber(current_pages) or self:chapterPages(entry, chapter))
+    local keep, wanted = {}, {}
+    for i = index + 1, math.min(#list, index + count) do
+        local c = list[i]
+        local pages = self:chapterPages(entry, c)
+        if pages and pages > App.PRELOAD_MAX_PAGES then break end
+        keep[tostring(c.id)] = true
+        if not self:isDownloaded(entry, c.id) then wanted[#wanted + 1] = c end
+    end
+    -- Preloads from before a jump to another chapter are no longer next.
+    self.queue:cancelPreloads(entry.source, entry.manga.id, keep)
+    if #wanted == 0 or Memory.low(Queue.PRELOAD_MIN_MB) then return 0 end
+    local space = dofile(HERE .. "storage.lua").space(self:downloadDir())
+    if space and space.free < App.PRELOAD_MIN_FREE then return 0 end
+    local queued = 0
+    for _, c in ipairs(wanted) do
+        local ok, _, added = pcall(self.queue.enqueue, self.queue, source, entry.manga, c, { preload = true })
+        if ok and added then queued = queued + 1 end
+    end
+    if queued > 0 then
+        logger.info("mangalibrary: preloading", queued, "chapter(s) after", tostring(chapter.title or chapter.id))
+        self.queue:start()
+    end
+    return queued
+end
+
+-- The reader left the manga: its preloads that did not finish are dropped.
+function App:cancelPreloads(entry)
+    return self.queue:cancelPreloads(entry.source, entry.manga.id)
+end
+
 function App:openChapter(entry, chapter)
     pcall(self.downloadAhead, self, entry, chapter)
     local record = self:isDownloaded(entry, chapter.id)
@@ -2287,8 +2372,17 @@ function App:exitToSystem()
 end
 
 -- Dialog helpers ---------------------------------------------------------------------
+-- A task that could not start for lack of memory: the reader was told once
+-- for all of them (memory.lua), so the screens' own "... failed: Could not
+-- start background task" messages are only logged.
+local function start_failure(text)
+    if not tostring(text):find(Async.START_ERROR, 1, true) then return false end
+    logger.info("mangalibrary: not shown:", (tostring(text):gsub("\n+", " / ")):sub(1, 200))
+    return true
+end
 function App:message(text, timeout)
     text = tostring(text)
+    if start_failure(text) then return end
     -- What the user saw, for "Send logs": in crash.log and the last 20 here.
     logger.info("mangalibrary: message:", (text:gsub("\n+", " / ")):sub(1, 300))
     self.recent_messages = self.recent_messages or {}
@@ -2298,6 +2392,7 @@ function App:message(text, timeout)
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
 end
 function App:toast(text)
+    if start_failure(text) then return end
     UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false })
 end
 function App:confirm(text, ok_text, ok_cb, cancel_cb)

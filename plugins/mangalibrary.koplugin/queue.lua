@@ -16,6 +16,9 @@ Queue.MAX_SECONDS = Download.MAX_SECONDS + 120
 Queue.POLL_SECONDS = 0.5
 Queue.SPAWN_TRIES = 4           -- starts of one chapter's worker before it fails
 Queue.SPAWN_RETRY_SECONDS = 30
+Queue.PRELOAD_MIN_MB = 48       -- available memory below which preloads wait
+Queue.PRELOAD_SECONDS = 7 * 24 * 3600      -- a preloaded chapter nobody read
+Queue.PRELOAD_READ_SECONDS = 24 * 3600     -- ... and one that was read
 
 local function compact(value)
     return tostring(value or ""):gsub("[%z\r\n]", " "):sub(1, 500)
@@ -181,11 +184,18 @@ function Queue:enqueue(source, manga, chapter, opts)
     assert(source and source.id and manga and manga.id and chapter and chapter.id,
         "A source, manga and chapter are required")
     local temporary = opts and opts.temporary and true or nil
+    local preload = opts and opts.preload and true or nil
     local key = identity(source.id, manga.id, chapter.id)
     for _, item in ipairs(self.items) do
         if item.key == key then
-            -- An explicit download keeps a chapter that was queued for reading online.
-            if not temporary and item.temporary then item.temporary = nil; self:_save() end
+            -- An explicit download keeps a chapter that was queued for reading
+            -- online or preloaded. A preloaded one opened for reading stays a
+            -- preload (kept longer than a chapter read online).
+            if not temporary and not preload and (item.temporary or item.preload) then
+                item.temporary, item.preload = nil, nil
+                self:_save()
+            end
+            if preload and (item.status == "failed" or item.status == "cancelled") then return item, false end
             if item.status == "failed" or item.status == "cancelled" then
                 self:retry(item.id)
             elseif item.status == "done" and (not item.path or lfs.attributes(item.path, "mode") ~= "file") then
@@ -216,8 +226,8 @@ function Queue:enqueue(source, manga, chapter, opts)
         id = tostring(self.sequence), key = key, source_id = source.id,
         manga = copy_fields(manga, { "id", "title", "url", "suwayomi_id" }),
         chapter = copy_fields(chapter, { "id", "title", "number", "url", "suwayomi_id", "source_url" }),
-        status = "queued", done = 0, total = 0, message = "Waiting", error = nil,
-        temporary = temporary,
+        status = "queued", done = 0, total = 0, message = preload and "Preloading next" or "Waiting", error = nil,
+        temporary = temporary, preload = preload,
     }
     self.items[#self.items + 1] = item
     self:_save()
@@ -267,6 +277,33 @@ function Queue:cancel(id)
         end
     end
     return false
+end
+
+-- Drop the preloads of one manga (the reader left it): the ones waiting, and
+-- the one downloading (its finished pages stay for a later download).
+-- keep: chapter ids to leave alone.
+function Queue:cancelPreloads(source_id, manga_id, keep)
+    local removed = 0
+    for index = #self.items, 1, -1 do
+        local item = self.items[index]
+        if item.preload and not item.temporary and item.source_id == source_id
+            and tostring(item.manga.id) == tostring(manga_id)
+            and (item.status == "queued" or item.status == "downloading")
+            and not (keep and keep[tostring(item.chapter.id)]) then
+            if self.worker and self.worker.item == item then
+                item.status = "cancelled"
+                ffiutil.terminateSubProcess(self.worker.pid)
+                self.worker.terminated = true
+            end
+            table.remove(self.items, index)
+            removed = removed + 1
+        end
+    end
+    if removed > 0 then
+        self:_save()
+        self:_schedule()
+    end
+    return removed
 end
 
 -- Pause keeps queued jobs; the running chapter stops and resumes later from
@@ -389,8 +426,14 @@ function Queue:_next()
         return
     end
     self.waiting_network = false
+    -- Preloads are a convenience: they wait while memory is short (a worker
+    -- is a copy of the whole process), chapters asked for do not.
+    local low = Memory.low(Queue.PRELOAD_MIN_MB)
+    local held = false
     for _, item in ipairs(self.items) do
-        if item.status == "queued" then
+        if item.status == "queued" and item.preload and not item.temporary and low then
+            held = true
+        elseif item.status == "queued" then
             local source = self.sources[item.source_id]
             if not source or type(source.pages) ~= "function" then
                 item.status, item.error = "failed", "Source adapter is unavailable"
@@ -401,6 +444,13 @@ function Queue:_next()
                 return
             end
         end
+    end
+    if held and not self.preload_retry then
+        self.preload_retry = true
+        UIManager:scheduleIn(Queue.SPAWN_RETRY_SECONDS, function()
+            self.preload_retry = false
+            self:_schedule()
+        end)
     end
 end
 
@@ -463,7 +513,11 @@ function Queue:_poll()
         local done, total, message = progress:match("^(%d+)\t(%d+)\n(.*)$")
         if done then
             item.done, item.total, item.message = tonumber(done), tonumber(total), message
-            self:_save() -- one checkpoint per page/state change
+            -- Screens hear of every page. The settings file is not written
+            -- for it (a restart counts the pages on disk again), only when
+            -- a chapter starts or ends: rewriting it every other second
+            -- held up page turns while reading online.
+            if self.on_change then self.on_change(self.items) end
         end
     end
     if os.time() - worker.started > Queue.MAX_SECONDS and not worker.terminated then
@@ -484,15 +538,22 @@ function Queue:_poll()
                 local key = item.source_id .. ":" .. tostring(item.manga.id)
                 local entry = self.library[key] or { source = item.source_id, manga = item.manga, downloads = {} }
                 entry.downloads = entry.downloads or {}
+                -- A preloaded chapter is a download like any other, with a
+                -- day after which it is removed again (App:pruneTemporary).
+                local preloaded = item.preload and true or nil
                 entry.downloads[tostring(item.chapter.id)] = {
                     path = path, title = item.chapter.title, number = item.chapter.number,
-                    temporary = item.temporary,
-                    expires = item.temporary and (os.time() + Queue.TEMPORARY_SECONDS) or nil,
+                    temporary = not preloaded and item.temporary or nil,
+                    preloaded = preloaded,
+                    expires = (preloaded and (os.time() + Queue.PRELOAD_SECONDS))
+                        or (item.temporary and (os.time() + Queue.TEMPORARY_SECONDS)) or nil,
+                    pages = tonumber(item.total) and item.total > 0 and item.total or nil,
                 }
                 self.library[key] = entry
                 if self.on_entry then self.on_entry(entry) end
                 item.status, item.path = "done", path
-                item.message = item.temporary and "Read online; removed after a day" or "Downloaded"
+                item.message = preloaded and "Preloaded; removed a day after it was read"
+                    or item.temporary and "Read online; removed after a day" or "Downloaded"
             else
                 item.status, item.error = "failed", "Archive was not found after download"
                 item.message = item.error
