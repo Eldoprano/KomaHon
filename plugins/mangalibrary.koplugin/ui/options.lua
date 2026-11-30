@@ -316,11 +316,35 @@ KINDS.settings = function(self, app)
     }
 end
 
+-- The sources of the library's manga, for "Sources to skip": { id, source,
+-- count, gallery }. skipped_only: just the sources library updates skip.
+local function update_sources(app, skipped_only)
+    local counts = {}
+    for _, entry in pairs(app.library) do
+        if entry.favorite and app.sources[entry.source] then
+            counts[entry.source] = (counts[entry.source] or 0) + 1
+        end
+    end
+    local list = {}
+    for id, n in pairs(counts) do
+        local skip, chosen = app:skipsSourceInUpdates(id)
+        if skip or not skipped_only then
+            list[#list + 1] = { id = id, source = app.sources[id], count = n, gallery = skip and not chosen }
+        end
+    end
+    table.sort(list, function(a, b) return (a.source.name or ""):lower() < (b.source.name or ""):lower() end)
+    return list
+end
+
 KINDS.library_updates = function(self, app)
     return "Library updates", {
         toggle(app, "update_on_open", "Update library automatically", "When opening the library, at most every 12 h"),
         toggle(app, "update_only_ongoing", "Skip completed series when updating"),
         toggle(app, "update_skip_unread", "Skip series with unread chapters"),
+        page(app, "Sources to skip", (function()
+            local n = #update_sources(app, true)
+            return n == 0 and "None" or (n == 1 and "1 source" or (n .. " sources"))
+        end)(), "update_sources"),
         toggle(app, "auto_download_new", "Download new chapters automatically"),
         action("New chapters to download per series", tostring(app:pref("auto_download_limit")), function()
             app:input("Limit", tostring(app:pref("auto_download_limit")), function(t)
@@ -329,6 +353,19 @@ KINDS.library_updates = function(self, app)
             end, { number = true })
         end),
     }
+end
+
+KINDS.update_sources = function(self, app)
+    local rows = { header("Library updates leave out manga of") }
+    for _, item in ipairs(update_sources(app)) do
+        local id = item.id
+        rows[#rows + 1] = { title = item.source.name or id,
+            subtitle = item.count .. " in library" .. (item.gallery and " · galleries, no new chapters" or ""),
+            check = function() return (app:skipsSourceInUpdates(id)) and true or false end,
+            cb = function() app:setSkipSourceInUpdates(id, not app:skipsSourceInUpdates(id)) end }
+    end
+    if #rows == 1 then rows[1] = header("No library manga from an installed source") end
+    return "Sources to skip", rows
 end
 
 KINDS.download_options = function(self, app)

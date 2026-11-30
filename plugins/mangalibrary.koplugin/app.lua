@@ -1756,7 +1756,7 @@ end
 
 function App:mergeFetched(entry, details, chapters)
     if type(details) == "table" and not details._error then
-        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id", "nsfw" }) do
+        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id", "nsfw", "update_strategy" }) do
             if details[k] ~= nil and details[k] ~= "" then entry.manga[k] = details[k] end
         end
         entry.details_update = now()
@@ -1798,16 +1798,89 @@ end
 
 -- Library update (Mihon's pull-to-refresh / "Update library").
 App.DETAILS_EVERY = 86400
+
+-- A manga its extension marks as never getting new chapters (Mihon's
+-- UpdateStrategy.ONLY_FETCH_ONCE, used by gallery sources: one chapter,
+-- complete when it appears). From the Suwayomi server's details or from a
+-- Mihon backup.
+function App.fetchOnce(entry)
+    local manga, mihon = entry.manga or {}, entry.mihon
+    if manga.update_strategy then return manga.update_strategy == "fetch_once" end
+    return mihon ~= nil and tonumber(mihon.update_strategy) == 1
+end
+
+-- Sources left out of library updates: the reader's choice per source
+-- (setting "update_skip_sources", source id -> true/false). Without a choice,
+-- each manga marked "fetch once" is left out once it has its chapters, so a
+-- gallery source (every manga of it in the library marked so) counts as
+-- left out. A source the reader chose to keep updates all its manga.
+function App:gallerySource(source_id)
+    local any = false
+    for _, entry in pairs(self.library) do
+        if entry.favorite and entry.source == source_id then
+            if not App.fetchOnce(entry) then return false end
+            any = true
+        end
+    end
+    return any
+end
+-- Returns whether the source is left out and whether the reader chose that.
+function App:skipsSourceInUpdates(source_id)
+    local choice = (self.settings:readSetting("update_skip_sources") or {})[source_id]
+    if choice ~= nil then return choice, true end
+    return self:gallerySource(source_id), false
+end
+function App:setSkipSourceInUpdates(source_id, skip)
+    local choices = self.settings:readSetting("update_skip_sources") or {}
+    choices[source_id] = skip and true or false
+    self.settings:saveSetting("update_skip_sources", choices)
+end
+
+-- Why a library manga is left out of an update, or nil: "source" (the
+-- reader left its source out), "gallery" (marked "fetch once" and its
+-- chapters are known), "completed", "unread", "missing" (source not
+-- available). `choices` is the "update_skip_sources" setting.
+App.UPDATE_SKIP_ORDER = { "source", "gallery", "completed", "unread", "missing" }
+local SKIP_TEXT = {
+    source = { "from a source left out", "from sources left out" },
+    gallery = { "complete gallery", "complete galleries" },
+    completed = { "completed", "completed" },
+    unread = { "with unread chapters", "with unread chapters" },
+    missing = { "source not available", "source not available" },
+}
+function App:updateSkipReason(entry, choices)
+    if not self.sources[entry.source] then return "missing" end
+    local choice = choices[entry.source]
+    if choice == true then return "source" end
+    if choice == nil and App.fetchOnce(entry) and entry.chapters and #entry.chapters > 0 then return "gallery" end
+    if self:pref("update_only_ongoing") and entry.manga.status == "completed" then return "completed" end
+    if self:pref("update_skip_unread") and self:unreadCount(entry) > 0 then return "unread" end
+end
+-- "Skipped 120: 100 complete galleries, 20 from sources left out", or nil.
+function App.updateSkipText(skipped)
+    local total, parts = 0, {}
+    for _, reason in ipairs(App.UPDATE_SKIP_ORDER) do
+        local n = skipped[reason] or 0
+        if n > 0 then
+            total = total + n
+            parts[#parts + 1] = n .. " " .. SKIP_TEXT[reason][n == 1 and 1 or 2]
+        end
+    end
+    if total == 0 then return nil end
+    return "Skipped " .. total .. ": " .. table.concat(parts, ", ")
+end
+
 function App:updateLibrary(category, on_progress)
     if self.update_job then return self:toast("Library update already running") end
-    local entries = {}
+    local entries, skipped = {}, {}
+    local choices = self.settings:readSetting("update_skip_sources") or {}
     for _, entry in ipairs(self:favorites(category)) do
-        local status = entry.manga.status
-        local skip = (self:pref("update_only_ongoing") and status == "completed")
-            or (self:pref("update_skip_unread") and self:unreadCount(entry) > 0)
-        if not skip and self.sources[entry.source] then entries[#entries + 1] = entry end
+        local reason = self:updateSkipReason(entry, choices)
+        if reason then skipped[reason] = (skipped[reason] or 0) + 1 else entries[#entries + 1] = entry end
     end
-    if #entries == 0 then return self:toast("Nothing to update") end
+    self.last_update_skipped = skipped
+    local skip_text = App.updateSkipText(skipped)
+    if #entries == 0 then return self:toast("Nothing to update" .. (skip_text and ("\n" .. skip_text) or "")) end
     local index, new_total, failures = 0, 0, {}
     local auto = self:pref("auto_download_new")
     local function step()
@@ -1816,7 +1889,8 @@ function App:updateLibrary(category, on_progress)
             self.update_job, self.update_status = nil, nil
             self:setPref("last_library_update", now())
             self:toast((new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters")
-                .. (#failures > 0 and (" · " .. #failures .. " failed") or ""))
+                .. (#failures > 0 and (" · " .. #failures .. " failed") or "")
+                .. (skip_text and ("\n" .. skip_text) or ""))
             self.last_update_failures = failures
             self:notifyTop()
             return
