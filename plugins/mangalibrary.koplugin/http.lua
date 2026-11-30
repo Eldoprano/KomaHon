@@ -201,7 +201,8 @@ function Client:_request(url, headers, body, path, max_bytes, on_retry, opts)
     local fn = function()
         -- A worker can spend a minute inside one request. Keep retries finite,
         -- in the worker rather than the UI, and remove every incomplete part.
-        for attempt = 1, self.MAX_ATTEMPTS do
+        local max_attempts = (opts and tonumber(opts.attempts)) or self.MAX_ATTEMPTS
+        for attempt = 1, max_attempts do
             local res = { pcall(request, url, headers, body, path, max_bytes, opts) }
             local ok, result = res[1], res[2]
             if ok then
@@ -209,14 +210,14 @@ function Client:_request(url, headers, body, path, max_bytes, on_retry, opts)
                 return result
             end
             if path then os.remove(path) end
-            if body or attempt == self.MAX_ATTEMPTS or not retryable(result) then
+            if body or attempt >= max_attempts or not retryable(result) then
                 error(tostring(result) .. (attempt > 1 and
                     string.format(" after %d attempts", attempt) or ""), 0)
             end
             local delay = math.min(2 ^ attempt, 8)
-            if on_retry then on_retry(attempt + 1, self.MAX_ATTEMPTS, delay, result) end
+            if on_retry then on_retry(attempt + 1, max_attempts, delay, result) end
             io.stdout:write(string.format("[mangalibrary HTTP] retry %d/%d in %ds: %s\n",
-                attempt + 1, self.MAX_ATTEMPTS, delay, tostring(result)))
+                attempt + 1, max_attempts, delay, tostring(result)))
             io.stdout:flush()
             socket.sleep(delay)
         end
@@ -238,6 +239,7 @@ function Client:download(url, path, headers, max_bytes, on_retry, opts)
     return self:_request(url, headers, nil, path, max_bytes or 32 * 1024 * 1024, on_retry, opts)
 end
 -- Generic request. opts: method, headers, body, max_bytes, allow_http,
+-- attempts (default MAX_ATTEMPTS), timeout (seconds),
 -- ok_codes, full (return {body, code, headers}). Used by Suwayomi, sync and
 -- trackers. Returns body string (or table when opts.full).
 function Client:request(opts)

@@ -46,7 +46,9 @@ local function stub(routes)
     return http
 end
 local MODERN = { "__type(name:\"Mutation\")", "mutation_fields" }
-local CFG = { url = "http://kobo-server.lan:4567/", username = "reader", password = "pa:ss wörd" }
+-- Cached-id checks and page addresses have their own test (direct_images.lua).
+local CFG = { url = "http://kobo-server.lan:4567/", username = "reader", password = "pa:ss wörd",
+    verify_ids = false, direct_images = false }
 
 -- Configuration and helpers ------------------------------------------------
 check(Suwayomi._base64("") == "" and Suwayomi._base64("f") == "Zg==" and Suwayomi._base64("fo") == "Zm8="
@@ -237,7 +239,7 @@ do
     local pg = SA:pages(sh, { id = "/chapters/1-20385000/berserk-chapter-385" })
     check(#pg > 0 and sh.calls[#sh.calls].variables.id == 404, "chapter URL resolved within the source")
 end
-local jc = Suwayomi.new(http, { url = CFG.url, username = "reader", password = "x", page_format = "image/jpeg" })
+local jc = Suwayomi.new(http, { url = CFG.url, username = "reader", password = "x", page_format = "image/jpeg", direct_images = false })
 local jp = jc:pageList("405")
 check(jp[1].url:find("?format=image%2Fjpeg", 1, true) and http.calls[#http.calls].variables.f == "image/jpeg",
     "server-side JPEG conversion")

@@ -9,6 +9,10 @@ local Download = {
     MAX_PAGE_BYTES = 32 * 1024 * 1024,
     MAX_CHAPTER_BYTES = 512 * 1024 * 1024,
     MAX_SECONDS = 30 * 60,
+    -- Pages straight from the source's site: seconds per try, and how many
+    -- failures in a row from one site before the rest come from the server.
+    DIRECT_TIMEOUT = 20,
+    DIRECT_GIVE_UP = 2,
 }
 local function hash(value) return string.format("%08x", Zip.crc32(value)) end
 local function component(title, identity)
@@ -79,6 +83,10 @@ local function worth_logging(done, total, message)
     return m:find("fail") or m:find("error") or m:find("retry") or m:find("skip") or m:find("cancel")
         or m:find("missing") or m:find("invalid") or m:find("could not") or m:find("limit")
 end
+local function log_line(message)
+    io.stdout:write("[mangalibrary] " .. tostring(message) .. "\n")
+    io.stdout:flush()
+end
 local function signal(callback, done, total, message)
     if worth_logging(done, total, message) then
         io.stdout:write(string.format("[mangalibrary %d/%d] %s\n", done, total, message))
@@ -126,6 +134,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
     -- further on (Stream writes its number to .want): that page comes next,
     -- then the ones after it, then whatever is left before it.
     local done, done_count, cursor = {}, 0, 1
+    local direct_failures, direct_pages = {}, 0
     local want_path = working .. "/.want"
     local function next_index()
         local want = tonumber((read_small(want_path) or ""):match("%d+"))
@@ -164,28 +173,48 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
             os.remove(path .. ".ok")
             os.remove(path .. ".part")
             local ok, err = pcall(function()
-                -- Some sites list mirror image servers; try them in order.
-                local urls = { page.url }
+                -- The image straight from the source's site first (page.direct,
+                -- one quick try), then the server, then any mirrors.
+                local tries = {}
+                local direct = type(page.direct) == "table" and page.direct
+                local direct_host = direct and type(direct.url) == "string" and direct.url:match("^https://([^/]+)")
+                if direct_host and (direct_failures[direct_host] or 0) < Download.DIRECT_GIVE_UP then
+                    tries[#tries + 1] = { url = direct.url, headers = direct.headers, direct = true }
+                end
+                tries[#tries + 1] = { url = page.url, headers = page.headers }
                 for _, u in ipairs(type(page.fallback_urls) == "table" and page.fallback_urls or {}) do
-                    if type(u) == "string" and u:match("^https?://") then urls[#urls + 1] = u end
+                    if type(u) == "string" and u:match("^https?://") then tries[#tries + 1] = { url = u, headers = page.headers } end
                 end
                 local last_err
-                for attempt, url in ipairs(urls) do
+                for attempt, try in ipairs(tries) do
                     os.remove(path .. ".part")
                     local got, why = pcall(function()
-                        http:download(url, path .. ".part", page.headers, Download.MAX_PAGE_BYTES,
+                        http:download(try.url, path .. ".part", try.headers, Download.MAX_PAGE_BYTES,
                             function(next_attempt, max_attempts, delay, reason)
                                 guard()
                                 signal(progress_cb, done_count, #pages,
                                     string.format("Page %d: retry %d/%d in %ds (%s)",
                                         i, next_attempt, max_attempts, delay, tostring(reason)))
-                            end, { allow_http = page.allow_http == true })
+                            end, try.direct and { attempts = 1, timeout = Download.DIRECT_TIMEOUT }
+                                or { allow_http = page.allow_http == true })
                         guard()
                         extension = image_type(path .. ".part", Download.MAX_PAGE_BYTES)
                     end)
-                    if got then last_err = nil; break end
+                    if got then
+                        last_err = nil
+                        if try.direct then direct_pages = direct_pages + 1; direct_failures[direct_host] = 0 end
+                        break
+                    end
                     last_err = why
-                    if attempt < #urls then
+                    if try.direct then
+                        -- Cancelling stops here too; anything else falls back to the server.
+                        if tostring(why):find("cancel", 1, true) then error(why, 0) end
+                        direct_failures[direct_host] = (direct_failures[direct_host] or 0) + 1
+                        if direct_failures[direct_host] == Download.DIRECT_GIVE_UP then
+                            log_line(string.format("%s refused direct downloads (%s); using the server",
+                                direct_host, tostring(why)))
+                        end
+                    elseif attempt < #tries then
                         signal(progress_cb, done_count, #pages, string.format("Page %d: trying mirror %d", i, attempt + 1))
                     end
                 end
@@ -226,6 +255,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
     end
     os.remove(want_path)
     lfs.rmdir(working)
+    if direct_pages > 0 then log_line(string.format("%d of %d pages came from the source's site", direct_pages, #pages)) end
     signal(nil, #pages, #pages, "Saved " .. final)
     return final
 end

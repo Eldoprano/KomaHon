@@ -175,6 +175,9 @@ function Suwayomi.new(http, cfg)
     -- avif_proxy: the server has suwayomi-jpeg-proxy (komahon-backend)
     -- under /jpeg/ (AVIF pages, e.g. Hitomi, become JPEG for KOReader).
     self.avif_proxy = cfg.avif_proxy == true
+    -- verify_ids=false trusts cached numeric ids without asking (tests).
+    self.verify_ids = cfg.verify_ids ~= false
+    self.direct_images = cfg.direct_images ~= false
     -- shared: the KomaHon server (Suwayomi.config). Requests that would
     -- change it for everybody are not sent.
     self.shared = cfg.shared == true
@@ -574,7 +577,42 @@ function Suwayomi:pageList(chapter_id, http)
             fallback_urls = direct and { direct } or nil }
     end
     assert(#pages > 0, "Suwayomi returned no pages for this chapter")
+    self:_add_direct(id, pages, http)
     return pages
+end
+
+-- The KomaHon gate (komahon-backend) also tells where each page image lives
+-- on the source's own site. The reader then downloads it from there and asks
+-- the server only when that fails: images are most of the traffic, and the
+-- server's address is less likely to be blocked by sites when readers fetch
+-- their own pages. Servers without the gate answer 404 once and are not
+-- asked again.
+function Suwayomi:_add_direct(chapter_id, pages, http)
+    if self.no_direct or self.direct_images == false then return end
+    local ok, res = pcall(function()
+        return (http or self.http):request({
+            url = self.base .. "/komahon/v1/chapter/" .. tostring(chapter_id) .. "/pages",
+            headers = self:authHeaders(), allow_http = self.allow_http, full = true,
+            ok_codes = { 200, 404, 405 }, attempts = 1, timeout = 15,
+        })
+    end)
+    if not ok or type(res) ~= "table" then
+        log("page addresses not available: %s", tostring(res))
+        return
+    end
+    if res.code ~= 200 then self.no_direct = true; return end
+    local data = json.decode(res.body or "")
+    if type(data) ~= "table" or type(data.pages) ~= "table" or #data.pages ~= #pages then return end
+    local referer = type(data.referer) == "string" and data.referer:match("^https?://[^%s]+$") or nil
+    local n = 0
+    for i, page in ipairs(pages) do
+        local u = data.pages[i]
+        if type(u) == "string" and u:match("^https://[^%s]+$") and not u:find("[%z\r\n]") then
+            page.direct = { url = u, headers = referer and { Referer = referer } or {} }
+            n = n + 1
+        end
+    end
+    log("chapter %s: %d of %d pages can be downloaded from the source", tostring(chapter_id), n, #pages)
 end
 
 function Suwayomi:setInLibrary(manga_id, in_library, http)
@@ -689,9 +727,42 @@ end
 
 -- Numeric manga id for a library manga (id = Mihon URL). Creates the row
 -- when the server has never seen this manga (synced from another device).
+-- A cached numeric id is trusted only once it is known to still name the
+-- same manga or chapter: after the server's database is rebuilt, the same
+-- small numbers belong to other manga. Checked once per id per session.
+function Suwayomi:_cached_id(kind, cached, url, source_id, http)
+    if not is_numeric_id(cached) then return nil end
+    if not url or is_numeric_id(url) or self.verify_ids == false then return tonumber(cached) end
+    self.verified_ids = self.verified_ids or {}
+    local key = kind .. ":" .. cached .. "\n" .. url
+    if self.verified_ids[key] then return tonumber(cached) end
+    local ok, data = pcall(self.gql, self, kind == "manga"
+        and "query($id:Int!){manga(id:$id){url sourceId}}"
+        or "query($id:Int!){chapter(id:$id){url manga{sourceId}}}", { id = tonumber(cached) }, http)
+    local node = ok and type(data) == "table" and data[kind]
+    if type(node) == "table" and node.url == url
+        and tostring(node.sourceId or (node.manga and node.manga.sourceId)) == tostring(source_id) then
+        self.verified_ids[key] = true
+        return tonumber(cached)
+    end
+    if not ok then
+        -- An unknown id comes back as a GraphQL error ("...wrongly returned a
+        -- null value"). When the server could not answer at all, keep the id.
+        local e = tostring(data)
+        if e:find("HTTPS connection", 1, true) or e:find("timeout", 1, true) or e:find("Incomplete HTTP", 1, true)
+            or e:match("HTTP 5%d%d") or e:find("HTTP 429", 1, true) or e:find("HTTP 401", 1, true) then
+            error(data, 0)
+        end
+    end
+    log("cached %s id %s no longer matches %s; looking it up again", kind, tostring(cached), url)
+    return nil
+end
+
 function Suwayomi:resolveManga(source_id, manga, http)
-    if is_numeric_id(manga.suwayomi_id) then return tonumber(manga.suwayomi_id) end
     local url = str(manga.source_url) or str(manga.id)
+    local cached = self:_cached_id("manga", manga.suwayomi_id, url, source_id, http)
+    if cached then return cached end
+    manga.suwayomi_id = nil
     local id = self:findManga(source_id, url, http)
     if not id and is_numeric_id(url) then return tonumber(url) end -- entry from an older plugin version
     if not id then
@@ -719,8 +790,10 @@ end
 
 -- Numeric chapter id for a chapter whose id is the Mihon URL.
 function Suwayomi:resolveChapter(source_id, chapter, http)
-    if is_numeric_id(chapter.suwayomi_id) then return tonumber(chapter.suwayomi_id) end
     local url = str(chapter.source_url) or str(chapter.id)
+    local cached = self:_cached_id("chapter", chapter.suwayomi_id, url, source_id, http)
+    if cached then return cached end
+    chapter.suwayomi_id = nil
     local data = self:gql("query($u:String!){chapters(condition:{url:$u}){nodes{id manga{sourceId}}}}",
         { u = assert(url, "chapter URL required") }, http)
     for _, node in ipairs(data.chapters and data.chapters.nodes or {}) do
