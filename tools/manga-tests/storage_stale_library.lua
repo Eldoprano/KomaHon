@@ -44,14 +44,14 @@ check(app.queue.items[1] and app.queue.items[1].status == "queued", "the interru
 check(on_disk().library == nil, "resuming it at start-up writes no library copy into the settings file")
 entry = app.library[KEY]
 app:markRead(entry, { "c2" }, true)
-app:recordHistory(entry, "c2", 7)
+app:recordHistory(entry, "c3", 7)
 app:flush()
 check(on_disk().library == nil, "nor does the save after reading")
 
 -- Session 3: what was read in session 2 is there.
 app = start()
 entry = app.library[KEY]
-check(entry and entry.read.c2 == true and entry.history.chapter_id == "c2" and entry.last_page.c2 == 7,
+check(entry and entry.read.c2 == true and entry.history.chapter_id == "c3" and entry.last_page.c3 == 7,
     "the next start has what was read")
 
 -- A device already in that state (written by an older build): the settings
@@ -66,7 +66,7 @@ app.settings:flush()
 check(on_disk().library ~= nil, "(the stale copy is in the settings file)")
 app = start()
 entry = app.library[KEY]
-check(entry and entry.read.c2 == true and entry.history.chapter_id == "c2", "the per-manga files win over a stale copy")
+check(entry and entry.read.c2 == true and entry.history.chapter_id == "c3", "the per-manga files win over a stale copy")
 check(#entry.chapters == 3, "chapter lists too")
 check(app.library["mangadex:only-in-copy"] and app.library["mangadex:only-in-copy"].read.z,
     "a manga that only the copy has is kept")
