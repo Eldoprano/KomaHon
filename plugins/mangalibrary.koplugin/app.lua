@@ -884,30 +884,96 @@ function App:onChaptersRead(entry, ids, opts)
     end
 end
 
+-- Send reading progress to the linked trackers. One update runs at a time:
+-- two at once could finish in the wrong order (the tracker ends one chapter
+-- behind) and each would renew the login from the same old copy, where the
+-- loser of that race logs the reader out. Later requests wait; for one manga
+-- only the highest chapter is kept.
 function App:updateTrackers(entry, chapter_number)
-    local ok, Trackers = pcall(dofile, HERE .. "trackers/init.lua")
-    if not ok or type(Trackers) ~= "table" or not Trackers.onChapterRead then return end
-    local creds = self.settings:readSetting("trackers") or {}
+    chapter_number = tonumber(chapter_number)
+    if not chapter_number then return end
     local key = self:entryKey(entry)
-    self:job(function(http)
-        -- Runs in a child: return the updated links and (refreshed) tokens.
-        local results = Trackers.onChapterRead(http, creds, entry, chapter_number)
-        return { results = results, links = entry.trackers, creds = creds }
-    end, function(r)
-        local current = self.library[key]
-        if current and type(r) == "table" and type(r.links) == "table" then
-            current.trackers = r.links
+    self.tracker_pending = self.tracker_pending or {}
+    self.tracker_order = self.tracker_order or {}
+    if not self.tracker_pending[key] then self.tracker_order[#self.tracker_order + 1] = key end
+    self.tracker_pending[key] = math.max(self.tracker_pending[key] or 0, chapter_number)
+    if not self.tracker_busy then self:_nextTrackerUpdate() end
+end
+
+function App:_nextTrackerUpdate()
+    local ok, Trackers = pcall(dofile, HERE .. "trackers/init.lua")
+    if not ok or type(Trackers) ~= "table" or not Trackers.onChapterRead then
+        self.tracker_pending, self.tracker_order = nil, nil
+        return
+    end
+    local buffer = require("string.buffer")
+    while self.tracker_order and #self.tracker_order > 0 do
+        local key = table.remove(self.tracker_order, 1)
+        local chapter_number = self.tracker_pending[key]
+        self.tracker_pending[key] = nil
+        local entry = self.library[key]
+        -- The login as it is now (an earlier update may have renewed it).
+        local creds = self.settings:readSetting("trackers") or {}
+        -- Nothing to send (rereading, old chapters, logged out): no job.
+        local wanted = false
+        for id, link in pairs(entry and type(entry.trackers) == "table" and entry.trackers or {}) do
+            if type(link) == "table" and link.remote_id ~= nil and Trackers.isLoggedIn(id, creds[id])
+                and math.floor(chapter_number) >= 1
+                and not ((tonumber(link.progress) or -1) >= math.floor(chapter_number)) then
+                wanted = true
+            end
         end
-        if type(r) == "table" and type(r.creds) == "table" then
-            self.settings:saveSetting("trackers", r.creds)
+        if wanted then
+            local creds_before = {}
+            for id, c in pairs(creds) do creds_before[id] = buffer.encode(c) end
+            self.tracker_busy = true
+            local function finish()
+                self.tracker_busy = false
+                self:_nextTrackerUpdate()
+            end
+            self:job(function(http)
+                -- Runs in a child: return the updated links and (renewed) logins.
+                local results = Trackers.onChapterRead(http, creds, entry, chapter_number)
+                return { results = results, links = entry.trackers, creds = creds }
+            end, function(r)
+                local current = self.library[key]
+                -- Only links that are still there: one removed meanwhile stays removed.
+                if current and type(current.trackers) == "table" and type(r) == "table" and type(r.links) == "table" then
+                    for id, link in pairs(r.links) do
+                        if current.trackers[id] ~= nil then current.trackers[id] = link end
+                    end
+                end
+                -- Only logins the job renewed, and only where nothing changed
+                -- here meanwhile (a new login, a logout).
+                if type(r) == "table" and type(r.creds) == "table" then
+                    local stored = self.settings:readSetting("trackers") or {}
+                    local changed = false
+                    for id, c in pairs(r.creds) do
+                        if creds_before[id] and stored[id] ~= nil and buffer.encode(stored[id]) == creds_before[id]
+                            and buffer.encode(c) ~= creds_before[id] then
+                            stored[id] = c
+                            changed = true
+                        end
+                    end
+                    if changed then
+                        self.settings:saveSetting("trackers", stored)
+                        self:saveSettings()
+                    end
+                end
+                if current then self:save(current) end
+                local errors = {}
+                for id, res in pairs(type(r) == "table" and r.results or {}) do
+                    if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
+                end
+                if #errors > 0 then logger.warn("mangalibrary tracker update", table.concat(errors, "; ")) end
+                finish()
+            end, function(err)
+                logger.warn("mangalibrary tracker update failed", err)
+                finish()
+            end)
+            return
         end
-        self:saveSettings(); self:save(current or entry)
-        local errors = {}
-        for id, res in pairs(type(r) == "table" and r.results or {}) do
-            if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
-        end
-        if #errors > 0 then logger.warn("mangalibrary tracker update", table.concat(errors, "; ")) end
-    end, function(err) logger.warn("mangalibrary tracker update failed", err) end)
+    end
 end
 
 function App:deleteDownloads(entry, ids, quiet)

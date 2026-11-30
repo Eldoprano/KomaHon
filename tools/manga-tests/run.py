@@ -9,7 +9,7 @@ import sys
 repo = Path(__file__).resolve().parents[2]
 runtime = Path(sys.argv[1]).resolve()
 env = dict(os.environ, MANGA_REPO=str(repo), SDL_VIDEODRIVER="dummy")
-for name in ("sources", "catalog", "suwayomi", "anilist", "tokenfile", "trackers", "trackers_anilist", "trackers_mal", "trackers_kitsu", "trackers_mangaupdates", "trackers_optional", "trackers_relay", "tracker_login_ui", "libraryfile", "download_validation", "http", "grid", "queue", "reader", "reader_native", "koreaderaccess", "backup", "phonebackup", "backup_phone_ui", "backup_repos", "nsfw_hint_ui", "extension_repos_ui", "sync", "configimport", "logreport", "extension_repo", "ui", "navigation", "perf_back", "reader_flow", "sleepscreen", "storage_prune", "storage_write_fail", "sync_apply", "launch"):
+for name in ("sources", "catalog", "suwayomi", "anilist", "tokenfile", "trackers", "trackers_anilist", "trackers_mal", "trackers_kitsu", "trackers_mangaupdates", "trackers_optional", "trackers_relay", "tracker_login_ui", "libraryfile", "download_validation", "http", "grid", "queue", "reader", "reader_native", "koreaderaccess", "backup", "phonebackup", "backup_phone_ui", "backup_repos", "nsfw_hint_ui", "extension_repos_ui", "sync", "configimport", "logreport", "extension_repo", "ui", "navigation", "perf_back", "reader_flow", "sleepscreen", "storage_prune", "storage_write_fail", "sync_apply", "trackers_queue", "launch"):
     print(f"[tests] {name}", flush=True)
     # Each subprocess has its own module cache; HTTP mocks cannot leak into UI.
     script = repo / f"tools/manga-tests/{name}.lua"
