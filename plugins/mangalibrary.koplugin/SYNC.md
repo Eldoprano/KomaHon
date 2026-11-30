@@ -121,6 +121,19 @@ also syncs. It is not an OR merge like a backup restore. An item only one side
 has is kept if it changed after the last sync, otherwise it counts as deleted.
 Reading history keeps the latest read time. Tracker progress only moves forward.
 
+What a device uploads: its library, manga outside the library with a read
+chapter, every manga it uploaded before, and every manga it holds that the
+server holds too. The last rule matters after restoring a phone's backup: the
+phone also syncs manga that were only opened, and they come back from the
+backup with no read chapter. When two entries here are the same manga to
+Mihon (a copy under a removed source next to the extension's), one is
+uploaded, the one in the library first.
+
+A v1 upload that would leave the server with clearly fewer manga than it has
+(more than three and more than 5 %) stops with "Sync stopped: the upload would
+remove N of M manga from the server" and uploads nothing. Removing that many
+manga from this device at once is the only thing that should trigger it.
+
 Versions are bumped at the start of each sync for whatever changed since the
 previous one (favorite, description, categories, read/bookmark/page state). The
 bookkeeping lives in `entry.mihon` and in the sync state table.

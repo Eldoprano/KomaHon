@@ -384,20 +384,44 @@ function Sync.stamp(library, categories, state, now)
     return bumped
 end
 
+local function manga_key(bm) return tostring(bm.source) .. "|" .. tostring(bm.url) end
+
+--- The manga a backup holds, as a set of "<source id>|<url>" keys.
+function Sync.mangaKeys(backup)
+    local keys = {}
+    for _, bm in ipairs((backup and backup.backupManga) or {}) do keys[manga_key(bm)] = true end
+    return keys
+end
+
 --- Local library -> Backup with sync metadata. `since` (seconds) builds a v2
 -- delta: only manga/chapters stamped after it (stamps use the sync start time).
+-- opts.known (Sync.mangaKeys of the server's data): a manga the server holds
+-- and this library holds too always goes along, whatever its state. The
+-- merge reads a manga missing from our side as removed here, which is only
+-- true of one the library no longer has. (A phone uploads manga outside its
+-- library that were merely opened; restored from its backup they are here
+-- with no read chapter.)
 function Sync.buildBackup(library, categories, state, opts)
     opts = opts or {}
+    local known = opts.known
     local cat_meta = {}
     for name, m in pairs((state and state.category_meta) or {}) do
         cat_meta[name] = { order = m.order, uid = m.uid, version = m.version,
             last_modified_at = m.last_modified_at, flags = m.flags, id = m.id }
     end
     local since = opts.since
-    local function include(entry)
-        if opts.all or entry.favorite or (entry.mihon and entry.mihon.synced) then return true end
-        for _, v in pairs(entry.read or {}) do if v then return true end end
-        return false
+    local chosen = {}
+    local function include(entry, key)
+        local wanted = opts.all or entry.favorite or (entry.mihon and entry.mihon.synced) or false
+        if not wanted then
+            for _, v in pairs(entry.read or {}) do if v then wanted = true; break end end
+        end
+        if not wanted and known then
+            local bm = Backup.mangaFromEntry(key, entry, {})
+            wanted = bm ~= nil and known[manga_key(bm)] == true
+        end
+        if wanted then chosen[entry] = true end
+        return wanted
     end
     local backup = Backup.fromLibrary(library, categories, {
         category_meta = cat_meta, include = include,
@@ -409,9 +433,29 @@ function Sync.buildBackup(library, categories, state, opts)
         extra_source_names = opts.foreign and opts.foreign.names,
     })
     -- once uploaded, an entry keeps travelling (so un-favouriting propagates)
-    for _, entry in pairs(library or {}) do
-        if entry.mihon and include(entry) then entry.mihon.synced = true end
+    for entry in pairs(chosen) do
+        if entry.mihon then entry.mihon.synced = true end
     end
+    -- Two library entries can be the same manga to Mihon (one kept under a
+    -- removed source and one under its extension, or two id spellings of a
+    -- removed source). One goes up: the one in the library, then the one
+    -- with the higher version, so a leftover copy never un-favourites it.
+    local at, unique = {}, {}
+    for _, bm in ipairs(backup.backupManga) do
+        local k = manga_key(bm)
+        local i = at[k]
+        if not i then
+            unique[#unique + 1] = bm
+            at[k] = #unique
+        else
+            local old = unique[i]
+            local fav, old_fav = bm.favorite ~= false, old.favorite ~= false
+            if (fav and not old_fav) or (fav == old_fav and (bm.version or 0) >= (old.version or 0)) then
+                unique[i] = bm
+            end
+        end
+    end
+    backup.backupManga = unique
     if since then
         local kept = {}
         for _, bm in ipairs(backup.backupManga) do
@@ -555,7 +599,7 @@ function Sync.merge(local_side, remote, opts)
         return manga
     end
 
-    local key = function(m) return tostring(m.source) .. "|" .. tostring(m.url) end
+    local key = manga_key
     local lmap, lorder = by(localb.backupManga, key)
     local rmap, rorder = by(remote.backupManga, key)
     local keys, seen = {}, {}
@@ -836,7 +880,8 @@ function Sync.mergeLibrary(library, categories, remote, state, opts)
     opts = opts or {}
     state = state or {}
     Sync.stamp(library, categories, state, opts.now)
-    local localb = Sync.buildBackup(library, categories, state, { all = opts.all, foreign = opts.foreign })
+    local localb = Sync.buildBackup(library, categories, state,
+        { all = opts.all, foreign = opts.foreign, known = Sync.mangaKeys(remote) })
     local merged, mstats = Sync.merge(localb, remote, { last_sync_ms = state.last_sync_ms or 0 })
     local astats = Sync.apply(library, categories, merged, state, opts)
     for k, v in pairs(mstats) do astats[k] = v end
@@ -844,12 +889,12 @@ function Sync.mergeLibrary(library, categories, remote, state, opts)
 end
 
 local function v1_round(self, library, categories, now)
-    step("Preparing your library")
-    local localb = Sync.buildBackup(library, categories, self.state,
-        { all = self.all_entries, foreign = self.foreign })
     step("Downloading the library from the server")
     local remote, etag, status = self:pull()
     log("pulled remote data: %s (%d manga)", status, remote and #(remote.backupManga or {}) or 0)
+    step("Preparing your library")
+    local localb = Sync.buildBackup(library, categories, self.state,
+        { all = self.all_entries, foreign = self.foreign, known = remote and Sync.mangaKeys(remote) or nil })
     local merged, mstats = localb, {}
     if remote then
         step(string.format("Merging %d manga from the server", #(remote.backupManga or {})))
