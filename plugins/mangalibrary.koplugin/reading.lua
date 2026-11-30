@@ -39,6 +39,15 @@ function Reading.openFailed(app, why)
     app:message("Could not open the chapter.\n" .. tostring(why or ""))
 end
 
+-- Switching to another chapter inside the reader replaces app.reading
+-- before KOReader closes the old document, so the close hook no longer
+-- knows the old chapter: save its page here first.
+local function leave(app)
+    local old = app.reading
+    local entry = old and app.library[old.key]
+    if entry and old.page then app:recordHistory(entry, old.chapter_id, old.page) end
+end
+
 function Reading.showOpening(app, chapter)
     if app.opening_popup then return app.opening_popup end
     local Popup = dofile(HERE .. "ui/progresspopup.lua")
@@ -58,6 +67,7 @@ function Reading.open(app, entry, chapter, record)
         app:message("Could not open the chapter: its file is missing.")
         return false
     end
+    leave(app)
     app.reading = { key = key, chapter_id = tostring(chapter.id), path = record.path,
         member = record.volume_member, stream = record.stream }
     app.last_reading = app.reading
@@ -391,6 +401,7 @@ function Reading.gotoChapter(app, ui, delta)
     end
     local record = app:isDownloaded(entry, target.id)
     if record then
+        leave(app)
         app.reading = { key = reading.key, chapter_id = tostring(target.id), path = record.path,
             member = record.volume_member }
         app.last_reading = app.reading

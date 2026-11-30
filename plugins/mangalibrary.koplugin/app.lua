@@ -868,7 +868,8 @@ function App:markRead(entry, ids, value, opts)
         id = tostring(id)
         entry.read[id] = value or nil
         entry.read_manual[id] = value and true or false
-        if value and entry.last_page then entry.last_page[id] = nil end
+        -- Read or unread again: either way the chapter starts at page 1.
+        if entry.last_page then entry.last_page[id] = nil end
     end
     self:save(entry)
     if value then self:onChaptersRead(entry, ids, opts) end
@@ -1015,7 +1016,10 @@ end
 function App:recordHistory(entry, chapter_id, page)
     if self:pref("incognito") then return end
     entry.history = { chapter_id = tostring(chapter_id), time = now(), page = page }
-    if page then
+    -- A finished chapter keeps no page: the reader reports its last page
+    -- once more after it was marked read, and a chapter stored with that
+    -- page would open at its end the next time.
+    if page and not (entry.read and entry.read[tostring(chapter_id)]) then
         entry.last_page = entry.last_page or {}
         entry.last_page[tostring(chapter_id)] = page
     end

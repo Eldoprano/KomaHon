@@ -349,6 +349,37 @@ do
     app.library[key], app.library["mangadex:restore-new"] = nil, nil
     app:save(); app:flush()
 end
+-- A finished chapter opens at its first page again; the page of a chapter
+-- left through "previous chapter" in the reader is saved.
+do
+    local key = "mangadex:page-memory"
+    local e = { source = "mangadex", favorite = true, manga = { id = "page-memory", title = "Pages" },
+        chapters = { { id = "p1", number = 1 }, { id = "p2", number = 2 } }, read = {}, fetched = {},
+        downloads = { p1 = { path = "/tmp/mangalibrary-ui-p1.cbz" }, p2 = { path = "/tmp/mangalibrary-ui-p2.cbz" } } }
+    app.library[key] = e
+    app:recordHistory(e, "p2", 4)
+    check(e.last_page.p2 == 4, "a page in an unfinished chapter is remembered")
+    app:markRead(e, { "p2" }, true)
+    app:recordHistory(e, "p2", 9) -- the reader's late save and its close hook
+    check(e.last_page.p2 == nil and e.history.chapter_id == "p2", "a finished chapter keeps no page")
+    app:markRead(e, { "p2" }, false)
+    check(e.last_page.p2 == nil, "marked unread it starts at page 1")
+    -- In the reader on chapter 2, page 3, not saved yet; go to chapter 1.
+    local Reading = dofile(root .. "/plugins/mangalibrary.koplugin/reading.lua")
+    local real_dl, real_ahead, real_configure = app.isDownloaded, app.downloadAhead, Reading.configure
+    app.isDownloaded = function(_, entry, id) return entry.downloads[tostring(id)] end
+    app.downloadAhead = function() end
+    app.reading = { key = key, chapter_id = "p2", path = e.downloads.p2.path, page = 3, ready = true }
+    local switched
+    local fake_ui = { document = { file = e.downloads.p2.path }, switchDocument = function(_, path) switched = path end }
+    check(Reading.gotoChapter(app, fake_ui, -1) ~= false and switched == e.downloads.p1.path, "previous chapter opens")
+    check(e.last_page.p2 == 3, "the page of the chapter left behind is saved, got " .. tostring(e.last_page.p2))
+    check(e.history.chapter_id == "p1", "history points at the chapter now open")
+    app.isDownloaded, app.downloadAhead, Reading.configure = real_dl, real_ahead, real_configure
+    app.reading, app.last_reading = nil, nil
+    app.library[key] = nil
+    app:save(); app:flush()
+end
 -- A library update that found new chapters still says how many manga failed.
 do
     local UIManager = require("ui/uimanager")
