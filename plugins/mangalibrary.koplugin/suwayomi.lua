@@ -455,16 +455,28 @@ function Suwayomi:_details(m)
     return item
 end
 
+-- The chapter number of a chapter called `name`, given the number the server
+-- recognised. Number recognition can pick the wrong digits ("Group 2 Chapter
+-- 386" -> 2), so a "Chapter N"/"Ch. N" in the name wins. A name can hold more
+-- than one ("Ch. 31.5 - Special Chapter 2"): the server's number stays when
+-- the name says it too, otherwise the first one counts.
+function Suwayomi.chapterNumber(name, number)
+    number = tonumber(number)
+    if number and number < 0 then number = nil end
+    local lower, first, first_at = (name or ""):lower(), nil, nil
+    for _, pattern in ipairs({ "()chapter%s*(%d+%.?%d*)", "()ch%.%s*(%d+%.?%d*)" }) do
+        for at, digits in lower:gmatch(pattern) do
+            local n = tonumber(digits)
+            if n and n == number then return number end
+            if n and (not first_at or at < first_at) then first, first_at = n, at end
+        end
+    end
+    return first or number
+end
+
 function Suwayomi:_chapter(c)
     local id = tostring(int_id(c.id, "chapter id"))
-    local number = tonumber(c.chapterNumber)
-    if number and number < 0 then number = nil end
-    -- Number recognition can pick the wrong digits ("Group 2 Chapter 386"
-    -- -> 2). An explicit "Chapter N"/"Ch. N" in the name wins.
-    local name = str(c.name) or ""
-    local explicit = tonumber(name:lower():match("chapter%s*(%d+%.?%d*)")
-        or name:lower():match("ch%.%s*(%d+%.?%d*)"))
-    if explicit and explicit ~= number then number = explicit end
+    local number = Suwayomi.chapterNumber(str(c.name), c.chapterNumber)
     return {
         id = id, title = str(c.name) or ("Chapter " .. (number or "?")),
         url = nonempty(c.realUrl) or str(c.url), source_url = str(c.url), number = number,

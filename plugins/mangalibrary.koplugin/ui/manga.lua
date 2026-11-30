@@ -614,10 +614,11 @@ function MangaScreen:toggleFavorite()
     end
 end
 
+-- The next `n` unread chapters in reading order.
 function MangaScreen:unreadChapters(n)
     local app, entry = self.app, self.entry
     local out = {}
-    for _, c in ipairs(app.sortChapters(entry.chapters or {}, false)) do
+    for _, c in ipairs(app:visibleChapters(entry, app.sortChapters(entry.chapters or {}, false))) do
         if #out >= n then break end
         local id = tostring(c.id)
         if not (entry.read and entry.read[id]) and not app:isKept(entry, id) then out[#out + 1] = c end

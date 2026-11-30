@@ -941,6 +941,9 @@ function App.sortChapters(chapters, desc)
         if an and bn and an ~= bn then return an < bn end
         if an and not bn then return true end
         if bn and not an then return false end
+        -- The same number twice (a special, another group): the source's order.
+        local ao, bo = tonumber(a.c.source_order), tonumber(b.c.source_order)
+        if ao and bo and ao ~= bo then return ao < bo end
         local ad, bd = tonumber(a.c.date_upload) or 0, tonumber(b.c.date_upload) or 0
         if ad ~= bd then return ad < bd end
         return a.i > b.i -- sources usually list newest first
