@@ -1470,8 +1470,8 @@ function App:refreshManga(entry, cb, opts)
         return { details = details, chapters = chapters }
     end, function(result)
         local current = self.library[key] or entry
-        self:mergeFetched(current, result.details, result.chapters)
-        if cb then cb(nil, current) end
+        local _, problem = self:mergeFetched(current, result.details, result.chapters)
+        if cb then cb(problem, current) end
     end, function(err)
         if cb then cb(err) end
     end, { timeout = 180 })
@@ -1523,6 +1523,12 @@ function App:mergeFetched(entry, details, chapters)
         end
     end
     local new = {}
+    -- A source that suddenly lists nothing (a block page, a changed site)
+    -- is an error, as in Mihon: the chapters already known stay.
+    if type(chapters) == "table" and #chapters == 0 and entry.chapters and #entry.chapters > 0 then
+        self:save(entry)
+        return new, "The source listed no chapters. The saved chapter list was kept."
+    end
     if type(chapters) == "table" then
         local first_fetch = entry.chapters == nil or entry.fetched == nil or next(entry.fetched) == nil
         entry.fetched = entry.fetched or {}
@@ -1588,7 +1594,7 @@ function App:updateLibrary(category, on_progress)
             else
                 local fresh = {}
                 for _, chapter in ipairs(current.chapters or {}) do
-                    if not before[tostring(chapter.id)] and (current.fetched[tostring(chapter.id)] or 0) > 0 then
+                    if not before[tostring(chapter.id)] and ((current.fetched or {})[tostring(chapter.id)] or 0) > 0 then
                         fresh[#fresh + 1] = chapter
                     end
                 end

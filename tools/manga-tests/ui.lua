@@ -258,6 +258,33 @@ do
     check(#new == 1 and new[1].number == 3, "only the really new chapter counts as new")
     app.library[key] = nil
 end
+-- A source that lists no chapters at all (a block page, a changed site)
+-- does not empty a manga that had chapters.
+do
+    local key = "mangadex:empty-list"
+    local list = { { id = "c2", number = 2 }, { id = "c1", number = 1 } }
+    local e = { source = "mangadex", favorite = true, manga = { id = "empty-list", title = "Keeps its chapters" },
+        chapters = list, fetched = { c1 = 0, c2 = 0 }, read = { c1 = true } }
+    app.library[key] = e
+    local new, problem = app:mergeFetched(e, { description = "Still updated" }, {})
+    check(e.chapters == list and #e.chapters == 2, "an empty chapter list from the source keeps the saved one")
+    check(#new == 0 and type(problem) == "string", "and is reported as a problem")
+    check(e.manga.description == "Still updated", "details are still taken")
+    local fresh = { source = "mangadex", manga = { id = "empty-new", title = "No chapters yet" } }
+    app.library["mangadex:empty-new"] = fresh
+    new, problem = app:mergeFetched(fresh, nil, {})
+    check(problem == nil and type(fresh.chapters) == "table" and #fresh.chapters == 0,
+        "a manga that never had chapters may have none")
+    -- refreshManga passes the problem on; a library update counts it as failed.
+    local real_job, real_source = app.job, app.sources.mangadex
+    app.sources.mangadex = { id = "mangadex", name = "MangaDex", chapters = function() return {} end }
+    app.job = function(_, fn, on_done) on_done(fn({})); return {} end
+    local got_err, got_entry
+    app:refreshManga(e, function(err, current) got_err, got_entry = err, current end)
+    check(type(got_err) == "string" and got_entry == e and #e.chapters == 2, "refreshing reports it and keeps the list")
+    app.job, app.sources.mangadex = real_job, real_source
+    app.library[key], app.library["mangadex:empty-new"] = nil, nil
+end
 -- The Suwayomi catalogue (~1700 rows) must not bloat the settings file.
 do
     app.settings:saveSetting("suwayomi", { url = "http://server.lan:4567" })
