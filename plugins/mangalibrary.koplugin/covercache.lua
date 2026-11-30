@@ -7,12 +7,20 @@
 -- Cache.backfill). A manga whose cover cannot be fetched (offline, dead
 -- host, a Mihon local cover) gets a thumbnail of the first page of a
 -- downloaded chapter, stored under its `cover_alt` key.
+--
+-- Covers a Suwayomi server would fetch from a manga site are downloaded
+-- from that site instead when the server says where they are (the KomaHon
+-- gate does, see Cache.directAddresses); the server's copy is the fallback.
+-- Many readers share that server, and every cover it fetches is one more
+-- request to the site from its one address.
 local ffiutil = require("ffi/util")
+local json = require("dkjson")
 local lfs = require("libs/libkoreader-lfs")
 local UIManager = require("ui/uimanager")
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Zip = dofile(HERE .. "zip.lua")
+local DirectHosts = dofile(HERE .. "directhosts.lua")
 
 local Cache = {}
 Cache.__index = Cache
@@ -22,6 +30,8 @@ Cache.MAX_CACHE_BYTES = 40 * 1024 * 1024   -- Browse covers; library covers are 
 Cache.MAX_SECONDS = 150
 Cache.BACKFILL_REST_SECONDS = 120 -- pause after a background batch that saved nothing
 Cache.REQUEST_SECONDS = 40     -- one cover request (the transport's default is 60)
+Cache.DIRECT_SECONDS = 20      -- one try at the cover on the source's own site
+Cache.NO_DIRECT_SECONDS = 24 * 3600 -- a server without cover addresses is asked again after this
 Cache.FAIL_SECONDS = 30 * 60   -- don't retry a failed cover for this long
 Cache.THUMB_W = 360            -- width of thumbnails made from chapter pages
 Cache.KEEP_W = 450             -- library covers wider than this are shrunk (grid cards are ~230 px)
@@ -65,6 +75,62 @@ function Cache.request(url, headers)
         urls = { url .. ".512.jpg", url }
     end
     return urls, h
+end
+
+-- Where the covers of a Suwayomi server's manga live on the sources' own
+-- sites. covers: { { url =, headers = }, ... }; the ones whose url is a
+-- server thumbnail (<server>/api/v1/manga/<id>/thumbnail) are asked for with
+-- one request per server (GET <server>/komahon/v1/covers?ids=1,2,3, answered
+-- by the KomaHon gate). Returns { [cover url] = { url =, headers = } } for
+-- those the reader can download itself. A server that does not know the
+-- request (a plain Suwayomi) is remembered in `dir` and not asked for a day.
+function Cache.directAddresses(http, covers, dir)
+    local out, servers = {}, {}
+    if type(http.request) ~= "function" then return out end
+    for _, cover in ipairs(covers) do
+        local base, id = tostring(cover.url or ""):match("^(https?://.-)/api/v1/manga/(%d+)/thumbnail$")
+        if base then
+            base = base:gsub("/jpeg$", "") -- the image converter's prefix
+            local server = servers[base]
+            if not server then
+                server = { base = base, ids = {}, by_id = {}, headers = cover.headers }
+                servers[base], servers[#servers + 1] = server, server
+            end
+            if not server.by_id[id] then server.ids[#server.ids + 1] = id; server.by_id[id] = {} end
+            table.insert(server.by_id[id], cover.url)
+        end
+    end
+    for _, server in ipairs(servers) do
+        local mark = dir and (dir .. "/no-direct-" .. key(server.base) .. ".mark")
+        local marked = mark and lfs.attributes(mark, "modification")
+        if not (marked and os.time() - marked < Cache.NO_DIRECT_SECONDS) then
+            local ok, res = pcall(function()
+                return http:request({
+                    url = server.base .. "/komahon/v1/covers?ids=" .. table.concat(server.ids, ","),
+                    headers = server.headers, allow_http = server.base:match("^http://") ~= nil, full = true,
+                    ok_codes = { 200, 404, 405 }, attempts = 1, timeout = 15,
+                })
+            end)
+            if ok and type(res) == "table" and res.code ~= 200 then
+                local file = mark and io.open(mark, "w")
+                if file then file:close() end
+            elseif ok and type(res) == "table" then
+                local data = json.decode(res.body or "")
+                for id, cover in pairs(type(data) == "table" and type(data.covers) == "table" and data.covers or {}) do
+                    local url = type(cover) == "table" and cover.url
+                    if server.by_id[id] and type(url) == "string" and url:match("^https://[^%s]+$")
+                        and not url:find("[%z\r\n]") then
+                        local referer = type(cover.referer) == "string" and cover.referer:match("^https?://[^%s]+$")
+                            and not cover.referer:find("[%z\r\n]") and cover.referer or nil
+                        for _, cover_url in ipairs(server.by_id[id]) do
+                            out[cover_url] = { url = url, headers = referer and { Referer = referer } or {} }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return out
 end
 
 local function mkdirs(path)
@@ -461,28 +527,52 @@ function Cache:start(items, background)
         -- covers behind it would never be reached.
         http.MAX_ATTEMPTS = 2
         local started = os.time()
+        local hosts = self.direct_hosts or DirectHosts.new()
+        local direct = Cache.directAddresses(http, list, self.dir)
         for index, cover in ipairs(list) do
             if os.time() - started >= Cache.MAX_SECONDS then break end
             local ok, err = false, "no cover URL"
             local url_err
             if cover.url then
                 local part = cover.prefix .. ".part"
+                -- The cover on the source's own site first (one quick try),
+                -- then the address the item came with.
+                local tries = {}
+                local site = direct[cover.url]
+                if site and not hosts:refuses("cover", site.url) then
+                    local urls, headers = Cache.request(site.url, site.headers)
+                    for _, url in ipairs(urls) do tries[#tries + 1] = { url = url, headers = headers, direct = true } end
+                end
                 local urls, headers = Cache.request(cover.url, cover.headers)
-                for _, url in ipairs(urls) do
-                    ok, err = pcall(function()
-                        -- Plain http only for user-configured servers (Suwayomi) whose
-                        -- cover URLs carry the server's auth headers.
-                        http:download(url, part, headers, Cache.MAX_IMAGE_BYTES * 3, nil,
-                            { allow_http = url:match("^http://") ~= nil, timeout = Cache.REQUEST_SECONDS })
-                        local ext = image_type(part)
-                        local final = cover.prefix .. "." .. ext
-                        assert(os.rename(part, final))
-                        if cover.keep then Cache.shrinkKept(final, cover.prefix) end
-                    end)
-                    if ok then break end
-                    os.remove(part)
-                    -- A dead network fails the same way for the next URL.
-                    if tostring(err):find("Wi%-Fi") then break end
+                for _, url in ipairs(urls) do tries[#tries + 1] = { url = url, headers = headers } end
+                local direct_failed, direct_dead
+                for _, try in ipairs(tries) do
+                    if not (try.direct and direct_dead) then
+                        ok, err = pcall(function()
+                            -- Plain http only for user-configured servers (Suwayomi) whose
+                            -- cover URLs carry the server's auth headers.
+                            http:download(try.url, part, try.headers, Cache.MAX_IMAGE_BYTES * 3, nil,
+                                try.direct and { timeout = Cache.DIRECT_SECONDS, attempts = 1 }
+                                or { allow_http = try.url:match("^http://") ~= nil, timeout = Cache.REQUEST_SECONDS })
+                            local ext = image_type(part)
+                            local final = cover.prefix .. "." .. ext
+                            assert(os.rename(part, final))
+                            if cover.keep then Cache.shrinkKept(final, cover.prefix) end
+                        end)
+                        if ok then
+                            if try.direct then hosts:worked("cover", site.url)
+                            -- The server had it, so it was the site, not the network.
+                            elseif direct_failed then hosts:failed("cover", site.url) end
+                            break
+                        end
+                        os.remove(part)
+                        if try.direct then
+                            direct_failed = true
+                            -- The site cannot be reached: its other address will not either.
+                            if tostring(err):find("Wi%-Fi") then direct_dead = true end
+                        -- A dead network fails the same way for the next URL.
+                        elseif tostring(err):find("Wi%-Fi") then break end
+                    end
                 end
                 if not ok then url_err = err end
             end

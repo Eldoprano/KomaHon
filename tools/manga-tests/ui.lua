@@ -426,9 +426,13 @@ do
     fav("upd-bad", { { id = "c1", number = 1 } })
     local real = { job = app.job, source = app.sources.stub, online = app.online, toast = app.toast,
         tick = UIManager.nextTick, notify = app.notifyTop }
+    local detail_requests = {}
     app.sources.stub = { id = "stub", name = "Stub", chapters = function(_, _, manga)
         if manga.id == "upd-bad" then error("HTTP 503 from example.org", 0) end
         return { { id = "c2", number = 2 }, { id = "c1", number = 1 } }
+    end, details = function(_, _, manga)
+        detail_requests[#detail_requests + 1] = manga.id
+        return { id = manga.id, title = manga.id, status = "ongoing" }
     end }
     app.job = function(_, fn, on_done, on_error)
         local ok, result = pcall(fn, {})
@@ -441,6 +445,20 @@ do
     local said
     app.toast = function(_, text) said = text end
     app:updateLibrary()
+    local summary = said
+    -- Details cost a request to the site per manga: fetched with the first
+    -- update, then left alone for a week.
+    table.sort(detail_requests)
+    check(table.concat(detail_requests, " ") == "upd-bad upd-ok", "the first update also fetches details")
+    detail_requests, app.update_job = {}, nil -- (the synchronous job stub leaves it set)
+    app:updateLibrary()
+    check(table.concat(detail_requests, " ") == "upd-bad", "an update soon after fetches only chapter lists (and what failed)")
+    app.library["stub:upd-ok"].details_update = os.time() - 8 * 86400
+    detail_requests, app.update_job = {}, nil -- (the synchronous job stub leaves it set)
+    app:updateLibrary()
+    table.sort(detail_requests)
+    check(table.concat(detail_requests, " ") == "upd-bad upd-ok", "details are fetched again after a week")
+    said, app.update_job = summary, nil
     UIManager.nextTick = real.tick
     app.job, app.sources.stub, app.online, app.toast, app.notifyTop = real.job, real.source, real.online, real.toast, real.notify
     check(type(said) == "string" and said:find("1 new chapter", 1, true) and said:find("1 failed", 1, true),

@@ -18,6 +18,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Async = dofile(HERE .. "async.lua")
 local CoverCache = dofile(HERE .. "covercache.lua")
+local DirectHosts = dofile(HERE .. "directhosts.lua")
 local Stream = dofile(HERE .. "stream.lua")
 local Queue = dofile(HERE .. "queue.lua")
 local Extensions = dofile(HERE .. "extensions.lua")
@@ -105,6 +106,10 @@ function App:init()
         local top = self:top()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
     end)
+    -- Sites that refuse downloads from this reader, remembered for a few
+    -- hours by the cover and the chapter downloads alike (separate processes).
+    self.direct_hosts = DirectHosts.new(DataStorage:getDataDir() .. "/cache/mangalibrary-direct-hosts")
+    self.covers.direct_hosts = self.direct_hosts
     self.covers.backfill = function(limit) return self:missingCovers(limit) end
     self.covers.online = function() return self:isOnline() end
     UIManager:scheduleIn(60, function() pcall(self.pruneCovers, self) end)
@@ -116,6 +121,7 @@ function App:init()
         root = function() return self:downloadDir() end,
         on_change = function(items) self:onQueueChange(items) end,
     }
+    self.queue.download.direct_hosts = self.direct_hosts
     -- The queue checkpoints on every downloaded page; route that through the
     -- coalesced save instead of rewriting the settings file each time.
     self.queue._save = function(q)
@@ -1696,6 +1702,7 @@ function App:mergeFetched(entry, details, chapters)
         for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id", "nsfw" }) do
             if details[k] ~= nil and details[k] ~= "" then entry.manga[k] = details[k] end
         end
+        entry.details_update = now()
     end
     local new = {}
     -- A source that suddenly lists nothing (a block page, a changed site)
@@ -1733,6 +1740,7 @@ function App:mergeFetched(entry, details, chapters)
 end
 
 -- Library update (Mihon's pull-to-refresh / "Update library").
+App.DETAILS_EVERY = 7 * 86400
 function App:updateLibrary(category, on_progress)
     if self.update_job then return self:toast("Library update already running") end
     local entries = {}
@@ -1783,7 +1791,10 @@ function App:updateLibrary(category, on_progress)
                 end
             end
             UIManager:nextTick(step)
-        end, { chapters_only = false })
+        -- The chapter list every time; title, status, cover and the rest only
+        -- when they were last fetched over a week ago. Each is a request to
+        -- the manga's site, and details rarely change.
+        end, { chapters_only = now() - (entry.details_update or 0) < App.DETAILS_EVERY })
         if self.update_job then self.update_job.key = key end
     end
     self:online(step)

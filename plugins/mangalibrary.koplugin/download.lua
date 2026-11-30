@@ -4,15 +4,18 @@ if not lfs_ok then lfs = require("lfs") end
 local module_dir = debug.getinfo(1, "S").source:sub(2):match("^(.*[/\\])") or "./"
 local Zip = dofile(module_dir .. "zip.lua")
 local LibraryFile = dofile(module_dir .. "libraryfile.lua")
+local DirectHosts = dofile(module_dir .. "directhosts.lua")
 local Download = {
     MAX_PAGES = 1000,
     MAX_PAGE_BYTES = 32 * 1024 * 1024,
     MAX_CHAPTER_BYTES = 512 * 1024 * 1024,
     MAX_SECONDS = 30 * 60,
-    -- Pages straight from the source's site: seconds per try, and how many
-    -- failures in a row from one site before the rest come from the server.
+    -- Pages straight from the source's site: seconds per try. A site that
+    -- fails twice in a row while the server has the page is left alone
+    -- (DirectHosts): for this chapter, or, with the list the app sets here,
+    -- for every chapter of the next hours.
     DIRECT_TIMEOUT = 20,
-    DIRECT_GIVE_UP = 2,
+    direct_hosts = nil,
 }
 local function hash(value) return string.format("%08x", Zip.crc32(value)) end
 local function component(title, identity)
@@ -134,7 +137,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
     -- further on (Stream writes its number to .want): that page comes next,
     -- then the ones after it, then whatever is left before it.
     local done, done_count, cursor = {}, 0, 1
-    local direct_failures, direct_pages = {}, 0
+    local direct_hosts, direct_pages = Download.direct_hosts or DirectHosts.new(), 0
     local want_path = working .. "/.want"
     local function next_index()
         local want = tonumber((read_small(want_path) or ""):match("%d+"))
@@ -177,10 +180,11 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
                 -- one quick try), then the server, then any mirrors.
                 local tries = {}
                 local direct = type(page.direct) == "table" and page.direct
-                local direct_host = direct and type(direct.url) == "string" and direct.url:match("^https://([^/]+)")
-                if direct_host and (direct_failures[direct_host] or 0) < Download.DIRECT_GIVE_UP then
-                    tries[#tries + 1] = { url = direct.url, headers = direct.headers, direct = true }
+                local direct_url = direct and type(direct.url) == "string" and direct.url:match("^https://[^/]+") and direct.url
+                if direct_url and not direct_hosts:refuses("page", direct_url) then
+                    tries[#tries + 1] = { url = direct_url, headers = direct.headers, direct = true }
                 end
+                local direct_error
                 tries[#tries + 1] = { url = page.url, headers = page.headers }
                 for _, u in ipairs(type(page.fallback_urls) == "table" and page.fallback_urls or {}) do
                     if type(u) == "string" and u:match("^https?://") then tries[#tries + 1] = { url = u, headers = page.headers } end
@@ -202,18 +206,21 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
                     end)
                     if got then
                         last_err = nil
-                        if try.direct then direct_pages = direct_pages + 1; direct_failures[direct_host] = 0 end
+                        if try.direct then
+                            direct_pages = direct_pages + 1
+                            direct_hosts:worked("page", direct_url)
+                        elseif direct_error and direct_hosts:failed("page", direct_url) then
+                            -- The server had the page, so it was the site, not the network.
+                            log_line(string.format("%s refused direct downloads (%s); using the server",
+                                tostring(DirectHosts.site(direct_url)), tostring(direct_error)))
+                        end
                         break
                     end
                     last_err = why
                     if try.direct then
                         -- Cancelling stops here too; anything else falls back to the server.
                         if tostring(why):find("cancel", 1, true) then error(why, 0) end
-                        direct_failures[direct_host] = (direct_failures[direct_host] or 0) + 1
-                        if direct_failures[direct_host] == Download.DIRECT_GIVE_UP then
-                            log_line(string.format("%s refused direct downloads (%s); using the server",
-                                direct_host, tostring(why)))
-                        end
+                        direct_error = why
                     elseif attempt < #tries then
                         signal(progress_cb, done_count, #pages, string.format("Page %d: trying mirror %d", i, attempt + 1))
                     end

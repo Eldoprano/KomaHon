@@ -17,7 +17,8 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `http.lua` | Bounded HTTPS transport with certificate and hostname checks (`cacert.pem`). See CONTRACT.md for the API. |
 | `queue.lua`, `download.lua`, `zip.lua` | Persistent download queue (one worker fork), page checkpoints, atomic CBZ writing. |
 | `libraryfile.lua` | Stable, readable chapter CBZ paths (`LibraryFile.plan`, used by `download.lua`). |
-| `covercache.lua` | Async cover downloads into `cache/mangalibrary-covers`. |
+| `covercache.lua` | Async cover downloads into `cache/mangalibrary-covers`. Covers of a server's manga come from the source's own site when the server tells where they are (the KomaHon gate's `/komahon/v1/covers`), from the server otherwise. |
+| `directhosts.lua` | Sites that refuse downloads straight from this reader (pages in `download.lua`, covers in `covercache.lua`): after two failures in a row they are left alone for a few hours and the server is used at once. Kept in `cache/mangalibrary-direct-hosts`, because downloads run in separate processes. |
 | `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom). |
 | `suwayomi.lua` | Suwayomi-Server GraphQL client and source adapter: every source is a Mihon extension on a Suwayomi server. `Suwayomi.config(settings)` says which server: the reader's own, else the KomaHon server from `buildconfig.lua` (`cfg.shared = true`). |
 | `extensions.lua` | Extension manager: keeps the server's source, extension and repo lists in the settings (Browse works offline), makes the source adapters, installs and updates extensions on the server. |
