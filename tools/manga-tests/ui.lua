@@ -416,6 +416,29 @@ do
     for i, name in ipairs(saved_cats) do app.categories[i] = name end
     app:save(); app:flush()
 end
+-- Download progress does not redraw screens that show no downloads.
+do
+    for _, name in ipairs({ "history", "stats" }) do
+        if name == "history" then app:showTab("history") else app:open(name, {}) end
+        local scr = app:top()
+        local builds, real_build = 0, scr.build
+        scr.build = function(...) builds = builds + 1; return real_build(...) end
+        app:notifyTop("queue"); app:notifyTop("queue")
+        check(builds == 0, name .. " is not rebuilt for download progress, built " .. builds)
+        app:notifyTop("sync")
+        check(builds == 1, name .. " still redraws when the library changed")
+        scr.build = nil
+        if name ~= "history" then app:pop() end
+    end
+    app:open("downloads", {})
+    local scr = app:top()
+    local builds, real_build = 0, scr.build
+    scr.build = function(...) builds = builds + 1; return real_build(...) end
+    app:notifyTop("queue")
+    check(builds == 1, "the download queue page does follow the progress")
+    scr.build = nil
+    app:pop()
+end
 -- A library update that found new chapters still says how many manga failed.
 do
     local UIManager = require("ui/uimanager")
