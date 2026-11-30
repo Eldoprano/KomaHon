@@ -100,7 +100,8 @@ check(shared and cfg.url == "https://shared.example.org" and cfg.username == nil
 cfg, shared = Suwayomi.config(settings({ suwayomi = { url = "https://Shared.example.org/" } }), TMP)
 check(shared and cfg.shared, "the default server's address typed by hand is still the shared server")
 cfg, shared = Suwayomi.config(settings({ suwayomi = { url = "https://shared.example.org", username = "admin", password = "x" } }), TMP)
-check(not shared, "with a login it is the reader's own access")
+check(shared and cfg.username == nil and cfg.password == nil and cfg.auth_mode == "none",
+    "the default server's address with a stored login is still the shared server, and the login is not sent")
 
 -- ------------------------------------------------------ no login, no introspection
 local SHARED = { url = "https://shared.example.org", auth_mode = "none", avif_proxy = true, shared = true }

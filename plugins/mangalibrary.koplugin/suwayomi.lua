@@ -121,9 +121,13 @@ function Suwayomi.config(settings, plugin_dir)
     local own = settings and settings:readSetting("suwayomi")
     local default = Suwayomi.defaultUrl(plugin_dir)
     if type(own) == "table" and nonempty(own.url) then
-        if default and server_key(own.url) == server_key(default) and not nonempty(own.username) then
+        -- The KomaHon server's public address is the shared server even with
+        -- a stored login: its gate refuses changes from everybody, and the
+        -- login is not needed (admin access is through SSH, not this address).
+        if default and server_key(own.url) == server_key(default) then
             local cfg = {}
             for k, v in pairs(own) do cfg[k] = v end
+            cfg.username, cfg.password, cfg.auth_mode = nil, nil, "none"
             cfg.shared = true
             return cfg, true
         end
