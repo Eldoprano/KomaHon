@@ -21,9 +21,17 @@ local function component(value, limit)
     name = name:gsub("^[%. ]+", ""):gsub("[%. ]+$", "")
     if #name > limit then
         name = name:sub(1, limit)
-        -- Do not leave an incomplete UTF-8 sequence at the end.
-        while #name > 0 and name:byte(-1) >= 128 do
-            name = name:sub(1, -2)
+        -- Do not leave an incomplete UTF-8 sequence at the end: find the
+        -- last character's first byte and drop it if it was cut short.
+        -- (Complete characters stay; a long Japanese title keeps its text.)
+        local start = #name
+        while start > 0 and name:byte(start) >= 0x80 and name:byte(start) < 0xC0 do start = start - 1 end
+        if start > 0 then
+            local lead = name:byte(start)
+            local need = lead >= 0xF0 and 4 or lead >= 0xE0 and 3 or lead >= 0xC0 and 2 or 1
+            if #name - start + 1 < need then name = name:sub(1, start - 1) end
+        else
+            name = ""
         end
         name = name:gsub("[%. ]+$", "")
     end
@@ -50,6 +58,8 @@ local function read(path)
     if not f then return nil end
     local value = f:read(4 * 1024 * 1024 + 1)
     f:close()
+    -- An empty file (left by a power cut) reads as nil: same as no file.
+    if not value or value == "" then return nil end
     assert(#value <= 4 * 1024 * 1024, "Manga path index is too large")
     return value
 end

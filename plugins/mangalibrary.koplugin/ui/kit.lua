@@ -120,6 +120,10 @@ function Kit.quietChange(reason)
 end
 function Kit.Screen:onAppChanged(reason)
     if reason == "sync_progress" then return end
+    -- Download progress arrives every 1.5 s while the queue runs. Screens
+    -- that show downloads have their own handler; the others (History,
+    -- Stats, settings pages...) would repaint the whole page each time.
+    if reason == "queue" then return end
     if not self.closed and not self.hidden_by_push then self:refresh() end
 end
 

@@ -84,6 +84,41 @@ check(#files(root, "%.part$") == 0 and #files(root, "%.ok$") == 2, "Packaging ca
 run("zipcancel")
 check(http.calls == before + 2, "Packaging resume uses existing pages")
 
+-- A source whose image addresses change with every request (MangaDex)
+-- names its pages with `key`: a resume keeps the pages it already has.
+do
+    local function keyed(host)
+        return {
+            { url = "https://" .. host .. ".example.test/tok/data/h/1.png", key = "data/h/1.png", headers = { Referer = "https://example.test/" } },
+            { url = "https://" .. host .. ".example.test/tok/data/h/2.png", key = "data/h/2.png", headers = { Referer = "https://example.test/" } },
+        }
+    end
+    local shared = pages
+    pages = keyed("node-a")
+    before = http.calls
+    ok = pcall(run, "keyed", function(done) return done < 1 end)
+    check(not ok and http.calls == before + 1, "(first page fetched, then stopped)")
+    pages = keyed("node-b")
+    run("keyed")
+    check(http.calls == before + 2, "a new image server does not download a finished page again")
+    -- Without a key the address is the identity, as before.
+    pages = { { url = "https://node-a.example.test/x/1.png", headers = { Referer = "https://example.test/" } },
+        { url = "https://node-a.example.test/x/2.png", headers = { Referer = "https://example.test/" } } }
+    before = http.calls
+    ok = pcall(run, "unkeyed", function(done) return done < 1 end)
+    pages[1].url, pages[2].url = "https://node-b.example.test/x/1.png", "https://node-b.example.test/x/2.png"
+    run("unkeyed")
+    check(http.calls == before + 3, "without a key a changed address is a different page")
+    -- A different file under the same position is fetched again.
+    pages = keyed("node-a")
+    before = http.calls
+    ok = pcall(run, "rekeyed", function(done) return done < 1 end)
+    pages = keyed("node-a"); pages[1].key = "data/other/1.png"
+    run("rekeyed")
+    check(http.calls == before + 3, "a page whose key changed is downloaded again")
+    pages = shared
+end
+
 for i, bad in ipairs({"<!doctype html>blocked", png:sub(1, -3), "\000\000\000\024ftypavifxxxxxxxxxxxxxxxx"}) do
     http.payload = bad
     ok, err = pcall(run, "bad" .. i)

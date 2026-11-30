@@ -5,7 +5,7 @@ import zipfile
 
 root = pathlib.Path(sys.argv[1])
 archives = list(root.rglob("*.cbz"))
-assert len(archives) == 5, archives
+assert len(archives) == 8, archives
 for path in archives:
     with zipfile.ZipFile(path) as archive:
         assert archive.namelist() in (["0001.png", "0002.png"], ["0001.png"])

@@ -296,7 +296,7 @@ no_secrets(stext, "summary")
 check(contains(summary.lines, "^SyncYomi: https://sync.example.org %(API key ••••%)"), "summary SyncYomi line: " .. stext)
 check(contains(summary.lines, "^AniList: logged in as phone%-reader"), "summary AniList")
 check(contains(summary.lines, "^MyAnimeList: logged in"), "summary MAL")
-check(contains(summary.lines, "Library: 1 manga %(1 new%), 2 categories, 1 chapters read"), "summary library: " .. stext)
+check(contains(summary.lines, "Library: 2 manga %(2 new%), 2 categories, 1 chapters read"), "summary library: " .. stext)
 check(contains(summary.lines, "Enable sources: Flame Comics"), "summary sources")
 check(contains(summary.warnings, "sources not available"), "unknown source noted")
 check(app.settings:readSetting("syncyomi") == nil and not app.library["flamecomics:123"], "nothing applied before confirm")
@@ -317,6 +317,11 @@ local Trackers = dofile(HERE .. "trackers/init.lua")
 check(Trackers.get("anilist").isLoggedIn(tr.anilist) and Trackers.get("mal").isLoggedIn(tr.mal), "trackers logged in")
 check((app.settings:readSetting("enabled_catalog") or {}).flamecomics and app.sources.flamecomics, "Flame Comics enabled and loaded")
 local e = app.library["flamecomics:123"]
+do
+    -- The manga from a source this device does not have is kept, as the summary says.
+    local kept = app.library["mihon:1234567890123:/unknown/1"]
+    check(kept and kept.favorite and kept.manga.title == "Elsewhere", "manga from an unknown source is kept for migration")
+end
 check(e and e.favorite and e.read["123/aaa111"] and e.categories and e.categories[1] == "Reading",
     "library restored via merge: " .. (e and json.encode({ read = e.read, categories = e.categories }) or "missing"))
 check(contains(app.categories, "Reading") and contains(app.categories, "Later"), "categories restored")

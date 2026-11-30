@@ -136,7 +136,9 @@ end
 function Queue:_save()
     self.settings:saveSetting("download_queue", self.items)
     self.settings:saveSetting("download_queue_sequence", self.sequence)
-    self.settings:saveSetting("library", self.library)
+    -- (Never the library: it has its own files, and a copy left in the
+    -- settings file would be taken for an old-format library at the next
+    -- start and replace everything saved since.)
     self.settings:flush()
     if self.on_change then self.on_change(self.items) end
 end

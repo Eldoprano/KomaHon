@@ -555,7 +555,9 @@ KINDS.trackers = function(self, app)
     end
     local creds = app.settings:readSetting("trackers") or {}
     for _, t in ipairs(Trackers.list()) do
-        local logged = creds[t.id] ~= nil
+        -- A login that expired and could not be renewed leaves an empty
+        -- record: that is "logged out".
+        local logged = Trackers.isLoggedIn(t.id, creds[t.id])
         rows[#rows + 1] = action(t.name, logged and "Logged in · tap to log out" or "Tap to log in", function()
             if logged then
                 app:confirm("Log out of " .. t.name .. "?", "Log out", function()

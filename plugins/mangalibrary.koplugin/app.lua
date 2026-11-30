@@ -248,7 +248,12 @@ end
 function App:loadLibrary()
     self.entry_saved = {} -- key -> exact text last written (skip unchanged files)
     local legacy = self.settings:readSetting("library")
-    if type(legacy) == "table" then
+    local dir = self:libraryDir()
+    local has_files = false
+    for file in lfs.dir(dir) do
+        if file:match("^%x+%.lua$") then has_files = true; break end
+    end
+    if type(legacy) == "table" and not has_files then
         -- Older versions kept the library in the settings file: move it out
         -- on the next flush.
         self.library = legacy
@@ -256,7 +261,6 @@ function App:loadLibrary()
         return
     end
     self.library = {}
-    local dir = self:libraryDir()
     for file in lfs.dir(dir) do
         if file:match("^%x+%.lua$") then
             local f = io.open(dir .. "/" .. file, "rb")
@@ -274,6 +278,23 @@ function App:loadLibrary()
                 end
             end
         end
+    end
+    if type(legacy) == "table" then
+        -- Once manga have their own files those are the library. A copy in
+        -- the settings file is then an older one (earlier builds left one
+        -- behind when a download was interrupted): taking it whole would
+        -- undo everything read since. Only manga that have no file yet
+        -- come from it, then it is dropped.
+        for key, entry in pairs(legacy) do
+            if self.library[key] == nil and type(entry) == "table" then
+                self.library[key] = entry
+                self.dirty_keys = self.dirty_keys or {}
+                self.dirty_keys[key] = true
+            end
+        end
+        logger.warn("mangalibrary: dropping the old library copy in the settings file")
+        self.settings.data.library = nil
+        self.settings_dirty, self.dirty = true, true
     end
 end
 
@@ -307,12 +328,21 @@ function App:loadChapterFiles()
     end
 end
 
+-- Returns true only when the whole text is in place. A full disk often shows
+-- only at close() (a small file sits in the buffer until then): renaming
+-- after a failed close would put a cut-off file over the good one, and a
+-- manga whose file cannot be read is gone from the library at the next start.
 local function write_atomic(path, text)
-    local f = io.open(path .. ".part", "wb")
+    local part = path .. ".part"
+    local f = io.open(part, "wb")
     if not f then return false end
     local ok = f:write(text)
-    f:close()
-    return ok and os.rename(path .. ".part", path)
+    local closed = f:close()
+    if not (ok and closed) then
+        os.remove(part)
+        return false
+    end
+    return os.rename(part, path) and true or false
 end
 
 -- Write (or remove) the files of one manga. Unchanged files are not written.
@@ -329,9 +359,12 @@ function App:_flushKey(key, cdir, ldir)
         return
     end
     local chapters = entry.chapters
+    local failed = false
     if chapters and self.chapters_saved[key] ~= chapters then
         if write_atomic(chapter_file(cdir, key), "return " .. dump(chapters) .. "\n") then
             self.chapters_saved[key] = chapters
+        else
+            failed = true
         end
     end
     entry.chapters = nil
@@ -339,11 +372,25 @@ function App:_flushKey(key, cdir, ldir)
     entry.chapters = chapters
     if ok then
         text = "return " .. text .. "\n"
-        if text ~= self.entry_saved[key] and write_atomic(entry_file(ldir, key), text) then
-            self.entry_saved[key] = text
+        if text ~= self.entry_saved[key] then
+            if write_atomic(entry_file(ldir, key), text) then
+                self.entry_saved[key] = text
+            else
+                failed = true
+            end
         end
     else
         logger.warn("mangalibrary: cannot save", key, text)
+    end
+    -- A write that failed (storage full, card error) is tried again with
+    -- the next save or flush instead of being forgotten.
+    if failed then
+        self.unsaved_keys = self.unsaved_keys or {}
+        if not self.unsaved_keys[key] then logger.warn("mangalibrary: could not write the files of", key) end
+        self.unsaved_keys[key] = true
+    elseif self.unsaved_keys then
+        self.unsaved_keys[key] = nil
+        if next(self.unsaved_keys) == nil then self.unsaved_keys = nil end
     end
 end
 
@@ -359,6 +406,10 @@ function App:_takeFlushWork()
         end
     else
         for key in pairs(self.dirty_keys or {}) do keys[#keys + 1] = key end
+        -- Writes that failed last time.
+        for key in pairs(self.unsaved_keys or {}) do
+            if not (self.dirty_keys and self.dirty_keys[key]) then keys[#keys + 1] = key end
+        end
     end
     self.dirty_keys, self.dirty_all = nil, false
     return work
@@ -368,7 +419,9 @@ function App:_flushSettings()
     if self.settings_dirty then
         self.settings_dirty = false
         local data = self.settings.data
-        data.library = nil
+        -- A library still kept in the settings file (older versions) leaves
+        -- it only once every manga has its own file.
+        if not self.unsaved_keys then data.library = nil end
         data.categories, data.prefs = self.categories, self.prefs
         local ok, err = pcall(self.settings.flush, self.settings)
         if not ok then logger.warn("mangalibrary: saving settings failed", err) end
@@ -411,6 +464,12 @@ function App:_flushSlice()
     self.flush_work = nil
     self:_flushSettings()
     self.save_scheduled = false
+    if self.unsaved_keys and not self.save_failed_warned then
+        self.save_failed_warned = true
+        pcall(self.toast, self, "Could not save your library. Is the storage full?")
+    elseif not self.unsaved_keys then
+        self.save_failed_warned = nil
+    end
     -- Something was saved while the slices ran.
     if self.dirty_all or self.dirty_keys or self.settings_dirty then
         self:_scheduleFlush()
@@ -807,9 +866,11 @@ function App:markRead(entry, ids, value, opts)
     entry.read_manual = entry.read_manual or {}
     for _, id in ipairs(ids) do
         id = tostring(id)
+        -- Finished, or finished and now unread again: the chapter starts at
+        -- page 1. (An unfinished chapter marked unread keeps its page.)
+        if entry.last_page and (value or entry.read[id]) then entry.last_page[id] = nil end
         entry.read[id] = value or nil
         entry.read_manual[id] = value and true or false
-        if value and entry.last_page then entry.last_page[id] = nil end
     end
     self:save(entry)
     if value then self:onChaptersRead(entry, ids, opts) end
@@ -846,30 +907,100 @@ function App:onChaptersRead(entry, ids, opts)
     end
 end
 
+-- Send reading progress to the linked trackers. One update runs at a time:
+-- two at once could finish in the wrong order (the tracker ends one chapter
+-- behind) and each would renew the login from the same old copy, where the
+-- loser of that race logs the reader out. Later requests wait; for one manga
+-- only the highest chapter is kept.
 function App:updateTrackers(entry, chapter_number)
-    local ok, Trackers = pcall(dofile, HERE .. "trackers/init.lua")
-    if not ok or type(Trackers) ~= "table" or not Trackers.onChapterRead then return end
-    local creds = self.settings:readSetting("trackers") or {}
+    chapter_number = tonumber(chapter_number)
+    if not chapter_number then return end
     local key = self:entryKey(entry)
-    self:job(function(http)
-        -- Runs in a child: return the updated links and (refreshed) tokens.
-        local results = Trackers.onChapterRead(http, creds, entry, chapter_number)
-        return { results = results, links = entry.trackers, creds = creds }
-    end, function(r)
-        local current = self.library[key]
-        if current and type(r) == "table" and type(r.links) == "table" then
-            current.trackers = r.links
+    self.tracker_pending = self.tracker_pending or {}
+    self.tracker_order = self.tracker_order or {}
+    if not self.tracker_pending[key] then self.tracker_order[#self.tracker_order + 1] = key end
+    self.tracker_pending[key] = math.max(self.tracker_pending[key] or 0, chapter_number)
+    if not self.tracker_busy then self:_nextTrackerUpdate() end
+end
+
+function App:_nextTrackerUpdate()
+    local ok, Trackers = pcall(dofile, HERE .. "trackers/init.lua")
+    if not ok or type(Trackers) ~= "table" or not Trackers.onChapterRead then
+        self.tracker_pending, self.tracker_order = nil, nil
+        return
+    end
+    local buffer = require("string.buffer")
+    while self.tracker_order and #self.tracker_order > 0 do
+        local key = table.remove(self.tracker_order, 1)
+        local chapter_number = self.tracker_pending[key]
+        self.tracker_pending[key] = nil
+        local entry = self.library[key]
+        -- The login as it is now (an earlier update may have renewed it).
+        local creds = self.settings:readSetting("trackers") or {}
+        -- Nothing to send (rereading, old chapters, logged out): no job.
+        local wanted = false
+        for id, link in pairs(entry and type(entry.trackers) == "table" and entry.trackers or {}) do
+            if type(link) == "table" and link.remote_id ~= nil and Trackers.isLoggedIn(id, creds[id])
+                and math.floor(chapter_number) >= 1
+                and not ((tonumber(link.progress) or -1) >= math.floor(chapter_number)) then
+                wanted = true
+            end
         end
-        if type(r) == "table" and type(r.creds) == "table" then
-            self.settings:saveSetting("trackers", r.creds)
+        if wanted then
+            local creds_before = {}
+            for id, c in pairs(creds) do creds_before[id] = buffer.encode(c) end
+            self.tracker_busy = true
+            local function finish()
+                self.tracker_busy = false
+                self:_nextTrackerUpdate()
+            end
+            self:job(function(http)
+                -- Runs in a child: return the updated links and (renewed) logins.
+                local results = Trackers.onChapterRead(http, creds, entry, chapter_number)
+                return { results = results, links = entry.trackers, creds = creds }
+            end, function(r)
+                -- Whatever happens below, the next update must get its turn.
+                local applied, problem = pcall(function()
+                local current = self.library[key]
+                -- Only links that are still there: one removed meanwhile stays removed.
+                if current and type(current.trackers) == "table" and type(r) == "table" and type(r.links) == "table" then
+                    for id, link in pairs(r.links) do
+                        if current.trackers[id] ~= nil then current.trackers[id] = link end
+                    end
+                end
+                -- Only logins the job renewed, and only where nothing changed
+                -- here meanwhile (a new login, a logout).
+                if type(r) == "table" and type(r.creds) == "table" then
+                    local stored = self.settings:readSetting("trackers") or {}
+                    local changed = false
+                    for id, c in pairs(r.creds) do
+                        if creds_before[id] and stored[id] ~= nil and buffer.encode(stored[id]) == creds_before[id]
+                            and buffer.encode(c) ~= creds_before[id] then
+                            stored[id] = c
+                            changed = true
+                        end
+                    end
+                    if changed then
+                        self.settings:saveSetting("trackers", stored)
+                        self:saveSettings()
+                    end
+                end
+                if current then self:save(current) end
+                local errors = {}
+                for id, res in pairs(type(r) == "table" and r.results or {}) do
+                    if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
+                end
+                if #errors > 0 then logger.warn("mangalibrary tracker update", table.concat(errors, "; ")) end
+                end)
+                if not applied then logger.warn("mangalibrary tracker update: result not applied", problem) end
+                finish()
+            end, function(err)
+                logger.warn("mangalibrary tracker update failed", err)
+                finish()
+            end)
+            return
         end
-        self:saveSettings(); self:save(current or entry)
-        local errors = {}
-        for id, res in pairs(type(r) == "table" and r.results or {}) do
-            if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
-        end
-        if #errors > 0 then logger.warn("mangalibrary tracker update", table.concat(errors, "; ")) end
-    end, function(err) logger.warn("mangalibrary tracker update failed", err) end)
+    end
 end
 
 function App:deleteDownloads(entry, ids, quiet)
@@ -890,7 +1021,10 @@ end
 function App:recordHistory(entry, chapter_id, page)
     if self:pref("incognito") then return end
     entry.history = { chapter_id = tostring(chapter_id), time = now(), page = page }
-    if page then
+    -- A finished chapter keeps no page: the reader reports its last page
+    -- once more after it was marked read, and a chapter stored with that
+    -- page would open at its end the next time.
+    if page and not (entry.read and entry.read[tostring(chapter_id)]) then
         entry.last_page = entry.last_page or {}
         entry.last_page[tostring(chapter_id)] = page
     end
@@ -1101,39 +1235,52 @@ end
 local SYNC_LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true, read = true }
 -- What a sync changed, worked out in the sync's background process.
 -- syncSnapshot(library) before the sync, syncDiff(library, snapshot) after:
--- { changed = { key = entry }, removed = { keys }, same_chapters = { key = true } }.
+-- { changed = { key = entry }, removed = { keys }, same_chapters = { key = true },
+--   fields = { key = { names of the fields the sync changed } } }.
 -- An untouched table serialises to the same bytes; one the sync rebuilt with
 -- equal content may not, which only costs a comparison in the UI process.
 function App.syncSnapshot(library)
     local buffer = require("string.buffer")
     local snap = { entry = {}, chapters = {} }
     for key, entry in pairs(library) do
-        local chapters = entry.chapters
-        entry.chapters = nil
-        snap.entry[key] = buffer.encode(entry)
-        entry.chapters = chapters
-        snap.chapters[key] = chapters and buffer.encode(chapters) or ""
+        local fields = {}
+        for field, value in pairs(entry) do
+            if field ~= "chapters" then fields[field] = buffer.encode(value) end
+        end
+        snap.entry[key] = fields
+        snap.chapters[key] = entry.chapters and buffer.encode(entry.chapters) or ""
     end
     return snap
 end
 function App.syncDiff(library, snap)
     local buffer = require("string.buffer")
-    local changed, removed, same_chapters = {}, {}, {}
+    local changed, removed, same_chapters, fields = {}, {}, {}, {}
     for key, entry in pairs(library) do
         local chapters = entry.chapters
         local chapters_same = snap.chapters[key] == (chapters and buffer.encode(chapters) or "")
-        entry.chapters = nil
-        local entry_same = snap.entry[key] == buffer.encode(entry)
-        entry.chapters = chapters
-        if not (entry_same and chapters_same) then
+        local before = snap.entry[key]
+        local list = {}
+        for field, value in pairs(entry) do
+            if field ~= "chapters" and not (before and before[field] == buffer.encode(value)) then
+                list[#list + 1] = field
+            end
+        end
+        for field in pairs(before or {}) do
+            if entry[field] == nil then list[#list + 1] = field end
+        end
+        if not chapters_same then list[#list + 1] = "chapters" end
+        if #list > 0 or not before then
             changed[key] = entry
-            if chapters_same and snap.entry[key] then same_chapters[key] = true end
+            if before then
+                fields[key] = list
+                if chapters_same then same_chapters[key] = true end
+            end
         end
     end
     for key in pairs(snap.entry) do
         if library[key] == nil then removed[#removed + 1] = key end
     end
-    return { changed = changed, removed = removed, same_chapters = same_chapters }
+    return { changed = changed, removed = removed, same_chapters = same_chapters, fields = fields }
 end
 
 -- opts (a sync that reports only what it changed, see syncNow):
@@ -1141,6 +1288,11 @@ end
 --                  are not in `synced`)
 --   same_chapters  keys whose chapter list is unchanged: the list this
 --                  process holds stays, so its file is not written again
+--   fields         key -> names of the fields the sync changed. Only those
+--                  are taken over: the sync worked on a copy of the library
+--                  from when it started, and whatever else changed here
+--                  meanwhile (tracker progress, a bookmark, a category, a
+--                  refreshed chapter list) is newer than its copy.
 -- Returns the keys it touched.
 function App:applySynced(before, synced, opts)
     opts = opts or {}
@@ -1171,24 +1323,35 @@ function App:applySynced(before, synced, opts)
         if not entry then
             self.library[key] = incoming
         else
+            -- nil: the sync did not say which fields it changed (all of them).
+            local by_sync
+            if opts.fields and opts.fields[key] then
+                by_sync = {}
+                for _, field in ipairs(opts.fields[key]) do by_sync[field] = true end
+            end
             for field, value in pairs(incoming) do
-                if not SYNC_LOCAL_ONLY[field] and not (field == "chapters" and same_chapters[key] and entry.chapters) then
+                if not SYNC_LOCAL_ONLY[field] and not (field == "chapters" and same_chapters[key] and entry.chapters)
+                    and (not by_sync or by_sync[field]) then
                     entry[field] = value
                 end
             end
             for field in pairs(entry) do
-                if incoming[field] == nil and not SYNC_LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched" then
+                if incoming[field] == nil and not SYNC_LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched"
+                    and (not by_sync or by_sync[field]) then
                     entry[field] = nil
                 end
             end
             -- Read state: the synced one, plus chapters read here meanwhile.
-            local read_before = before[key] or {}
-            local read = {}
-            for id, v in pairs(incoming.read or {}) do if v then read[id] = true end end
-            for id, v in pairs(entry.read or {}) do
-                if v and not read_before[id] then read[id] = true end
+            -- (Untouched by the sync: what is here is the newest.)
+            if not by_sync or by_sync.read then
+                local read_before = before[key] or {}
+                local read = {}
+                for id, v in pairs(incoming.read or {}) do if v then read[id] = true end end
+                for id, v in pairs(entry.read or {}) do
+                    if v and not read_before[id] then read[id] = true end
+                end
+                entry.read = read
             end
-            entry.read = read
             -- Page within a chapter: the furthest one wins, unless finished.
             if incoming.last_page then
                 entry.last_page = entry.last_page or {}
@@ -1267,7 +1430,8 @@ function App:syncNow(cb, opts)
             local touched = {}
             if type(result.changed) == "table" then
                 touched = self:applySynced(before, result.changed,
-                    { removed = result.removed or {}, same_chapters = result.same_chapters })
+                    { removed = result.removed or {}, same_chapters = result.same_chapters,
+                      fields = result.fields })
             end
             local categories_changed = false
             if type(result.categories) == "table" then
@@ -1402,8 +1566,8 @@ function App:refreshManga(entry, cb, opts)
         return { details = details, chapters = chapters }
     end, function(result)
         local current = self.library[key] or entry
-        self:mergeFetched(current, result.details, result.chapters)
-        if cb then cb(nil, current) end
+        local _, problem = self:mergeFetched(current, result.details, result.chapters)
+        if cb then cb(problem, current) end
     end, function(err)
         if cb then cb(err) end
     end, { timeout = 180 })
@@ -1455,6 +1619,12 @@ function App:mergeFetched(entry, details, chapters)
         end
     end
     local new = {}
+    -- A source that suddenly lists nothing (a block page, a changed site)
+    -- is an error, as in Mihon: the chapters already known stay.
+    if type(chapters) == "table" and #chapters == 0 and entry.chapters and #entry.chapters > 0 then
+        self:save(entry)
+        return new, "The source listed no chapters. The saved chapter list was kept."
+    end
     if type(chapters) == "table" then
         local first_fetch = entry.chapters == nil or entry.fetched == nil or next(entry.fetched) == nil
         entry.fetched = entry.fetched or {}
@@ -1501,7 +1671,7 @@ function App:updateLibrary(category, on_progress)
         if index > #entries then
             self.update_job, self.update_status = nil, nil
             self:setPref("last_library_update", now())
-            self:toast(new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters"
+            self:toast((new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters")
                 .. (#failures > 0 and (" · " .. #failures .. " failed") or ""))
             self.last_update_failures = failures
             self:notifyTop()
@@ -1520,7 +1690,7 @@ function App:updateLibrary(category, on_progress)
             else
                 local fresh = {}
                 for _, chapter in ipairs(current.chapters or {}) do
-                    if not before[tostring(chapter.id)] and (current.fetched[tostring(chapter.id)] or 0) > 0 then
+                    if not before[tostring(chapter.id)] and ((current.fetched or {})[tostring(chapter.id)] or 0) > 0 then
                         fresh[#fresh + 1] = chapter
                     end
                 end
@@ -1861,9 +2031,11 @@ end
 
 function App:exitToSystem()
     local function quit()
+        -- The queue first: stopping it marks the running download as
+        -- waiting, and the flush must write that.
+        self.queue:stop()
         self:flush()
         self:closeAll()
-        self.queue:stop()
         local FileManager = require("apps/filemanager/filemanager")
         if FileManager.instance then FileManager.instance:onClose() end
         UIManager:quit()
