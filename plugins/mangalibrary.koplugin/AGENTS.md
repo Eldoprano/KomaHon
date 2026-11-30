@@ -183,7 +183,9 @@ everything else in `settings/mangalibrary.lua`. Writes are coalesced
 The coalesced write runs in 50 ms slices (`App:_flushSlice`) so a big save
 does not freeze the UI; `App:flush()` writes everything at once. A sync
 sends back only the manga it changed (`App.syncSnapshot`/`syncDiff` in the
-job, `applySynced` with `opts`), so it writes only those.
+job, `applySynced` with `opts`), so it writes only those. Of each manga only
+the fields the sync changed are taken over (`opts.fields`): the job works on
+a copy from when it started, and what happened here meanwhile is newer.
 
 - `app:save(entry)`: that manga changed (progress, read marks).
 - `app:saveSettings()`: prefs, queue, sync state and other settings.

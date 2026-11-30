@@ -1139,39 +1139,52 @@ end
 local SYNC_LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true, read = true }
 -- What a sync changed, worked out in the sync's background process.
 -- syncSnapshot(library) before the sync, syncDiff(library, snapshot) after:
--- { changed = { key = entry }, removed = { keys }, same_chapters = { key = true } }.
+-- { changed = { key = entry }, removed = { keys }, same_chapters = { key = true },
+--   fields = { key = { names of the fields the sync changed } } }.
 -- An untouched table serialises to the same bytes; one the sync rebuilt with
 -- equal content may not, which only costs a comparison in the UI process.
 function App.syncSnapshot(library)
     local buffer = require("string.buffer")
     local snap = { entry = {}, chapters = {} }
     for key, entry in pairs(library) do
-        local chapters = entry.chapters
-        entry.chapters = nil
-        snap.entry[key] = buffer.encode(entry)
-        entry.chapters = chapters
-        snap.chapters[key] = chapters and buffer.encode(chapters) or ""
+        local fields = {}
+        for field, value in pairs(entry) do
+            if field ~= "chapters" then fields[field] = buffer.encode(value) end
+        end
+        snap.entry[key] = fields
+        snap.chapters[key] = entry.chapters and buffer.encode(entry.chapters) or ""
     end
     return snap
 end
 function App.syncDiff(library, snap)
     local buffer = require("string.buffer")
-    local changed, removed, same_chapters = {}, {}, {}
+    local changed, removed, same_chapters, fields = {}, {}, {}, {}
     for key, entry in pairs(library) do
         local chapters = entry.chapters
         local chapters_same = snap.chapters[key] == (chapters and buffer.encode(chapters) or "")
-        entry.chapters = nil
-        local entry_same = snap.entry[key] == buffer.encode(entry)
-        entry.chapters = chapters
-        if not (entry_same and chapters_same) then
+        local before = snap.entry[key]
+        local list = {}
+        for field, value in pairs(entry) do
+            if field ~= "chapters" and not (before and before[field] == buffer.encode(value)) then
+                list[#list + 1] = field
+            end
+        end
+        for field in pairs(before or {}) do
+            if entry[field] == nil then list[#list + 1] = field end
+        end
+        if not chapters_same then list[#list + 1] = "chapters" end
+        if #list > 0 or not before then
             changed[key] = entry
-            if chapters_same and snap.entry[key] then same_chapters[key] = true end
+            if before then
+                fields[key] = list
+                if chapters_same then same_chapters[key] = true end
+            end
         end
     end
     for key in pairs(snap.entry) do
         if library[key] == nil then removed[#removed + 1] = key end
     end
-    return { changed = changed, removed = removed, same_chapters = same_chapters }
+    return { changed = changed, removed = removed, same_chapters = same_chapters, fields = fields }
 end
 
 -- opts (a sync that reports only what it changed, see syncNow):
@@ -1179,6 +1192,11 @@ end
 --                  are not in `synced`)
 --   same_chapters  keys whose chapter list is unchanged: the list this
 --                  process holds stays, so its file is not written again
+--   fields         key -> names of the fields the sync changed. Only those
+--                  are taken over: the sync worked on a copy of the library
+--                  from when it started, and whatever else changed here
+--                  meanwhile (tracker progress, a bookmark, a category, a
+--                  refreshed chapter list) is newer than its copy.
 -- Returns the keys it touched.
 function App:applySynced(before, synced, opts)
     opts = opts or {}
@@ -1209,24 +1227,35 @@ function App:applySynced(before, synced, opts)
         if not entry then
             self.library[key] = incoming
         else
+            -- nil: the sync did not say which fields it changed (all of them).
+            local by_sync
+            if opts.fields and opts.fields[key] then
+                by_sync = {}
+                for _, field in ipairs(opts.fields[key]) do by_sync[field] = true end
+            end
             for field, value in pairs(incoming) do
-                if not SYNC_LOCAL_ONLY[field] and not (field == "chapters" and same_chapters[key] and entry.chapters) then
+                if not SYNC_LOCAL_ONLY[field] and not (field == "chapters" and same_chapters[key] and entry.chapters)
+                    and (not by_sync or by_sync[field]) then
                     entry[field] = value
                 end
             end
             for field in pairs(entry) do
-                if incoming[field] == nil and not SYNC_LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched" then
+                if incoming[field] == nil and not SYNC_LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched"
+                    and (not by_sync or by_sync[field]) then
                     entry[field] = nil
                 end
             end
             -- Read state: the synced one, plus chapters read here meanwhile.
-            local read_before = before[key] or {}
-            local read = {}
-            for id, v in pairs(incoming.read or {}) do if v then read[id] = true end end
-            for id, v in pairs(entry.read or {}) do
-                if v and not read_before[id] then read[id] = true end
+            -- (Untouched by the sync: what is here is the newest.)
+            if not by_sync or by_sync.read then
+                local read_before = before[key] or {}
+                local read = {}
+                for id, v in pairs(incoming.read or {}) do if v then read[id] = true end end
+                for id, v in pairs(entry.read or {}) do
+                    if v and not read_before[id] then read[id] = true end
+                end
+                entry.read = read
             end
-            entry.read = read
             -- Page within a chapter: the furthest one wins, unless finished.
             if incoming.last_page then
                 entry.last_page = entry.last_page or {}
@@ -1305,7 +1334,8 @@ function App:syncNow(cb, opts)
             local touched = {}
             if type(result.changed) == "table" then
                 touched = self:applySynced(before, result.changed,
-                    { removed = result.removed or {}, same_chapters = result.same_chapters })
+                    { removed = result.removed or {}, same_chapters = result.same_chapters,
+                      fields = result.fields })
             end
             local categories_changed = false
             if type(result.categories) == "table" then
