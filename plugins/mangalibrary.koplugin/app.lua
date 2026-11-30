@@ -866,10 +866,11 @@ function App:markRead(entry, ids, value, opts)
     entry.read_manual = entry.read_manual or {}
     for _, id in ipairs(ids) do
         id = tostring(id)
+        -- Finished, or finished and now unread again: the chapter starts at
+        -- page 1. (An unfinished chapter marked unread keeps its page.)
+        if entry.last_page and (value or entry.read[id]) then entry.last_page[id] = nil end
         entry.read[id] = value or nil
         entry.read_manual[id] = value and true or false
-        -- Read or unread again: either way the chapter starts at page 1.
-        if entry.last_page then entry.last_page[id] = nil end
     end
     self:save(entry)
     if value then self:onChaptersRead(entry, ids, opts) end
@@ -958,6 +959,8 @@ function App:_nextTrackerUpdate()
                 local results = Trackers.onChapterRead(http, creds, entry, chapter_number)
                 return { results = results, links = entry.trackers, creds = creds }
             end, function(r)
+                -- Whatever happens below, the next update must get its turn.
+                local applied, problem = pcall(function()
                 local current = self.library[key]
                 -- Only links that are still there: one removed meanwhile stays removed.
                 if current and type(current.trackers) == "table" and type(r) == "table" and type(r.links) == "table" then
@@ -988,6 +991,8 @@ function App:_nextTrackerUpdate()
                     if type(res) == "table" and res.error then errors[#errors + 1] = id .. ": " .. tostring(res.error) end
                 end
                 if #errors > 0 then logger.warn("mangalibrary tracker update", table.concat(errors, "; ")) end
+                end)
+                if not applied then logger.warn("mangalibrary tracker update: result not applied", problem) end
                 finish()
             end, function(err)
                 logger.warn("mangalibrary tracker update failed", err)

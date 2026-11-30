@@ -81,6 +81,9 @@ function Reading.open(app, entry, chapter, record)
     local page
     if record.volume_member then page = Reader.memberPage(record.path, record.volume_member) end
     local resume = entry.last_page and entry.last_page[tostring(chapter.id)]
+    -- A finished chapter starts at page 1 (a sync may bring the last page
+    -- of a chapter read on the phone).
+    if entry.read and entry.read[tostring(chapter.id)] then resume = nil end
     if ReaderUI.instance then
         -- Seamless switch when already reading (next chapter).
         ReaderUI.instance:switchDocument(record.path, true, function(ui)

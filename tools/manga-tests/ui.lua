@@ -364,6 +364,10 @@ do
     check(e.last_page.p2 == nil and e.history.chapter_id == "p2", "a finished chapter keeps no page")
     app:markRead(e, { "p2" }, false)
     check(e.last_page.p2 == nil, "marked unread it starts at page 1")
+    app:recordHistory(e, "p2", 6)
+    app:markRead(e, { "p2" }, false)
+    check(e.last_page.p2 == 6, "an unfinished chapter marked unread keeps its page")
+    e.last_page.p2 = nil
     -- In the reader on chapter 2, page 3, not saved yet; go to chapter 1.
     local Reading = dofile(root .. "/plugins/mangalibrary.koplugin/reading.lua")
     local real_dl, real_ahead, real_configure = app.isDownloaded, app.downloadAhead, Reading.configure
