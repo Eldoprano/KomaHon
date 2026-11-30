@@ -37,4 +37,36 @@ local reserved = LibraryFile.plan(root, "weebcentral", manga,
     { id = "chapter:d", title = "Chapter 2", number = 2 })
 check(reserved ~= blocked, "Unknown existing archive is never overwritten")
 
+-- A long title without ASCII keeps its text (cut at a whole character).
+do
+    local kanji = string.rep("漫画", 30) -- 180 bytes
+    local _, jfolder = LibraryFile.plan(root, "mangadex", { id = "jp:1", title = kanji },
+        { id = "jp:c1", title = "第1話", number = 1 })
+    local name = jfolder:match("([^/]+)$")
+    check(name == string.rep("漫画", 16), "a long Japanese title is cut at a character, not replaced: " .. name)
+    local mixed = string.rep("a", 95) .. "é" -- the cut falls inside the last character
+    local _, mfolder = LibraryFile.plan(root, "mangadex", { id = "jp:2", title = mixed },
+        { id = "jp:c1", number = 1 })
+    check(mfolder:match("([^/]+)$") == string.rep("a", 95), "a character cut in half is dropped")
+    local jpath = LibraryFile.plan(root, "mangadex", { id = "jp:1", title = kanji },
+        { id = "jp:c2", title = string.rep("話", 40) })
+    check(jpath:match("([^/]+)%.cbz$") == string.rep("話", 26), "same for a long chapter title")
+end
+
+-- Empty marker files (a power cut on FAT leaves them) do not stop downloads.
+do
+    local m = { id = "empty:1", title = "Empty markers" }
+    local p1, f1 = LibraryFile.plan(root, "mangadex", m, { id = "e:c1", number = 1 })
+    local function truncate(path) local f = assert(io.open(path, "wb")); f:close() end
+    truncate(f1 .. "/.mangalibrary-index")
+    local ok, p2 = pcall(LibraryFile.plan, root, "mangadex", m, { id = "e:c2", number = 2 })
+    check(ok and p2 == f1 .. "/Chapter 002.cbz", "an empty chapter index is started again: " .. tostring(p2))
+    truncate(f1 .. "/.mangalibrary-id")
+    local ok2, p3, f3 = pcall(LibraryFile.plan, root, "mangadex", m, { id = "e:c3", number = 3 })
+    check(ok2 and f3 ~= f1 and p3 == f3 .. "/Chapter 003.cbz", "an empty id file does not break planning: " .. tostring(p3))
+    local ok3 = pcall(LibraryFile.plan, root, "mangadex", { id = "other:1", title = "Another manga" }, { id = "o:c1", number = 1 })
+    check(ok3, "nor downloads of other manga")
+    check(p1 == f1 .. "/Chapter 001.cbz", "(first path as planned)")
+end
+
 print("libraryfile: " .. count .. " checks passed")
