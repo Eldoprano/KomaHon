@@ -121,6 +121,14 @@ in error messages. Only fixed transport messages from `http.lua` pass through.
 * `Trackers.isLoggedIn(id, creds)`, `Trackers.scoreFormat(id, creds)`,
   `Trackers.scoreOptions(fmt)`, `Trackers.scoreLabel(fmt, value)` and
   `Trackers.statusLabel(id, key)` are small helpers.
+* `Trackers.search(http, id, creds, query, other_titles)` is the search the
+  tracking sheet uses. When the title as typed finds nothing it is searched
+  again in simpler forms (no leading "The", no subtitle after a colon or
+  dash, no punctuation), then under `other_titles`
+  (`Trackers.otherTitles(entry, id)`: the manga's alternative titles, the
+  title its other trackers have, the title its address names), then by its
+  last words. At most 8 requests; it returns the results of the first form
+  that found any, and that form. The sheet says which form matched.
 * `Trackers.bind(http, settings.trackers, entry, id, search_result, chapters_read)`
   links a search result to a manga like Mihon's bind. It reuses the user's existing
   list entry and raises its progress (and on_hold/dropped/plan_to_read → reading)
