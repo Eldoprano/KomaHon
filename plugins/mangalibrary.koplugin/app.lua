@@ -249,6 +249,21 @@ function App:loadLibrary()
     self.entry_saved = {} -- key -> exact text last written (skip unchanged files)
     local legacy = self.settings:readSetting("library")
     if type(legacy) == "table" then
+        -- Once manga have their own files those are the library. A copy in
+        -- the settings file is then a stale one (older builds left one
+        -- behind when a download was interrupted): loading it would undo
+        -- everything read since it was written.
+        for file in lfs.dir(self:libraryDir()) do
+            if file:match("^%x+%.lua$") then
+                logger.warn("mangalibrary: ignoring the stale library copy in the settings file")
+                self.settings.data.library = nil
+                self.settings_dirty, self.dirty = true, true
+                legacy = nil
+                break
+            end
+        end
+    end
+    if type(legacy) == "table" then
         -- Older versions kept the library in the settings file: move it out
         -- on the next flush.
         self.library = legacy
@@ -2001,9 +2016,11 @@ end
 
 function App:exitToSystem()
     local function quit()
+        -- The queue first: stopping it marks the running download as
+        -- waiting, and the flush must write that.
+        self.queue:stop()
         self:flush()
         self:closeAll()
-        self.queue:stop()
         local FileManager = require("apps/filemanager/filemanager")
         if FileManager.instance then FileManager.instance:onClose() end
         UIManager:quit()
