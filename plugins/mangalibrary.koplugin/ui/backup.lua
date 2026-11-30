@@ -251,8 +251,11 @@ end
 
 function BackupScreen:finishRestore()
     self.repo_prompt, self.status = nil, nil
+    -- A settings import with a backup goes on with its own last steps.
+    local after = self.after_restore
+    self.after_restore = nil
     -- Last step of a restore: the extensions its manga need.
-    self:offerExtensions(function()
+    self:offerExtensions(after or function()
         self.busy, self.done, self.status = false, true, nil
         if not self.closed then self:refresh() end
     end)
@@ -604,12 +607,15 @@ function BackupScreen:applyImport()
     self.log = {}
     if ok then
         self:say("Imported.\n\n" .. table.concat(report, "\n"))
+        if self.auto and self.path then
+            self:say("\n" .. self.path .. " holds your passwords. Delete it from the device once everything works.")
+        end
         self.result = report
         self.busy = true
-        -- A restored library first asks about the extensions it needs.
-        return self:offerExtensions(function()
+        local parsed = pending.parsed
+        local function finish()
             self.busy, self.status = false, nil
-            if app:syncConfigured() and pending.parsed.config and pending.parsed.config.syncyomi then
+            if app:syncConfigured() and parsed.config and parsed.config.syncyomi then
                 -- Fetch the library right away instead of sending the user to Sync now.
                 self:say("")
                 self.done = true
@@ -617,7 +623,36 @@ function BackupScreen:applyImport()
             end
             self.done = true
             if not self.closed then self:refresh() end
-        end)
+        end
+        -- A restored library first asks about the extensions it needs; the
+        -- backup a settings file names also about its repositories, as a
+        -- restore from that file does.
+        local function questions()
+            if parsed.extension_stores then
+                self.after_restore = finish
+                return self:offerRepos(parsed.extension_stores)
+            end
+            return self:offerExtensions(finish)
+        end
+        -- A settings file found when KomaHon opened that sets the server:
+        -- load its sources now, so Browse works without a visit to
+        -- Settings → Suwayomi server.
+        if self.auto and parsed.config and parsed.config.suwayomi and app:isOnline() then
+            self.status = "Loading the server's sources…"
+            if not self.closed then self:refresh() end
+            return app.extensions:refresh(function(err)
+                self.status = nil
+                if err then
+                    self:say("\nCould not reach the Suwayomi server:\n" .. tostring(err) ..
+                        "\nCheck its address and login in Settings → Suwayomi server.")
+                else
+                    self:say("\nConnected to the Suwayomi server: " ..
+                        #(app.settings:readSetting("suwayomi_sources") or {}) .. " sources.")
+                end
+                questions()
+            end)
+        end
+        return questions()
     else
         self:say("Import failed:\n" .. tostring(report))
     end

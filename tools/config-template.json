@@ -1,22 +1,33 @@
 {
   "mangalibrary_config": 1,
-  "_comment": "Manga Library settings file. Fill in what you use and delete the rest. Keys starting with _ are ignored. Keep the filled-in file private: it holds passwords.",
+  "_how": "KomaHon settings file. Fill in the blocks you use and delete the others. Copy the file to the top folder of the Kobo as mangalibrary-config.json: the next time KomaHon opens it shows what the file sets and asks before applying. Keys starting with _ are notes and are ignored. The file holds passwords: keep it private and delete it from the Kobo afterwards.",
+
+  "_suwayomi": "Your own server. selfhost/setup.sh of komahon-backend prints these three values and writes a file with this block filled in. Delete the block to stay on the KomaHon server. http:// is fine in the home network; use https:// over the internet. avif_proxy: true for a server set up with selfhost/, false for a plain Suwayomi.",
+  "suwayomi": {
+    "url": "http://192.168.1.20:4569",
+    "username": "komahon",
+    "password": "PASTE-THE-PASSWORD",
+    "auth_mode": "basic",
+    "avif_proxy": true
+  },
+
+  "_backup": "A backup from Mihon (or TachiyomiSY, Komikku) to restore with the settings: the file's name when it lies next to this file on the Kobo, or its full path there (/mnt/onboard/ is the top folder of a Kobo). KomaHon then offers to install the extensions the backup uses.",
+  "backup": "mihon-backup.tachibk",
+
+  "_syncyomi": "Your SyncYomi server and API key, if you sync with Mihon.",
   "syncyomi": {
     "url": "https://sync.example.org",
     "api_key": "PASTE-YOUR-SYNCYOMI-API-KEY"
   },
+
+  "_trackers": "Access tokens of the trackers you use (anilist, mal, kitsu, mangaupdates, shikimori, bangumi). A backup made in Mihon with 'Include private settings' brings these along by itself, and logging in with your phone inside KomaHon needs none of this.",
   "trackers": {
     "anilist": { "token": "PASTE-ANILIST-ACCESS-TOKEN", "client_id": "12345" },
     "mal": { "token": "PASTE-MAL-ACCESS-TOKEN", "refresh_token": "PASTE-MAL-REFRESH-TOKEN", "client_id": "YOUR-MAL-CLIENT-ID" },
     "bangumi": "PASTE-BANGUMI-PERSONAL-ACCESS-TOKEN"
   },
-  "_suwayomi": "Your own Suwayomi server. Delete this block to use the KomaHon server.",
-  "suwayomi": {
-    "url": "http://192.168.1.10:4567",
-    "username": "",
-    "password": "",
-    "auth_mode": "basic"
-  },
+
+  "_prefs": "A few settings, if you like: reading direction (ltr, rtl, vertical, webtoon), chapters downloaded ahead, sync when KomaHon opens.",
   "prefs": {
     "reader_mode": "rtl",
     "download_ahead": 2,

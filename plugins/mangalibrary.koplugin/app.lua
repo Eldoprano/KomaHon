@@ -2113,7 +2113,26 @@ function App:home()
         return
     end
     self:showTab("library")
+    if self:offerSettingsFile() then return end
     UIManager:scheduleIn(1, function() self:autoSync("open") end)
+end
+
+--- A settings file copied to the device (configimport.lua CI.DEFAULT_PATHS:
+-- mangalibrary-config.json at the top of a Kobo) is offered when KomaHon
+-- opens: the import screen shows what it changes and asks before applying.
+-- Each file is offered once; Settings → Data and storage imports it later.
+-- Looked for once per start (a missing file is a slow question on FAT).
+function App:offerSettingsFile()
+    if self.settings_file_checked then return false end
+    self.settings_file_checked = true
+    local ok, CI = pcall(dofile, HERE .. "configimport.lua")
+    if not ok then return false end
+    local found, path, stamp = pcall(CI.newFile, self.settings)
+    if not found or not path then return false end
+    CI.markOffered(self.settings, stamp)
+    self:saveSettings()
+    self:open("backup", { mode = "import", path = path, auto = true })
+    return true
 end
 
 -- Leaving the manga UI (back on the root): go to KOReader's file browser.

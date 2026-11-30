@@ -35,9 +35,8 @@ KOReader runs, but nothing else has been tried yet.
 - **Or your own Suwayomi server**, set in **Settings → Suwayomi server**.
   There you also choose the extension repositories (Keiyoushi, for example)
   and can remove extensions; the KomaHon server is shared by everyone, so it
-  picks its repositories itself. The server setup is in
-  [komahon-backend](https://github.com/Eldoprano/komahon-backend); see also
-  [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md).
+  picks its repositories itself. One command starts such a server on a
+  computer at home: see [Your own server](#your-own-server).
 - **Browse** sources by language with Popular, Latest, Search and filters,
   search all of them at once, and **migrate** a manga to another source
   keeping read chapters, categories and trackers.
@@ -59,9 +58,11 @@ KOReader runs, but nothing else has been tried yet.
 - **SyncYomi sync** keeps KomaHon and Mihon in step: when KomaHon opens,
   after reading, and when Wi-Fi connects. Details:
   [SYNC.md](plugins/mangalibrary.koplugin/SYNC.md).
-- **Settings import**: your SyncYomi key, tracker logins and servers from a
-  settings file or a link, with a preview of what will change. Secrets are
-  never shown on screen.
+- **Settings import**: your server, SyncYomi key, tracker logins and a
+  Mihon backup from one settings file or a link, with a preview of what
+  will change. Secrets are never shown on screen. A file named
+  `mangalibrary-config.json` in the top folder of the Kobo is offered when
+  KomaHon opens.
 - **Offline first**: Wi-Fi is used only when something needs it, downloaded
   chapters open without a network, and the download queue waits for Wi-Fi.
 - **Library, Updates and History** as in Mihon, with categories, filters,
@@ -156,6 +157,43 @@ To leave, use **More → KOReader file browser**, then KOReader's menu
 `KomaHon-…-plugin.zip` from the release into KOReader's `plugins/` folder
 and restart KOReader. Open it from KOReader's top menu (search tab → **KomaHon**). Only
 the Kobo Glo has been tested.
+
+## Your own server
+
+KomaHon works out of the box with the KomaHon server, which everybody
+shares. If it is slow, blocked or gone, run your own on any computer that
+stays on (a home server, a Raspberry Pi, an old laptop, a VPS) with Docker:
+
+```sh
+git clone https://github.com/Eldoprano/komahon-backend
+cd komahon-backend/selfhost
+./setup.sh
+```
+
+It starts Suwayomi with the Keiyoushi extensions, prints the address and
+login for the Kobo, and writes `mangalibrary-config.json` with both.
+[komahon-backend](https://github.com/Eldoprano/komahon-backend#a-server-for-yourself)
+has the details and three prompts for a coding agent: set up the server,
+update it, and set up the Kobo. A plain Suwayomi-Server works as well; see
+[SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md).
+
+### One settings file for the Kobo
+
+Copy `mangalibrary-config.json` to the top folder of the Kobo and open
+KomaHon with Wi-Fi on. It shows what the file sets, asks before applying,
+then loads the server's sources. The file can hold:
+
+- `suwayomi`: your server's address and login (what `setup.sh` writes);
+- `backup`: the name of a Mihon backup lying next to the file. It is
+  restored with the same questions as **Restore backup**, including the
+  offer to install the extensions it uses;
+- `syncyomi` and `trackers`: your SyncYomi server and key, tracker tokens.
+
+[`tools/config-template.json`](tools/config-template.json) is an example
+with every block explained. Each file is offered once (again after you
+change it); **More → Data and storage → Import from a file on
+this device** imports it at any time. Delete the file from the Kobo
+afterwards: it holds your passwords.
 
 ## Tested on
 

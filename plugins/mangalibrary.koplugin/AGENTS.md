@@ -25,7 +25,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `removedsources.lua`, `mihonmap.lua` | The Lua sources KomaHon used to ship (MangaDex, WeebCentral, 34 catalog sources) are gone. Their names and Mihon id mapping stay, so library manga from them are kept, shown as "Source not available", migrated, and still go through backups and sync unchanged. |
 | `backup.lua`, `protobuf.lua`, `gzip.lua` | Mihon `.tachibk` format, library mapping, Mihon source ids. |
 | `sync.lua` | SyncYomi v1/v2 client and merge rules. |
-| `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
+| `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. A settings file at the top of the Kobo is offered when KomaHon opens; its `backup` names a Mihon backup restored with it. |
 | `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server (komahon-backend) returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
 | `sleepscreen.lua` | The "Sleep screen" setting: wraps KOReader's `Screensaver:setup` while KomaHon is in use (page, logo, name, text; NSFW manga never stay on screen). Images in `assets/`, built by `tools/make_sleep_assets.py`. |
 | `buildconfig.lua` | Build settings: the servers KomaHon uses out of the box (`suwayomi_url`, the KomaHon server; `log_url`; `login_url`). These public names are in git on purpose. For a build with other servers, put your values in the untracked `buildconfig.local.lua`, which wins. |
@@ -90,6 +90,9 @@ Environment variables the plugin reads:
   `login_url` in the build config (`http://127.0.0.1…` is allowed for tests).
 - `MANGA_LIBRARY_SUWAYOMI_URL`: the default Suwayomi server, wins over
   `suwayomi_url` in the build config (`none`: no default server).
+- `MANGA_LIBRARY_CONFIG_FILE`: where the settings file offered at start is
+  looked for, instead of `/mnt/onboard/mangalibrary-config.json`
+  (`App:offerSettingsFile`, `tools/manga-tests/settings_file.lua`).
 
 Live tests are not part of `run.py` and need network or servers. Read each
 file's header first: `sync_live.lua`, `suwayomi_live.lua`,

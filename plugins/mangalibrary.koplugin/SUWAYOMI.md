@@ -39,6 +39,13 @@ been tested offline.
 
 ## 1. Run the server (docker)
 
+The short way is `selfhost/setup.sh` in
+[komahon-backend](https://github.com/Eldoprano/komahon-backend#a-server-for-yourself):
+it starts Suwayomi with PostgreSQL, a gate with a login in front of it and the
+AVIF converter, generates the login, presets the Keiyoushi repository and writes a
+settings file that connects the Kobo (section 3 is then one file to copy). The rest
+of this section is a plain Suwayomi-Server by hand.
+
 A small VPS (1 vCPU, 1–2 GB RAM, about 3 GB disk) is enough. Java takes most of the memory.
 
 `docker-compose.yml`:
@@ -102,6 +109,10 @@ A VPN (Tailscale, WireGuard) with `http://100.x.y.z:4567` is also fine, because 
 encrypts the traffic.
 
 ## 3. Connect the Kobo
+
+With a settings file: put the server into `mangalibrary-config.json`
+(`tools/config-template.json` is the example), copy it to the top folder of the Kobo
+and open KomaHon; it asks before applying and loads the server's sources. By hand:
 
 Settings → Suwayomi server → Use your own server: enter the server URL, then the user name and password. These
 are stored in the plugin settings (`suwayomi = { url=, username=, password= }`).

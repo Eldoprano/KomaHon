@@ -2,7 +2,9 @@
 --
 -- Accepted input (bytes from a download or a local file):
 --   * our JSON settings file  {"mangalibrary_config": 1, ...}  (see README.md
---     and tools/config-template.json)
+--     and tools/config-template.json). Its "backup" names a Mihon backup on
+--     this device, restored together with the settings. A settings file at
+--     CI.DEFAULT_PATHS is offered when KomaHon opens (CI.newFile).
 --   * a Mihon / TachiyomiSY / Komikku backup (.tachibk, gzip or raw protobuf);
 --     the library is restored, and with "Include private settings" also the
 --     SyncYomi host/API key and tracker logins
@@ -27,6 +29,12 @@ CI.MAX_BYTES = 20 * 1024 * 1024        -- download / file size limit
 CI.MAX_JSON_BYTES = 1024 * 1024         -- our JSON format is a few KB
 CI.MAX_INFLATED = 160 * 1024 * 1024     -- decompressed .tachibk (zip-bomb guard)
 CI.DEFAULT_PATHS = { "/mnt/onboard/mangalibrary-config.json" }
+-- $MANGA_LIBRARY_CONFIG_FILE stands in for the default place (tests).
+function CI.defaultPaths()
+    local path = os.getenv("MANGA_LIBRARY_CONFIG_FILE")
+    if path and path ~= "" then return { path } end
+    return CI.DEFAULT_PATHS
+end
 CI.MASK = "••••"
 
 -- Mihon tracker ids (BaseTracker(<id>L, ...) in Mihon's data/track/*/*.kt,
@@ -226,7 +234,8 @@ function CI.sanitize(doc)
     local function warn(s) warnings[#warnings + 1] = s end
     local config = {}
     local known = { mangalibrary_config = true, exported_at = true, exported_by = true, syncyomi = true,
-        trackers = true, extension_repos = true, suwayomi = true, enabled_sources = true, prefs = true }
+        trackers = true, extension_repos = true, suwayomi = true, enabled_sources = true, prefs = true,
+        backup = true }
     for _, k in ipairs(sorted_keys(doc)) do
         if not known[k] and not (type(k) == "string" and k:sub(1, 1) == "_") then
             warn("Ignored unknown setting: " .. tostring(k))
@@ -300,6 +309,12 @@ function CI.sanitize(doc)
                 config.suwayomi = cfg
             end
         end
+    end
+
+    -- A Mihon backup on this device, restored with the settings (CI.prepare).
+    if doc.backup ~= nil and doc.backup ~= "" then
+        config.backup = text(doc.backup, 1024)
+        if not config.backup then warn("backup: expected the path of a Mihon backup file on this device") end
     end
 
     if doc.prefs ~= nil then
@@ -596,16 +611,61 @@ function CI.load(http, source)
     return parsed
 end
 
+-- The Mihon backup a settings file names ("backup": a path on this device,
+-- or a file name next to the settings file): its library is restored with
+-- the settings, and its SyncYomi and tracker logins fill in what the
+-- settings file leaves out. A file that cannot be used becomes a note; the
+-- settings are imported all the same.
+local function attach_backup(parsed, source)
+    local path = parsed.config.backup
+    parsed.config.backup = nil
+    if not path then return end
+    local function note(s) parsed.warnings[#parsed.warnings + 1] = s end
+    if path:sub(1, 1) ~= "/" then
+        local dir = source.path and source.path:match("^(.*)/[^/]*$")
+        if not dir then return note("Backup not restored: give the full path of the file on this device") end
+        path = dir .. "/" .. path
+    end
+    local ok, got = pcall(function()
+        local b = CI.parse(CI.readFile(path))
+        if b.kind ~= "backup" then error(path .. " is not a Mihon backup", 0) end
+        return b
+    end)
+    if not ok then return note("Backup not restored: " .. tostring(got)) end
+    parsed.backup, parsed.backup_path, parsed.info = got.backup, path, got.info
+    local c, b = parsed.config, got.config or {}
+    if b.syncyomi and not c.syncyomi then c.syncyomi = b.syncyomi end
+    for id, creds in pairs(b.trackers or {}) do
+        c.trackers = c.trackers or {}
+        if not c.trackers[id] then c.trackers[id] = creds end
+    end
+    for _, w in ipairs(got.warnings or {}) do
+        -- Its extension repositories are offered after the restore instead.
+        if not w:find("extension repositor", 1, true) then note(w) end
+    end
+end
+
 --- Everything up to the confirmation, suitable for a background job (the
 -- result crosses a process boundary: plain tables only, no raw backup).
 -- opts.resolve_source / opts.suwayomi_fallback as for Backup.toLibrary.
 function CI.prepare(http, source, opts)
     opts = opts or {}
     local parsed = CI.load(http, source)
+    if parsed.kind == "config" then attach_backup(parsed, source) end
     if parsed.backup then
         local Backup = load_backup_module()
+        if parsed.backup_path then
+            -- As a restore from the file does: the repositories Mihon used,
+            -- offered to the reader's Suwayomi server afterwards.
+            parsed.extension_stores = {}
+            for _, st in ipairs(Backup.preferences(parsed.backup).extension_stores or {}) do
+                if type(st.indexUrl) == "string" and st.indexUrl ~= "" then
+                    parsed.extension_stores[#parsed.extension_stores + 1] = { url = st.indexUrl, name = st.name }
+                end
+            end
+        end
         local converted = Backup.toLibrary(parsed.backup, { resolve_source = opts.resolve_source,
-            suwayomi_fallback = opts.suwayomi_fallback,
+            suwayomi_fallback = opts.suwayomi_fallback or (parsed.config or {}).suwayomi ~= nil,
             -- As a restore does: manga from sources this device lacks stay
             -- (as "mihon:<id>") so they can be migrated later.
             keep_unresolved = true })
@@ -817,7 +877,7 @@ function CI.findFiles(dirs)
         local kind = name:match("%.json$") and "settings" or name:match("%.txt$") and "link" or "backup"
         files[#files + 1] = { path = path, name = name, time = attr.modification or 0, size = attr.size or 0, kind = kind }
     end
-    for _, p in ipairs(CI.DEFAULT_PATHS) do add(p, p:match("([^/]+)$")) end
+    for _, p in ipairs(CI.defaultPaths()) do add(p, p:match("([^/]+)$")) end
     for _, dir in ipairs(dirs or {}) do
         if dir and lfs.attributes(dir, "mode") == "directory" then
             for name in lfs.dir(dir) do
@@ -831,6 +891,25 @@ function CI.findFiles(dirs)
     end
     table.sort(files, function(a, b) return a.time > b.time end)
     return files
+end
+
+--- The settings file at a default place that KomaHon has not offered yet:
+-- path, stamp (pass the stamp to CI.markOffered). A file is offered once;
+-- changing it (another time or size) offers it again.
+function CI.newFile(settings)
+    local lfs = require("libs/libkoreader-lfs")
+    for _, path in ipairs(CI.defaultPaths()) do
+        local attr = lfs.attributes(path)
+        if attr and attr.mode == "file" then
+            local stamp = path .. "|" .. tostring(attr.modification or 0) .. "|" .. tostring(attr.size or 0)
+            if settings:readSetting("config_file_offered") == stamp then return nil end
+            return path, stamp
+        end
+    end
+end
+
+function CI.markOffered(settings, stamp)
+    settings:saveSetting("config_file_offered", stamp)
 end
 
 CI.SECRET_FIELDS = SECRET_FIELDS
