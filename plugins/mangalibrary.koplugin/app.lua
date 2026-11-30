@@ -2225,8 +2225,10 @@ function App:message(text, timeout)
     if #list > 20 then table.remove(list, 1) end
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
 end
+-- A short note that goes away by itself. It never takes a tap for itself
+-- (`toast`): a tap while it shows closes it and reaches what is under it.
 function App:toast(text)
-    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false })
+    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false, toast = true })
 end
 function App:confirm(text, ok_text, ok_cb, cancel_cb)
     UIManager:show(ConfirmBox:new{ text = text, ok_text = ok_text or "OK",
