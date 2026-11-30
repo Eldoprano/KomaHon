@@ -13,10 +13,6 @@ Mihon extensions work through a self-hosted Suwayomi server.
 Built on and tested with a Kobo Glo (N613, e-ink). It should run anywhere
 KOReader runs, but nothing else has been tried yet.
 
-Rendered headlessly from the real app at the Kobo Glo's 758x1024, in
-grayscale like its screen
-([`scenario_readme.lua`](tools/manga-tests/scenario_readme.lua)).
-
 | | | | |
 |---|---|---|---|
 | ![Library](plugins/mangalibrary.koplugin/docs/screenshots/01-library.png) | ![Manga page](plugins/mangalibrary.koplugin/docs/screenshots/02-manga.png) | ![Updates](plugins/mangalibrary.koplugin/docs/screenshots/03-updates.png) | ![Extensions](plugins/mangalibrary.koplugin/docs/screenshots/04-browse-ext.png) |
@@ -80,99 +76,70 @@ grayscale like its screen
 
 ## Install on a Kobo
 
-KomaHon runs inside KOReader, and the Kobo opens it through
-[NickelMenu](https://github.com/pgaskin/NickelMenu). The steps below install
-whichever of the three is missing. Tested on a Kobo Glo (N613, firmware 4.x).
+KomaHon needs two free programs on the Kobo, and the steps below install
+them too if they are missing:
+
+- [KOReader](https://koreader.rocks), an open-source reading app for
+  e-readers. KomaHon runs inside it.
+- [NickelMenu](https://github.com/pgaskin/NickelMenu), which adds a menu to
+  the Kobo's home screen. KomaHon's entry goes there.
+
+Your books and the Kobo's own reading app stay as they are. Tested on a Kobo
+Glo (N613, firmware 4.x).
 
 ### The easy way: let an agent do it
 
 1. Charge the Kobo, plug it into your computer and tap **Connect** on its
    screen.
 2. Open a coding agent that can run commands on your computer (Claude Code,
-   for example) and paste the prompt below.
+   for example) and paste:
+
+   ```text
+   Install KomaHon on my Kobo. Follow the "Install on a Kobo" section of
+   https://github.com/Eldoprano/KomaHon (it also installs KOReader and
+   NickelMenu if they are missing). If the Kobo isn't connected by USB yet,
+   tell me how to connect it and wait. Back up its .adds folder and
+   .kobo/Kobo/Kobo eReader.conf first, delete nothing else, and ask me
+   before doing anything the README doesn't say.
+   ```
+
 3. When it is done, eject the Kobo and unplug it. Then go to
    [Open KomaHon](#open-komahon).
-
-<details>
-<summary><b>Prompt to copy</b></summary>
-
-```text
-Install KomaHon on my Kobo e-reader. It is plugged in by USB and mounted as
-the KOBOeReader drive. KomaHon is a manga plugin for KOReader:
-https://github.com/Eldoprano/KomaHon (default branch). Its install notes are
-in README.md, section "Install on a Kobo".
-
-Work carefully; this is my device and my books are on it.
-1. Find the mounted Kobo (a folder with a .kobo directory). Read
-   .kobo/version and tell me the model and firmware. Stop and ask if it is
-   not a Kobo, or if the firmware is 5.x.
-2. Back up .kobo/Kobo/Kobo eReader.conf and the whole .adds folder (if it
-   exists) to a dated folder on this computer. Tell me where.
-3. Get KomaHon: clone the repository above, or use it if I already have it.
-4. KOReader: if .adds/koreader/koreader.sh exists, keep it. Otherwise download
-   the latest KOReader release for Kobo from
-   https://github.com/koreader/koreader/releases (the koreader-kobo zip) and
-   extract it into .adds/ so that .adds/koreader/koreader.sh exists.
-5. NickelMenu: if .adds/nm exists, it is installed. Otherwise download
-   KoboRoot.tgz from the latest release at
-   https://github.com/pgaskin/NickelMenu/releases and copy it to
-   .kobo/KoboRoot.tgz. Do not add a separate KOReader menu entry: the
-   KomaHon entry starts KOReader, and KOReader's file browser is inside
-   KomaHon (More → KOReader file browser).
-6. In .kobo/Kobo/Kobo eReader.conf, make sure the [FeatureSettings] section
-   has this line (add it if missing; if an ExcludeSyncFolders line already
-   exists, show it to me and ask before changing it):
-   ExcludeSyncFolders=(\\.(?!kobo|adobe).+|([^.][^/]*/)+\\..+)
-7. Copy plugins/mangalibrary.koplugin from the repository to
-   .adds/koreader/plugins/mangalibrary.koplugin on the Kobo, replacing an
-   older copy if there is one. Keep .adds/koreader/settings as it is.
-8. Copy plugins/mangalibrary.koplugin/kobo/nickelmenu to .adds/nm/manga-library.
-9. Run sync, then tell me to eject the Kobo. Do not delete anything else on
-   the device. Finish with a short list of what you installed or changed.
-```
-
-</details>
 
 ### By hand
 
 1. **Connect the Kobo.** Charge it, plug it in by USB and tap **Connect** on
    its screen. Turn on hidden files in your file manager (`Ctrl+H` on Linux,
    `Cmd+Shift+.` on a Mac): the folders below start with a dot.
-2. **Back up** `.kobo/Kobo/Kobo eReader.conf` and the `.adds` folder, if there
-   is one, to your computer.
-3. **Get KomaHon.** On the
-   [repository page](https://github.com/Eldoprano/KomaHon), use
-   **Code → Download ZIP** and unzip it.
-4. **Install KOReader** (skip this if `.adds/koreader/` already exists).
-   Download the `koreader-kobo` zip from
-   [KOReader's releases](https://github.com/koreader/koreader/releases) and
-   extract it into `.adds/` on the Kobo, so that you get
-   `.adds/koreader/koreader.sh`.
-5. **Install NickelMenu** (skip this if `.adds/nm/` already exists). Download
-   `KoboRoot.tgz` from
-   [NickelMenu's releases](https://github.com/pgaskin/NickelMenu/releases) and
-   put it in `.kobo/` on the Kobo. No separate KOReader entry is needed:
-   KomaHon starts KOReader, and KOReader's file browser is inside KomaHon
-   (**More → KOReader file browser**).
-
-6. **Keep the Kobo from listing KOReader's files as books.** Open
-   `.kobo/Kobo/Kobo eReader.conf` in a plain-text editor. Under
-   `[FeatureSettings]` (add that line at the end if it is missing), add:
+2. **Check the firmware and back up.** The third value in `.kobo/version`
+   (commas between values) is the firmware version, like `4.38.21908`. If
+   it starts with 5, stop here: KomaHon has only been tried on 4.x. Copy
+   `.kobo/Kobo/Kobo eReader.conf` and the `.adds` folder, if there is one,
+   to your computer.
+3. **Download** from the [latest release](https://github.com/Eldoprano/KomaHon/releases/latest):
+   - `KomaHon-…-kobo-full.zip` if the Kobo has no `.adds/koreader/` folder
+     yet. It holds KOReader, NickelMenu and KomaHon.
+   - `KomaHon-…-kobo-update.zip` if KOReader and NickelMenu are already
+     there.
+4. **Unzip it onto the Kobo**, at the top of the drive. Its `.adds` and
+   `.kobo` folders merge with the ones already there; let it replace files
+   when asked.
+5. **Keep the Kobo from listing KOReader's files as books** (full zip only).
+   Open `.kobo/Kobo/Kobo eReader.conf` in a plain-text editor. Under
+   `[FeatureSettings]` (add that line at the end if it is missing), add the
+   line below. If an `ExcludeSyncFolders` line is already there, leave it
+   as it is instead.
 
    ```ini
    ExcludeSyncFolders=(\\.(?!kobo|adobe).+|([^.][^/]*/)+\\..+)
    ```
 
-7. **Copy the plugin.** From the unzipped KomaHon folder, copy
-   `plugins/mangalibrary.koplugin` to `.adds/koreader/plugins/` on the Kobo.
-8. **Add the menu entry.** Copy `plugins/mangalibrary.koplugin/kobo/nickelmenu`
-   to `.adds/nm/` on the Kobo and rename the copy to `manga-library`.
-9. **Eject and unplug.** If you installed NickelMenu, the Kobo installs it
+6. **Eject and unplug.** After the full zip, the Kobo installs NickelMenu
    and restarts by itself; leave it alone until it is back on the home
    screen.
 
-To update KomaHon later, repeat steps 1, 3, 7 and 8. Your library and
-settings stay on the Kobo.
+To update KomaHon later, unzip the newest `kobo-update.zip` the same way.
+Your library and settings stay on the Kobo.
 
 ### Open KomaHon
 
@@ -187,9 +154,9 @@ settings stay on the Kobo.
 To leave, use **More → KOReader file browser**, then KOReader's menu
 (**☰ → Exit**) to get back to the Kobo's home screen.
 
-**Other KOReader devices** (Kindle, PocketBook, Android): copy
-`plugins/mangalibrary.koplugin` into KOReader's `plugins/` folder and restart
-KOReader. Open it from KOReader's top menu (search tab → **KomaHon**). Only
+**Other KOReader devices** (Kindle, PocketBook, Android): unzip
+`KomaHon-…-plugin.zip` from the release into KOReader's `plugins/` folder
+and restart KOReader. Open it from KOReader's top menu (search tab → **KomaHon**). Only
 the Kobo Glo has been tested.
 
 ## Tested on
