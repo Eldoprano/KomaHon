@@ -107,7 +107,8 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
   `scenario_readme.lua` (README shots with real covers),
   `scenario_sleep.lua` (each sleep screen choice and the NSFW override),
   `scenario_open.lua` (the "Opening chapter" card, the page browser grid,
-  the Extensions tab and the Extension repos page).
+  the Extensions tab and the Extension repos page),
+  `scenario_storage.lua` (Downloads and storage with a device and an SD card).
 - `shot.lua` clears `settings/mangalibrary.lua`,
   `settings/mangalibrary-chapters/` and `settings/mangalibrary-library/` in
   the runtime directory and uses `/tmp/mangalibrary-shot`. If another agent

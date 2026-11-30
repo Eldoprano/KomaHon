@@ -3,6 +3,7 @@
 -- filters, Suwayomi, repositories, trackers, backup & sync.
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
+local Storage = dofile(HERE .. "../storage.lua")
 local S = Kit.S
 
 local Options = Kit.Screen:extend{ name = "mangalibrary_options", swipe_back = true }
@@ -264,14 +265,8 @@ KINDS.settings = function(self, app)
         toggle(app, "color_covers", "Colour covers",
             "For colour screens. Off: saved covers are grayscale and smaller. Applies to newly saved covers.",
             function() app:applyColorCovers() end),
-        action("Download folder", app:downloadDir(), function()
-            app:input("Download folder (absolute path)", app:downloadDir(), function(path)
-                if path:sub(1, 1) ~= "/" or path == "/" or path:find("/%.%./") then
-                    return app:message("Choose an absolute path to a dedicated manga folder.")
-                end
-                app.settings:saveSetting("download_dir", path); app:saveSettings(); self:refresh()
-            end)
-        end, "folder"),
+        page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
+            "storage", "folder"),
         header("Library"),
         page(app, "Library updates", (app:pref("update_on_open") and "Automatic" or "Manual") ..
             (app:pref("auto_download_new") and " · downloads new chapters" or ""), "library_updates", "refresh"),
@@ -575,6 +570,46 @@ KINDS.trackers = function(self, app)
     return "Tracking", rows
 end
 
+-- Where new downloads go, with the free space of each place.
+KINDS.storage = function(self, app)
+    local current = app:downloadDir():gsub("/+$", "")
+    local volumes = Storage.volumes()
+    local here = Storage.volumeOf(volumes, current)
+    local function set_folder(path)
+        if path == current then return end
+        app.settings:saveSetting("download_dir", path); app:saveSettings()
+        app:message("New downloads go to " .. path .. ".\nChapters already downloaded stay where they are and still open.")
+        self:refresh()
+    end
+    local rows = { header("Save new downloads to") }
+    for _, v in ipairs(volumes) do
+        local on_it = here == v
+        rows[#rows + 1] = {
+            title = v.label,
+            subtitle = Storage.freeText(v) .. " · " .. (on_it and current or v.folder),
+            radio = function() return on_it end,
+            cb = function() if not on_it then set_folder(v.folder) end end,
+        }
+    end
+    if #volumes < 2 and #Storage.candidates() > 1 then
+        rows[#rows + 1] = { title = "No SD card found", subtitle = "Insert one and come back to save downloads on it" }
+    end
+    rows[#rows + 1] = action("Other folder…", here and "Any folder, by its full path" or current, function()
+        app:input("Download folder (absolute path)", current, function(path)
+            path = path:match("^%s*(.-)%s*$"):gsub("/+$", "")
+            if path:sub(1, 1) ~= "/" or path == "" or path:find("/%.%./") or path:find("/%.%.$") then
+                return app:message("Choose an absolute path to a dedicated manga folder.")
+            end
+            set_folder(path)
+        end)
+    end, "folder")
+    if not here then
+        rows[#rows + 1] = header("Free space")
+        rows[#rows + 1] = { title = current, subtitle = Storage.freeText(Storage.space(current)) }
+    end
+    return "Downloads and storage", rows
+end
+
 KINDS.data = function(self, app)
     local sync_cfg = app.settings:readSetting("syncyomi") or {}
     local last = app.settings:readSetting("last_sync")
@@ -600,6 +635,8 @@ KINDS.data = function(self, app)
                 "Export", function() app:open("backup", { mode = "export_config" }) end)
         end, "storage"),
         header("Storage"),
+        page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
+            "storage", "folder"),
         action("Clear cover cache", nil, function()
             app:confirm("Delete cached cover images? Library covers download again when shown.", "Clear", function()
                 local lfs = require("libs/libkoreader-lfs")
