@@ -130,4 +130,71 @@ function Zip.write(path, entries, progress, guard)
     if not success then error(err, 0) end
     assert(closed, close_err)
 end
+
+-- An archive that grows in place: reading online shows the pages downloaded
+-- so far, and writing all of them again for each new one took seconds on a
+-- Kobo. `state` is what the last call returned (nil: start a new file).
+-- `entries` maps a slot number to { path, name, max_bytes }: a new slot, or
+-- a new content for one (the old bytes stay in the file, unlisted). The
+-- directory lists the slots in ascending order. New data goes where the old
+-- directory was, so a reader that has the file open keeps reading the
+-- entries it knows from where they are.
+function Zip.append(path, state, entries)
+    local output = assert(io.open(path, state and "r+b" or "wb"))
+    local new = { slots = {}, data_end = state and state.data_end or 0 }
+    for slot, header in pairs(state and state.slots or {}) do new.slots[slot] = header end
+    local position = new.data_end
+    local function write(data)
+        assert(output:write(data))
+        position = position + #data
+        assert(position < 4294967295, "Archive exceeds ZIP32 limit")
+    end
+    local success, err = pcall(function()
+        assert(output:seek("set", position))
+        local order = {}
+        for slot in pairs(entries) do order[#order + 1] = slot end
+        table.sort(order)
+        for _, slot in ipairs(order) do
+            local entry = entries[slot]
+            local name = entry.name
+            assert(type(name) == "string" and #name <= 65535 and not name:find("[/\\%z]"), "Unsafe ZIP entry name")
+            local size, crc = Zip.fingerprint(entry.path, entry.max_bytes)
+            assert(size < 4294967295, "ZIP entry exceeds ZIP32 limit")
+            local offset = position
+            local common = le(0, 2) .. le(0, 2) .. le(0, 2) .. le(33, 2)
+                .. le(crc, 4) .. le(size, 4) .. le(size, 4) .. le(#name, 2)
+            write("PK\003\004" .. le(20, 2) .. common .. le(0, 2) .. name)
+            local input = assert(io.open(entry.path, "rb"))
+            local copied = 0
+            local copy_ok, copy_err = pcall(function()
+                while true do
+                    local data = input:read(65536)
+                    if not data then break end
+                    copied = copied + #data
+                    assert(copied <= size, "Page changed while packaging")
+                    write(data)
+                end
+            end)
+            input:close()
+            if not copy_ok then error(copy_err, 0) end
+            assert(copied == size, "Page changed while packaging")
+            new.slots[slot] = "PK\001\002" .. le(20, 2) .. le(20, 2) .. common
+                .. le(0, 2) .. le(0, 2) .. le(0, 2) .. le(0, 2) .. le(0, 4)
+                .. le(offset, 4) .. name
+        end
+        new.data_end = position
+        local slots = {}
+        for slot in pairs(new.slots) do slots[#slots + 1] = slot end
+        table.sort(slots)
+        assert(#slots > 0 and #slots <= 65535, "Unsupported number of ZIP entries")
+        for _, slot in ipairs(slots) do write(new.slots[slot]) end
+        write("PK\005\006" .. le(0, 2) .. le(0, 2) .. le(#slots, 2)
+            .. le(#slots, 2) .. le(position - new.data_end, 4) .. le(new.data_end, 4) .. le(0, 2))
+        assert(output:flush())
+    end)
+    local closed, close_err = output:close()
+    if not success then error(err, 0) end
+    assert(closed, close_err)
+    return new
+end
 return Zip

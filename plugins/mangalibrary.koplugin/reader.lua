@@ -70,10 +70,83 @@ function Reader.memberPage(path, member)
     return result
 end
 
+-- Double tap: twice the width of the screen around the tap, and back.
+-- KOReader's own toggle first looks for the text block under the finger
+-- (a 300 dpi rendering of the page and a layout analysis, about 3 s on a
+-- Kobo the first time on each page); a manga page has no such blocks, and
+-- the zoom it falls back to is this one.
+Reader.ZOOM = 2
+function Reader.toggleZoom(ui, ges, fit)
+    local zooming = ui.zooming
+    if zooming.zoom_mode == "free" then
+        ui:handleEvent(require("ui/event"):new("SetZoomMode", fit or "page"))
+        return
+    end
+    local page_size = ui.document:getNativePageDimensions(zooming.current_page)
+    local dimen = zooming.dimen or ui.dimen
+    local before = zooming.zoom
+    local zoom = Reader.ZOOM * dimen.w / page_size.w
+    zooming.orig_zoom = before
+    zooming.zoom = zoom
+    ui:handleEvent(require("ui/event"):new("SetZoomMode", "free"))
+    if ges and ges.pos and before and before > 0 then
+        ui.view:SetZoomCenter(ges.pos.x * zoom / before, ges.pos.y * zoom / before)
+    end
+end
+
+-- A page drawn while memory is short can come out blank: MuPDF cannot
+-- allocate the image, says so on stderr and leaves the page white. Free
+-- memory before drawing when little is left, and draw a page that came out
+-- all white once more after freeing the caches.
+Reader.RENDER_LOW_MB = 24
+local function all_white(bb)
+    local w, h = bb:getWidth(), bb:getHeight()
+    if w < 8 or h < 8 then return false end
+    for iy = 1, 15 do
+        local y = math.floor(h * iy / 16)
+        for ix = 1, 11 do
+            if bb:getPixel(math.floor(w * ix / 12), y):getColor8().a ~= 0xFF then return false end
+        end
+    end
+    return true
+end
+Reader.allWhite = all_white
+function Reader.guardRendering(document)
+    if not document or document._mangalibrary_render_guard then return end
+    document._mangalibrary_render_guard = true
+    local Memory = dofile(debug.getinfo(1, "S").source:sub(2):match("(.*/)") .. "memory.lua")
+    local logger = require("logger")
+    local render = document.renderPage
+    local blank = {} -- pages that are white after a second try: really white
+    local last_free = 0
+    document.renderPage = function(self, pageno, ...)
+        if Memory.low(Reader.RENDER_LOW_MB) and os.time() - last_free >= 5 then
+            last_free = os.time()
+            Memory.log("low before drawing page " .. tostring(pageno))
+            Memory.free(true)
+        end
+        local tile = render(self, pageno, ...)
+        if tile and tile.bb and not blank[pageno] then
+            local ok, white = pcall(all_white, tile.bb)
+            if ok and white then
+                logger.warn("mangalibrary: page", pageno, "came out blank; freeing memory and drawing it again")
+                Memory.log("blank page " .. tostring(pageno))
+                tile = nil
+                Memory.free(true) -- also drops the blank tile from the cache
+                tile = render(self, pageno, ...)
+                local ok2, white2 = pcall(function() return tile and tile.bb and all_white(tile.bb) end)
+                if ok2 and white2 then blank[pageno] = true end
+            end
+        end
+        return tile
+    end
+end
+
 function Reader.configure(ui, page, opts)
     assert(ui and ui.zooming and ui.paging and ui.menu,
         "KOReader reader is not ready")
     opts = opts or {}
+    Reader.guardRendering(ui.document)
     local UIManager = require("ui/uimanager")
     local Event = require("ui/event")
     local time = require("ui/time")
@@ -123,7 +196,7 @@ function Reader.configure(ui, page, opts)
                 "double_tap_top_left_corner", "double_tap_top_right_corner",
                 "double_tap_bottom_left_corner", "double_tap_bottom_right_corner" },
             handler = function(gesture)
-                ui.zooming:onToggleFreeZoom(nil, gesture)
+                Reader.toggleZoom(ui, gesture, opts.fit)
                 return true
             end,
         }
