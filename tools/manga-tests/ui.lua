@@ -380,6 +380,42 @@ do
     app.library[key] = nil
     app:save(); app:flush()
 end
+-- Setting categories for several manga leaves alone the ones only some of
+-- them are in.
+do
+    local saved_cats = {}
+    for i, c in ipairs(app.categories) do saved_cats[i] = c end
+    for i = #app.categories, 1, -1 do app.categories[i] = nil end
+    for i, c in ipairs({ "Action", "Paused", "Shared" }) do app.categories[i] = c end
+    local function fav(id, cats)
+        local e = { source = "mangadex", favorite = true, manga = { id = id, title = id }, categories = cats, read = {} }
+        app.library["mangadex:" .. id] = e
+        return e
+    end
+    local a, b, c = fav("cat-a", { "Paused", "Shared" }), fav("cat-b", { "Shared" }), fav("cat-c", { "Shared" })
+    app:flush()
+    app:open("categories", { assign = { a, b, c } })
+    local scr = app:top()
+    check(scr.checked.Shared == true and scr.checked.Paused == "some" and scr.checked.Action == false,
+        "all / some / none are told apart")
+    scr.checked.Action = true -- the reader ticks one category to add
+    scr:apply()
+    check(table.concat(a.categories, ",") == "Action,Paused,Shared", "a manga keeps the category only it was in: "
+        .. table.concat(a.categories, ","))
+    check(table.concat(b.categories, ",") == "Action,Shared" and table.concat(c.categories, ",") == "Action,Shared",
+        "the others get the new one and nothing else")
+    check(not app.dirty_all, "only those manga are saved")
+    app:open("categories", { assign = { a, b, c } })
+    scr = app:top()
+    scr.checked.Paused = true; scr.checked.Shared = false
+    scr:apply()
+    check(table.concat(b.categories, ",") == "Action,Paused" and table.concat(a.categories, ",") == "Action,Paused",
+        "ticking a mixed category adds it to all, unticking removes from all")
+    app.library["mangadex:cat-a"], app.library["mangadex:cat-b"], app.library["mangadex:cat-c"] = nil, nil, nil
+    for i = #app.categories, 1, -1 do app.categories[i] = nil end
+    for i, name in ipairs(saved_cats) do app.categories[i] = name end
+    app:save(); app:flush()
+end
 -- A library update that found new chapters still says how many manga failed.
 do
     local UIManager = require("ui/uimanager")

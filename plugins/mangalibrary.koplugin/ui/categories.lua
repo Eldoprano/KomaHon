@@ -8,16 +8,19 @@ local Categories = Kit.Screen:extend{ name = "mangalibrary_categories", swipe_ba
 function Categories:setup()
     self.page = 1
     if self.assign then
-        -- Checked state: in all selected manga.
+        -- true: every selected manga has it; false: none has it;
+        -- "some": only some have it. "some" is left as it is on OK, so
+        -- adding a category to several manga does not take away the ones
+        -- only a few of them were in.
         self.checked = {}
         for _, name in ipairs(self.app.categories) do
-            local all = true
+            local with = 0
             for _, entry in ipairs(self.assign) do
-                local has = false
-                for _, c in ipairs(entry.categories or {}) do if c == name then has = true end end
-                if not has then all = false end
+                for _, c in ipairs(entry.categories or {}) do
+                    if c == name then with = with + 1; break end
+                end
             end
-            self.checked[name] = all
+            self.checked[name] = (with == #self.assign and #self.assign > 0) and true or (with > 0 and "some" or false)
         end
     end
 end
@@ -45,9 +48,14 @@ function Categories:build()
         local name = cats[i]
         local ry = y + (i - first) * row_h
         if assigning then
-            self:icon(self.checked[name] and "checkbox" or "checkbox_blank", m.pad, ry + math.floor((row_h - S(26)) / 2), S(26))
+            local state = self.checked[name]
+            self:icon(state == true and "checkbox" or (state == "some" and "checkbox_excluded" or "checkbox_blank"), m.pad, ry + math.floor((row_h - S(26)) / 2), S(26))
             self:text(name, m.pad * 2 + S(26), ry, m.w - 3 * m.pad - S(26), { size = 16, h = row_h })
-            self:hit(0, ry, m.w, row_h, function() self.checked[name] = not self.checked[name]; self:refresh() end)
+            self:hit(0, ry, m.w, row_h, function()
+                -- some -> all -> none
+                self.checked[name] = self.checked[name] ~= true
+                self:refresh()
+            end)
         else
             self:icon("label", m.pad, ry + math.floor((row_h - S(24)) / 2), S(24))
             local count = #app:favorites(name)
@@ -79,14 +87,16 @@ end
 
 function Categories:apply()
     for _, entry in ipairs(self.assign) do
+        local had = {}
+        for _, c in ipairs(entry.categories or {}) do had[c] = true end
         local list = {}
         for _, name in ipairs(self.app.categories) do
-            if self.checked[name] then list[#list + 1] = name end
+            local state = self.checked[name]
+            if state == true or (state == "some" and had[name]) then list[#list + 1] = name end
         end
         entry.categories = list
-        if not entry.favorite then self.app:setFavorite(entry, true) end
+        if not entry.favorite then self.app:setFavorite(entry, true) else self.app:save(entry) end
     end
-    self.app:save()
     if self.on_done then self.on_done() end
     self.app:pop()
 end
@@ -101,7 +111,7 @@ function Categories:create()
         end
         app.categories[#app.categories + 1] = name
         if self.checked then self.checked[name] = true end
-        app:save()
+        app:saveSettings()
         self:refresh()
     end)
 end
@@ -109,7 +119,7 @@ end
 function Categories:move(i, d)
     local cats = self.app.categories
     cats[i], cats[i + d] = cats[i + d], cats[i]
-    self.app:save()
+    self.app:saveSettings()
     self:refresh()
 end
 
