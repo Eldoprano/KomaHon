@@ -101,12 +101,26 @@ check(saved.entry.mihon.chapter_meta.c1.fp == "x1" and saved.entry.mihon.history
 check(saved.entry.chapters == nil and read_file(chapter_path("mangadex:m1")) == before_chapters,
     "the chapter file was not touched")
 check(rawget(e1.mihon, "chapter_meta") == nil, "dropped from memory again after the write")
-local stamp = lfs.attributes(entry_path("mangadex:m5"), "modification")
-local text5 = read_file(entry_path("mangadex:m5"))
 app:save() -- unknown change: every manga is looked at
 app:flush()
-check(read_file(entry_path("mangadex:m5")) == text5, "an unchanged manga's file is the same")
 check(old_load(entry_path("mangadex:m7")).entry.mihon.chapter_meta.c2.fp == "x2", "a save of everything loses nothing")
+-- The same content gives the same text, however the tables were filled:
+-- a second look at everything writes no file.
+local text5, inode5 = read_file(entry_path("mangadex:m5")), lfs.attributes(entry_path("mangadex:m5"), "ino")
+local e5 = app.library["mangadex:m5"]
+check(e5.mihon.history.c1 ~= nil, "(its Mihon data was read and dropped in between)")
+e5.read.zz = true; e5.read.zz = nil -- a table touched, with the same content
+app:save()
+app:flush()
+check(read_file(entry_path("mangadex:m5")) == text5 and lfs.attributes(entry_path("mangadex:m5"), "ino") == inode5,
+    "an unchanged manga is not written again")
+do
+    local a, b = { x = 1, y = { 3, 2, 1 }, [1] = "one", [10] = true }, {}
+    b[10] = true; b.y = { 3, 2, 1 }; b[1] = "one"; b.x = 1
+    check(Store.dump(a) == Store.dump(b), "the text does not depend on the order of filling")
+    local back = assert(loadstring("return " .. Store.dump({ s = "a\"b\nc", n = 1700000000, f = 0.5, t = { false } })))()
+    check(back.s == "a\"b\nc" and back.n == 1700000000 and back.f == 0.5 and back.t[1] == false, "and reads back as it was")
+end
 
 -- A change inside the large data (a sync's bookkeeping) is saved.
 e1.mihon.chapter_meta.c9 = { fp = "new" }
@@ -116,6 +130,25 @@ app:flush()
 saved = old_load(entry_path("mangadex:m1"))
 check(saved.entry.mihon.chapter_meta.c9.fp == "new" and saved.entry.mihon.chapter_meta.c1.fp == "x1"
     and saved.entry.mihon.fp == "changed", "changed Mihon data is written, with what was there")
+
+-- The manga's file cannot be read when a change is to be saved (a card
+-- error): it is not overwritten with less than it holds, and the save is
+-- tried again.
+do
+    local e8 = app.library["mangadex:m8"]
+    local path = entry_path("mangadex:m8")
+    local good = read_file(path)
+    local f = assert(io.open(path, "wb")); f:write("return { key = "); f:close() -- cut off
+    app:markRead(e8, { "c5" }, true)
+    app:flush()
+    check(read_file(path) == "return { key = " and app.unsaved_keys and app.unsaved_keys["mangadex:m8"],
+        "an unreadable file is left alone and the save is pending")
+    f = assert(io.open(path, "wb")); f:write(good); f:close()
+    app:flush()
+    local back = old_load(path)
+    check(back.entry.read.c5 == true and back.entry.mihon.chapter_meta.c1.fp == "x1" and not app.unsaved_keys,
+        "saved whole once the file can be read again")
+end
 
 -- A new chapter list (a refresh): held until written, then in its file.
 local fresh = { { id = "c1", title = "Chapter 1", number = 1 }, { id = "n2", title = "New", number = 2 } }

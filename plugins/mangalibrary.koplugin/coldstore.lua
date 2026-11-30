@@ -29,6 +29,48 @@ function Store.hash(text)
     return #text * 4294967296 + Zip.crc32(text)
 end
 
+-- A table as Lua source, like KOReader's dump(), with the keys in order:
+-- the same content always gives the same text, whatever order the table
+-- was filled in (parts of it come and go, see above), so an unchanged
+-- manga is recognised by its hash and not written again.
+local function key_before(a, b)
+    local ta, tb = type(a), type(b)
+    if ta ~= tb then return ta < tb end
+    if ta == "number" or ta == "string" then return a < b end
+    return tostring(a) < tostring(b)
+end
+local function serialize(what, out, indent)
+    local kind = type(what)
+    if kind == "table" then
+        assert(indent < 60, "table nested too deeply (a loop?)")
+        local keys = {}
+        for key in pairs(what) do keys[#keys + 1] = key end
+        table.sort(keys, key_before)
+        out[#out + 1] = "{"
+        local pad = string.rep("    ", indent + 1)
+        for _, key in ipairs(keys) do
+            out[#out + 1] = "\n" .. pad .. "["
+            serialize(key, out, indent + 1)
+            out[#out + 1] = "] = "
+            serialize(rawget(what, key), out, indent + 1)
+            out[#out + 1] = ","
+        end
+        if #keys > 0 then out[#out + 1] = "\n" .. string.rep("    ", indent) end
+        out[#out + 1] = "}"
+    elseif kind == "string" then
+        out[#out + 1] = string.format("%q", what)
+    elseif kind == "number" or kind == "boolean" then
+        out[#out + 1] = tostring(what)
+    else
+        out[#out + 1] = "nil"
+    end
+end
+function Store.dump(value)
+    local out = {}
+    serialize(value, out, 0)
+    return table.concat(out)
+end
+
 local function load_table(path)
     local f = io.open(path, "rb")
     if not f then return nil end
@@ -92,22 +134,32 @@ function Store:coolMihon(key, entry)
     setmetatable(mihon, self.mihon_mt)
 end
 
+-- Returns false when the manga's file is there but cannot be read (a card
+-- error): the table stays cold, and writing the file now would lose what
+-- it holds.
 function Store:warmTable(mihon)
     local key = self.cold[mihon]
-    if not key then return end
+    if not key then return true end
+    local path = self.entry_path(key)
+    local rec = load_table(path)
+    if not rec then
+        local f = io.open(path, "rb")
+        if f then f:close(); return false end
+    end
     self.cold[mihon] = nil
     setmetatable(mihon, nil)
-    local rec = load_table(self.entry_path(key))
     local saved = rec and type(rec.entry) == "table" and rec.entry.mihon
-    if type(saved) ~= "table" then return end
+    if type(saved) ~= "table" then return true end
     for field in pairs(Store.MIHON_HEAVY) do
         if rawget(mihon, field) == nil then mihon[field] = saved[field] end
     end
+    return true
 end
 
 function Store:warmMihon(entry)
     local mihon = entry and rawget(entry, "mihon")
-    if type(mihon) == "table" then self:warmTable(mihon) end
+    if type(mihon) == "table" then return self:warmTable(mihon) end
+    return true
 end
 
 -- Chapter lists --------------------------------------------------------------

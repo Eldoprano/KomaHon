@@ -460,11 +460,14 @@ function App:_flushKey(key, cdir, ldir)
         end
     end
     -- The file carries all of the Mihon data: read the parts memory dropped.
-    store:warmMihon(entry)
+    -- When it cannot be read right now, it is left as it is for a later try.
+    local whole = store:warmMihon(entry)
     if not adopted then rawset(entry, "chapters", nil) end
-    local ok, text = pcall(dump, { key = key, entry = entry })
+    local ok, text = pcall(ColdStore.dump, { key = key, entry = entry })
     if not adopted then rawset(entry, "chapters", chapters) end
-    if ok then
+    if not whole then
+        failed = true
+    elseif ok then
         text = "return " .. text .. "\n"
         local hash = ColdStore.hash(text)
         local in_file = hash == self.entry_saved[key]
