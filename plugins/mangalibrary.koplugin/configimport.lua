@@ -630,7 +630,10 @@ function CI.prepare(http, source, opts)
     if parsed.backup then
         local Backup = load_backup_module()
         local converted = Backup.toLibrary(parsed.backup, { resolve_source = opts.resolve_source,
-            suwayomi_fallback = opts.suwayomi_fallback })
+            suwayomi_fallback = opts.suwayomi_fallback,
+            -- As a restore does: manga from sources this device lacks stay
+            -- (as "mihon:<id>") so they can be migrated later.
+            keep_unresolved = true })
         -- Only what the restore path needs; root_unknown_hex would carry the
         -- (private) preferences around, so it is dropped.
         parsed.restored = { library = converted.library, categories = converted.categories,
