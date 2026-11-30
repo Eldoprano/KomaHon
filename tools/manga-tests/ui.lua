@@ -285,6 +285,44 @@ do
     app.job, app.sources.mangadex = real_job, real_source
     app.library[key], app.library["mangadex:empty-new"] = nil, nil
 end
+-- A library update that found new chapters still says how many manga failed.
+do
+    local UIManager = require("ui/uimanager")
+    local saved_lib = {}
+    for k, e in pairs(app.library) do saved_lib[k] = e; app.library[k] = nil end
+    local function fav(id, list)
+        local e = { source = "mangadex", favorite = true, manga = { id = id, title = id },
+            chapters = list, fetched = {}, read = {} }
+        for _, c in ipairs(list) do e.fetched[c.id] = 0 end
+        app.library["mangadex:" .. id] = e
+        return e
+    end
+    fav("upd-ok", { { id = "c1", number = 1 } })
+    fav("upd-bad", { { id = "c1", number = 1 } })
+    local real = { job = app.job, source = app.sources.mangadex, online = app.online, toast = app.toast,
+        tick = UIManager.nextTick, notify = app.notifyTop }
+    app.sources.mangadex = { id = "mangadex", name = "MangaDex", chapters = function(_, _, manga)
+        if manga.id == "upd-bad" then error("HTTP 503 from example.org", 0) end
+        return { { id = "c2", number = 2 }, { id = "c1", number = 1 } }
+    end }
+    app.job = function(_, fn, on_done, on_error)
+        local ok, result = pcall(fn, {})
+        if ok then on_done(result) else on_error(tostring(result)) end
+        return {}
+    end
+    app.online = function(_, fn) return fn() end
+    app.notifyTop = function() end
+    UIManager.nextTick = function(_, fn) return fn() end
+    local said
+    app.toast = function(_, text) said = text end
+    app:updateLibrary()
+    UIManager.nextTick = real.tick
+    app.job, app.sources.mangadex, app.online, app.toast, app.notifyTop = real.job, real.source, real.online, real.toast, real.notify
+    check(type(said) == "string" and said:find("1 new chapter", 1, true) and said:find("1 failed", 1, true),
+        "update summary names new chapters and failures: " .. tostring(said))
+    for k in pairs(app.library) do app.library[k] = nil end
+    for k, e in pairs(saved_lib) do app.library[k] = e end
+end
 -- The Suwayomi catalogue (~1700 rows) must not bloat the settings file.
 do
     app.settings:saveSetting("suwayomi", { url = "http://server.lan:4567" })

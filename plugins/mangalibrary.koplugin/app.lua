@@ -1575,7 +1575,7 @@ function App:updateLibrary(category, on_progress)
         if index > #entries then
             self.update_job, self.update_status = nil, nil
             self:setPref("last_library_update", now())
-            self:toast(new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters"
+            self:toast((new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters")
                 .. (#failures > 0 and (" · " .. #failures .. " failed") or ""))
             self.last_update_failures = failures
             self:notifyTop()
