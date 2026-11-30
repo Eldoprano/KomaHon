@@ -643,8 +643,8 @@ function Options:build()
     self.rows = rows
     local y = self:topBar{ title = title, subtitle = self.status, back = function() app:pop() end }
     local footer_h = self.footer and S(60) or 0
-    local pager_h = S(36)
-    local bottom = m.h - footer_h - pager_h
+    -- The pager row is m.pager_h tall and sits right above the footer.
+    local bottom = m.h - footer_h - m.pager_h
     local row_h, head_h, sub_h = S(50), S(34), S(62)
     local pages, cur, used, rh_need = {}, {}, 0, 0
     local function height(row) return row.header and head_h or (row.subtitle and sub_h or row_h) end
