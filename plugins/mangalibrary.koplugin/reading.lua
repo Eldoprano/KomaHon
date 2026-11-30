@@ -2,6 +2,7 @@
 -- page (history), mark read at the end, offer the next chapter like Mihon's
 -- chapter transition, and come back to the manga page when the reader closes.
 local Event = require("ui/event")
+local lfs = require("libs/libkoreader-lfs")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
 
@@ -10,10 +11,53 @@ local Reader = dofile(HERE .. "reader.lua")
 
 local Reading = {}
 
+-- "Opening Chapter 12…" card: shown from the tap until the reader is ready
+-- (Reading.openDone), so the manga page left on screen meanwhile (~3 s on a
+-- Glo) takes no taps. The read-online wait card is reused when it is still
+-- up (ui/progresspopup.lua: Popup.adopt).
+function Reading.openingTitle(chapter)
+    return "Opening " .. tostring(chapter and chapter.title or "chapter") .. "…"
+end
+
+function Reading.openDone(app)
+    local popup = app.opening_popup
+    app.opening_popup = nil
+    if popup then popup:finish() end
+end
+
+-- The reader did not come up: close the card, say so, and bring the manga
+-- screens back if the reader is not there.
+function Reading.openFailed(app, why)
+    local popup = app.opening_popup
+    app.opening_popup = nil
+    if popup then popup:dismiss(false) end
+    local ReaderUI = require("apps/reader/readerui")
+    if not ReaderUI.instance and #app.stack == 0 and app.return_stack then
+        app.return_pending = true
+        Reading.restore(app)
+    end
+    app:message("Could not open the chapter.\n" .. tostring(why or ""))
+end
+
+function Reading.showOpening(app, chapter)
+    if app.opening_popup then return app.opening_popup end
+    local Popup = dofile(HERE .. "ui/progresspopup.lua")
+    local popup = Popup.adopt() or Popup.show{ title = Reading.openingTitle(chapter), detail = "Opening the reader…" }
+    popup:opening(app, function() Reading.openFailed(app, "It took too long.") end)
+    return popup
+end
+
 -- Called from the manga UI.
 function Reading.open(app, entry, chapter, record)
     local key = app:entryKey(entry)
     app.pending_open = nil
+    if lfs.attributes(record.path, "mode") ~= "file" then
+        local popup = app.opening_popup or dofile(HERE .. "ui/progresspopup.lua").adopt()
+        app.opening_popup = nil
+        if popup then popup:dismiss(false) end
+        app:message("Could not open the chapter: its file is missing.")
+        return false
+    end
     app.reading = { key = key, chapter_id = tostring(chapter.id), path = record.path,
         member = record.volume_member, stream = record.stream }
     app.last_reading = app.reading
@@ -31,16 +75,24 @@ function Reading.open(app, entry, chapter, record)
         -- Seamless switch when already reading (next chapter).
         ReaderUI.instance:switchDocument(record.path, true, function(ui)
             Reading.configure(app, ui, page or resume)
+            Reading.openDone(app)
         end)
         return true
     end
+    Reading.showOpening(app, chapter)
     -- Seamless: no "Opening file '…'" popup. That also skips the full
     -- refresh, so ask for one once the page is configured (no ghosting
     -- from the manga screen).
-    ReaderUI:showReader(record.path, nil, true, nil, function(ui)
+    local ok, err = pcall(ReaderUI.showReader, ReaderUI, record.path, nil, true, nil, function(ui)
         Reading.configure(app, ui, page or resume)
+        Reading.openDone(app)
         UIManager:setDirty(nil, "full")
     end)
+    if not ok then
+        logger.warn("mangalibrary: could not open", err)
+        Reading.openFailed(app, err)
+        return false
+    end
     return true
 end
 
@@ -97,6 +149,85 @@ local function reconfigure(app, ui, entry)
     Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui))
 end
 
+-- KOReader's page browser, for one chapter (one CBZ, no table of contents):
+--  * no bottom ribbon (the book map strip with chapter ticks and the
+--    current-page arrow): it means nothing here. The thumbnail grid gets
+--    its height; the ribbon is neither drawn nor tappable.
+--  * the grid is page-aligned: it opens on the grid page that holds the
+--    current page (pages 1-12, 13-24, ... with 4 x 3), page 1 top-left,
+--    instead of putting the current page at the end of the first row.
+-- Only this widget changes; KOReader's own page browser stays as it is.
+local KomaPageBrowser
+function Reading.PageBrowser()
+    if KomaPageBrowser then return KomaPageBrowser end
+    local PageBrowserWidget = require("ui/widget/pagebrowserwidget")
+    local BookMapRow = require("ui/widget/bookmapwidget").BookMapRow
+    local Screen = require("device").screen
+    local B = PageBrowserWidget:extend{}
+    -- The ribbon height, as PageBrowserWidget:updateLayout computes it.
+    function B:ribbonHeight()
+        local spans = self.ui.doc_settings:readSetting("page_browser_toc_depth") or self.max_toc_depth or 0
+        if self.ui.handmade and self.ui.handmade:isHandmadeTocEnabled() then
+            spans = self.ui.doc_settings:readSetting("page_browser_toc_depth_handmade_toc") or self.max_toc_depth or 0
+        end
+        local stats = self.ui.statistics and self.ui.statistics:isEnabled()
+        local ratio = (not stats and spans > 0) and 0.2 or 1
+        return math.ceil((spans + ratio + 1) * self.span_height + 2 * BookMapRow.pages_frame_border)
+    end
+    -- updateLayout sizes the grid as screen height minus title bar minus
+    -- ribbon: lay it out for a screen taller by the ribbon, so the grid
+    -- fills the real screen, then take the ribbon out of the layout.
+    function B:updateLayout()
+        local h = Screen:getHeight()
+        self.dimen.h = h + self:ribbonHeight()
+        local ok, err = pcall(PageBrowserWidget.updateLayout, self)
+        self.dimen.h = h
+        if not ok then error(err, 0) end
+        self.koma_row_height = self.row_height
+        local frame = self[1]
+        if frame then
+            frame.height = h
+            local group = frame[1]
+            if group and group[#group] == self.row then table.remove(group) end
+        end
+    end
+    function B:update()
+        -- First thumbnail = first page of the grid page holding the focus.
+        self.focus_page_shift = 0
+        if not self.koma_aligned then
+            self.koma_aligned = true
+            local per = math.max(1, self.nb_grid_items or 1)
+            local cur = math.max(1, math.min(self.cur_page or 1, self.nb_pages or 1))
+            self.focus_page = math.floor((cur - 1) / per) * per + 1
+        end
+        -- (called from a gesture below: build the hidden ribbon as usual)
+        local saved = self.row_height
+        self.row_height = self.koma_row_height or saved
+        local ok, err = pcall(PageBrowserWidget.update, self)
+        self.row_height = saved
+        if not ok then error(err, 0) end
+    end
+    -- No view finder over the (gone) ribbon.
+    function B:paintTo(bb, x, y)
+        return require("ui/widget/container/inputcontainer").paintTo(self, bb, x, y)
+    end
+    -- The bottom of the screen is thumbnails now, not the ribbon: its
+    -- gesture zone (y > screen height - row_height) is switched off.
+    local function no_ribbon(method)
+        return function(self, ...)
+            local h = self.row_height
+            self.row_height = -math.huge
+            local ok, res = pcall(PageBrowserWidget[method], self, ...)
+            self.row_height = h
+            if not ok then error(res, 0) end
+            return res
+        end
+    end
+    B.onTap, B.onHold, B.onSwipe = no_ribbon("onTap"), no_ribbon("onHold"), no_ribbon("onSwipe")
+    KomaPageBrowser = B
+    return B
+end
+
 -- The compact Mihon-style menu (centre tap) instead of KOReader's menus.
 -- All pages of the chapter as thumbnails (KOReader's page browser), four
 -- columns by default; tapping one goes there. Pages still downloading show
@@ -107,8 +238,7 @@ function Reading.showPages(app, ui)
         G_reader_settings:saveSetting("page_browser_nb_cols", 4)
         G_reader_settings:saveSetting("page_browser_nb_rows", 3)
     end
-    local PageBrowserWidget = require("ui/widget/pagebrowserwidget")
-    local browser = PageBrowserWidget:new{ ui = ui }
+    local browser = Reading.PageBrowser():new{ ui = ui }
     local reading = app.reading
     if reading then
         reading.page_browser = browser
@@ -329,6 +459,7 @@ function Reading.onReaderReady(app, ui)
             app.last_reading = reading
         end
     end
+    Reading.openDone(app)
     if not reading then return end
     UIManager:nextTick(function() reading.ready = true end)
     -- After a seamless switchDocument the after_open callback does not run.
@@ -363,7 +494,12 @@ function Reading.onCloseDocument(app, ui)
     UIManager:scheduleIn(3, function() app:autoSync("read") end)
 end
 
--- Called when a FileManager comes up after the reader closed.
+-- Called when a FileManager comes up after the reader closed (from its
+-- init, before it is shown). The manga screens must be up before the file
+-- browser's first paint, or it flashes on the e-ink screen: main.lua runs
+-- app.restore_now from the FileManager's Show event, in the same UI tick,
+-- so the first repaint draws only the manga screen (one refresh). The
+-- nextTick below is the fallback when no FileManager shows up.
 function Reading.restore(app)
     if not app.return_pending then return false end
     app.return_pending = false
@@ -376,25 +512,29 @@ function Reading.restore(app)
         local entry = app.library[p.key]
         if entry then app:openChapter(entry, p.chapter) end
     end
-    if #stack == 0 then
-        local reading = app.reading or app.last_reading
-        local entry = reading and app.library[reading.key]
-        UIManager:nextTick(function()
+    local done = false
+    local function show()
+        if done then return end
+        done = true
+        if app.restore_now == show then app.restore_now = nil end
+        if #stack == 0 then
+            local reading = app.reading or app.last_reading
+            local entry = reading and app.library[reading.key]
             app:showTab("library")
             if entry then app:open("manga", { entry = entry }) end
             local shown = app:top()
             if shown then shown.tap_guard_until = require("socket").gettime() + 0.8 end
-            open_pending()
-        end)
-        return true
+        else
+            app.stack = stack
+            local top = app:top()
+            top.tap_guard_until = require("socket").gettime() + 0.8
+            app:_show(top)
+        end
+        -- The next chapter opens once this screen is up.
+        UIManager:nextTick(open_pending)
     end
-    app.stack = stack
-    local top = app:top()
-    UIManager:nextTick(function()
-        top.tap_guard_until = require("socket").gettime() + 0.8
-        app:_show(top)
-        open_pending()
-    end)
+    app.restore_now = show
+    UIManager:nextTick(show)
     return true
 end
 

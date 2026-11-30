@@ -497,6 +497,81 @@ function Extensions:suwayomiExtensions()
     return settings(self):readSetting("suwayomi_extensions") or {}
 end
 
+-- Mihon extension repos of the Suwayomi server ({ {url=, name=} }), as last
+-- read from the server (setting suwayomi_repos). Before the first read the
+-- list is guessed from the extensions' repo field; `known` is false then.
+-- Returns list, known.
+function Extensions:suwayomiRepos()
+    if not settings(self):readSetting("suwayomi") then return {}, true end
+    local stored = settings(self):readSetting("suwayomi_repos")
+    if type(stored) == "table" then return stored, true end
+    local list, seen = {}, {}
+    for _, e in ipairs(self:suwayomiExtensions()) do
+        local url = type(e.repo) == "string" and e.repo:match("^https?://") and e.repo
+        if url and not seen[url] then seen[url] = true; list[#list + 1] = { url = url } end
+    end
+    return list, false
+end
+
+function Extensions:storeSuwayomiRepos(detail)
+    if type(detail) ~= "table" then return end
+    local list = {}
+    for _, r in ipairs(detail) do
+        if type(r) == "table" and type(r.url) == "string" then
+            list[#list + 1] = { url = r.url, name = type(r.name) == "string" and r.name ~= "" and r.name or nil }
+        end
+    end
+    settings(self):saveSetting("suwayomi_repos", list)
+end
+
+-- Read the repo list from the Suwayomi server (background job).
+-- cb(err, list).
+function Extensions:refreshSuwayomiRepos(cb)
+    local cfg = settings(self):readSetting("suwayomi")
+    if not (cfg and cfg.url) then if cb then cb("No Suwayomi server") end return end
+    self.app:job(function(http)
+        local Suwayomi = dofile(HERE .. "suwayomi.lua")
+        local _, detail = Suwayomi.new(http, cfg):repos(http)
+        return { repos = detail }
+    end, function(result)
+        self:storeSuwayomiRepos(result.repos)
+        save(self)
+        if cb then cb(nil, (self:suwayomiRepos())) end
+    end, function(err)
+        if cb then cb(err) end
+    end, { timeout = 60 })
+end
+
+-- Add a Mihon repo (index URL) to the Suwayomi server, then reload its
+-- extensions and the repo list. cb(err, result) with result = { added, failed }
+-- as Suwayomi:addMissingRepos returns it (already there: both empty).
+function Extensions:addSuwayomiRepo(url, cb)
+    local cfg = settings(self):readSetting("suwayomi")
+    if not (cfg and cfg.url) then if cb then cb("No Suwayomi server") end return end
+    url = trim(url)
+    if not url:match("^https://[^/]+") then
+        if cb then cb("A Mihon repo address starts with https://") end
+        return
+    end
+    self.app:job(function(http)
+        local Suwayomi = dofile(HERE .. "suwayomi.lua")
+        local client = Suwayomi.new(http, cfg)
+        local r = client:addMissingRepos({ { url = url } }, http)
+        local _, detail = client:repos(http)
+        return { added = r.added, failed = r.failed, ext = r.ext, src = r.src, repos = detail }
+    end, function(result)
+        self:storeSuwayomiRepos(result.repos)
+        if result.ext then self:storeSuwayomiExtensions(result.ext) end
+        if result.src then settings(self):saveSetting("suwayomi_sources", result.src) end
+        save(self)
+        if result.ext or result.src then self.app:loadSources() end
+        self:invalidate()
+        if cb then cb(nil, result) end
+    end, function(err)
+        if cb then cb(err) end
+    end, { timeout = 120 })
+end
+
 --- Number of installed extensions with an update (cached until the next
 -- refresh, install or source reload). Cheap enough for every repaint.
 function Extensions:updateCount()
@@ -562,23 +637,28 @@ function Extensions:refreshRepos(cb)
                 errors[#errors + 1] = url .. ": " .. msg
             end
         end
-        local suwa_ext, suwa_src
+        local suwa_ext, suwa_src, suwa_repos
         if cfg and cfg.url then
             local ok, result = pcall(function()
                 local Suwayomi = dofile(HERE .. "suwayomi.lua")
                 local client = Suwayomi.new(http, cfg)
-                return { ext = client:extensions(), src = client:sources() }
+                local out = { ext = client:extensions(), src = client:sources() }
+                local rok, _, detail = pcall(client.repos, client, http)
+                if rok then out.repos = detail end
+                return out
             end)
-            if ok then suwa_ext, suwa_src = result.ext, result.src
+            if ok then suwa_ext, suwa_src, suwa_repos = result.ext, result.src, result.repos
             else errors[#errors + 1] = "Suwayomi: " .. tostring(result) end
         end
-        return { items = items, errors = errors, status = status, suwa_ext = suwa_ext, suwa_src = suwa_src }
+        return { items = items, errors = errors, status = status, suwa_ext = suwa_ext, suwa_src = suwa_src,
+            suwa_repos = suwa_repos }
     end, function(result)
         settings(self):saveSetting("repo_index_cache", result.items)
         settings(self):saveSetting("repo_index_status", result.status)
         settings(self):saveSetting("repo_index_checked", os.time())
         if result.suwa_ext then self:storeSuwayomiExtensions(result.suwa_ext) end
         if result.suwa_src then settings(self):saveSetting("suwayomi_sources", result.suwa_src) end
+        if result.suwa_repos then self:storeSuwayomiRepos(result.suwa_repos) end
         save(self)
         self.app:loadSources()
         self:invalidate()

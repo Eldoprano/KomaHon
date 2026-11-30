@@ -101,6 +101,9 @@ local key = app:entryKey(adult)
 app.reading = { key = key, chapter_id = "1", path = tmp .. "/adult.cbz" }
 ReaderUI.instance = { document = { file = tmp .. "/adult.cbz" }, bookinfo = FileManager.instance.bookinfo }
 check(Sleep.mode(app) == "logo" and setup().image_file == Sleep.LOGO, "NSFW chapter in the reader: the logo")
+app:setPref("sleep_screen", "page_always")
+check(Sleep.mode(app) == "page" and setup().screensaver_type == "disable", "'Always the current page': the page stays even when flagged 18+")
+app:setPref("sleep_screen", "page")
 app.reading.key = app:entryKey(safe)
 check(Sleep.mode(app) == "page" and setup().screensaver_type == "disable", "ordinary chapter: the page stays")
 ReaderUI.instance.document.file = tmp .. "/some-book.epub"
@@ -118,7 +121,7 @@ local row
 for _, r in ipairs(app:top().rows or {}) do if r.title == "Sleep screen" then row = r end end
 check(row and row.subtitle == "Current page", "Sleep screen row in settings")
 row.cb()
-check(app:top().kind == "choice" and #app:top().rows == 4, "four sleep screen choices")
+check(app:top().kind == "choice" and #app:top().rows == 5, "five sleep screen choices")
 for _, r in ipairs(app:top().rows) do if r.title == "Name only" then r.cb() end end
 check(app:pref("sleep_screen") == "name" and app:top().kind == "settings", "picking a choice saves it")
 app:closeAll()

@@ -3,7 +3,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
 
-local History = Kit.Screen:extend{ name = "mangalibrary_history" }
+local History = Kit.Screen:extend{ name = "mangalibrary_history", keep_on_push = true }
 
 function History:setup() self.page = 1 end
 

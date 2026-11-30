@@ -3,7 +3,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
 
-local More = Kit.Screen:extend{ name = "mangalibrary_more" }
+local More = Kit.Screen:extend{ name = "mangalibrary_more", keep_on_push = true }
 
 function More:build()
     local app, m = self.app, self.m
@@ -32,8 +32,7 @@ function More:build()
         { divider = true },
         { icon = "settings", title = "Settings", cb = function() self:onTabReselect() end },
         { icon = "info", title = "About", cb = function()
-            app:message("KomaHon " .. app.VERSION .. " for KOReader\nInspired by Mihon/Tachiyomi.\n\n" ..
-                #app:sourceList() .. " sources · " .. #app:favorites() .. " manga in library")
+            dofile(HERE .. "about.lua").show(app)
         end },
         { icon = "folder", title = "KOReader file browser", subtitle = "Leave KomaHon (it stays a tap away in the menu)",
           cb = function() app:closeAll() end },
@@ -68,6 +67,8 @@ end
 
 -- Settings; also a second tap on the More tab.
 function More:onTabReselect() self.app:open("options", { kind = "settings" }) end
-function More:onAppChanged() self:refresh() end
+function More:onAppChanged(reason)
+    if not Kit.quietChange(reason) then self:refresh() end
+end
 
 return More

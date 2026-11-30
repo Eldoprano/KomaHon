@@ -85,6 +85,8 @@ function Kit.Screen:init()
     self.ops, self.hits, self.widgets = {}, {}, {}
     if self.setup then self:setup() end
     self:rebuild()
+    -- App:_show does not build the page a second time.
+    self.built_fresh = true
 end
 
 function Kit.Screen:clear()
@@ -93,6 +95,8 @@ function Kit.Screen:clear()
 end
 
 function Kit.Screen:rebuild()
+    self.built_fresh, self.kept_gen = nil, nil
+    self.kept_at = os.time()
     self:clear()
     shared.frame = shared.frame + 1
     self:build()
@@ -101,14 +105,21 @@ end
 -- Rebuild and request a repaint. "ui" is a fast partial refresh; pass
 -- "flashui" occasionally (page changes) to clear e-ink ghosting.
 function Kit.Screen:refresh(mode)
-    if self.closed then return end
+    -- Asked to redraw while hidden: the kept page is out of date.
+    if self.closed then self.kept_gen = nil; return end
     self:rebuild()
     UIManager:setDirty(self, mode or "ui")
 end
 
 -- Something changed in the app (sync finished, download done…): screens
 -- without their own handler just redraw.
-function Kit.Screen:onAppChanged()
+-- A screen that shows nothing of a running sync skips its progress steps
+-- and a sync that changed nothing: a redraw is a second of e-ink work.
+function Kit.quietChange(reason)
+    return reason == "sync_progress" or reason == "sync_idle"
+end
+function Kit.Screen:onAppChanged(reason)
+    if reason == "sync_progress" then return end
     if not self.closed and not self.hidden_by_push then self:refresh() end
 end
 
@@ -558,10 +569,27 @@ function Kit.Screen:onBack()
     return true
 end
 function Kit.Screen:onClose() return self:onBack() end
+-- A screen with keep_on_push that is hidden by another screen (App:push sets
+-- kept_gen) keeps its drawn page; App:_show shows it again without building
+-- it when nothing changed. Any other close frees the page.
 function Kit.Screen:onCloseWidget()
+    local hiding = not self.closed and self.hidden_by_push and self.kept_gen ~= nil
     self.closed = true
-    self:clear()
+    if not hiding then
+        self.kept_gen = nil
+        self:clear()
+    end
     if self.on_closed then self.on_closed() end
+end
+-- True when the kept page can be shown as it is: drawn under the same
+-- App:uiGen(), recent, and its cover images are still in the image cache.
+Kit.KEEP_SECONDS = 600
+function Kit.Screen:reuseKept(gen)
+    local ok = self.kept_gen ~= nil and self.kept_gen == gen and #self.ops > 0
+        and os.time() - (self.kept_at or 0) < Kit.KEEP_SECONDS
+        and (not self.canReuse or self:canReuse())
+        and Kit.keepImages(self.ops)
+    return ok and true or false
 end
 
 -- Grid helper: compute card size for a cover grid in a given area.

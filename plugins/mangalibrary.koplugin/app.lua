@@ -69,6 +69,14 @@ end
 
 function App:init()
     self.settings = LuaSettings:open(DataStorage:getSettingsDir() .. "/mangalibrary.lua")
+    -- Every stored value a screen may show counts as a change (see uiGen).
+    self.ui_gen = 0
+    do
+        local settings = self.settings
+        local save_setting, del_setting = settings.saveSetting, settings.delSetting
+        settings.saveSetting = function(s, ...) self.ui_gen = (self.ui_gen or 0) + 1; return save_setting(s, ...) end
+        settings.delSetting = function(s, ...) self.ui_gen = (self.ui_gen or 0) + 1; return del_setting(s, ...) end
+    end
     self:loadLibrary()
     self.categories = self.settings:readSetting("categories") or {}
     self.prefs = self.settings:readSetting("prefs") or {}
@@ -98,6 +106,7 @@ function App:init()
         if top and not top.closed and top.onCoversUpdated then top:onCoversUpdated() end
     end)
     self.covers.backfill = function(limit) return self:missingCovers(limit) end
+    self.covers.online = function() return self:isOnline() end
     UIManager:scheduleIn(60, function() pcall(self.pruneCovers, self) end)
     UIManager:scheduleIn(180, function() pcall(self.pruneWorkingDirs, self) end)
     self:applyColorCovers()
@@ -191,6 +200,7 @@ end
 function App:save(entry)
     -- Any change invalidates the per-build caches (badges, next chapter).
     self.lib_gen = (self.lib_gen or 0) + 1
+    self.ui_gen = (self.ui_gen or 0) + 1
     if type(entry) == "table" and entry.manga and entry.source then
         self.dirty_keys = self.dirty_keys or {}
         self.dirty_keys[self:entryKey(entry)] = true
@@ -202,24 +212,34 @@ function App:save(entry)
 end
 
 function App:saveSettings()
+    self.ui_gen = (self.ui_gen or 0) + 1
     self.settings_dirty = true
     self:_scheduleFlush()
+end
+
+-- Changes whenever something a screen shows may have changed: the library,
+-- any setting, the download queue, covers, sync or update progress. A screen
+-- that was drawn under this value and is shown again under the same one
+-- would draw the same page (see _show).
+function App:uiGen()
+    return self.ui_gen .. "/" .. (self.covers and self.covers.gen or 0) .. "/" .. tostring(self.update_status)
 end
 
 function App:_scheduleFlush()
     self.dirty = true
     if self.save_scheduled then return end
     self.save_scheduled = true
-    UIManager:scheduleIn(2, function()
-        self.save_scheduled = false
-        self:flush()
-    end)
+    UIManager:scheduleIn(2, function() self:_flushSlice() end)
 end
 
 function App:libraryDir()
     local dir = DataStorage:getSettingsDir() .. "/mangalibrary-library"
     if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
     return dir
+end
+-- Both storage folders, checked once per flush (not once per manga).
+function App:_storageDirs()
+    return self:chapterDir(), self:libraryDir()
 end
 local function entry_file(dir, key)
     return dir .. "/" .. sha2.md5(key) .. ".lua"
@@ -295,51 +315,108 @@ local function write_atomic(path, text)
     return ok and os.rename(path .. ".part", path)
 end
 
-function App:flush()
-    self.save_scheduled = false
+-- Write (or remove) the files of one manga. Unchanged files are not written.
+function App:_flushKey(key, cdir, ldir)
     local dump = require("dump")
-    local cdir, ldir = self:chapterDir(), self:libraryDir()
-    local keys = self.dirty_all and self.library or self.dirty_keys or {}
-    for key in pairs(keys) do
-        local entry = self.library[key]
-        if entry then
-            local chapters = entry.chapters
-            if chapters and self.chapters_saved[key] ~= chapters then
-                if write_atomic(chapter_file(cdir, key), "return " .. dump(chapters) .. "\n") then
-                    self.chapters_saved[key] = chapters
-                end
-            end
-            entry.chapters = nil
-            local ok, text = pcall(dump, { key = key, entry = entry })
-            entry.chapters = chapters
-            if ok then
-                text = "return " .. text .. "\n"
-                if text ~= self.entry_saved[key] and write_atomic(entry_file(ldir, key), text) then
-                    self.entry_saved[key] = text
-                end
-            else
-                logger.warn("mangalibrary: cannot save", key, text)
-            end
-        end
-    end
-    -- Entries that left the library.
-    for key in pairs(self.dirty_all and self.entry_saved or self.dirty_keys or {}) do
-        if not self.library[key] and self.entry_saved[key] then
+    local entry = self.library[key]
+    if not entry then
+        -- Left the library.
+        if self.entry_saved[key] then
             os.remove(entry_file(ldir, key))
             os.remove(chapter_file(cdir, key))
             self.entry_saved[key] = nil
         end
+        return
+    end
+    local chapters = entry.chapters
+    if chapters and self.chapters_saved[key] ~= chapters then
+        if write_atomic(chapter_file(cdir, key), "return " .. dump(chapters) .. "\n") then
+            self.chapters_saved[key] = chapters
+        end
+    end
+    entry.chapters = nil
+    local ok, text = pcall(dump, { key = key, entry = entry })
+    entry.chapters = chapters
+    if ok then
+        text = "return " .. text .. "\n"
+        if text ~= self.entry_saved[key] and write_atomic(entry_file(ldir, key), text) then
+            self.entry_saved[key] = text
+        end
+    else
+        logger.warn("mangalibrary: cannot save", key, text)
+    end
+end
+
+-- Move what is marked dirty into the list of keys still to write.
+function App:_takeFlushWork()
+    local work = self.flush_work or { keys = {}, i = 1 }
+    self.flush_work = work
+    local keys = work.keys
+    if self.dirty_all then
+        for key in pairs(self.library) do keys[#keys + 1] = key end
+        for key in pairs(self.entry_saved) do
+            if not self.library[key] then keys[#keys + 1] = key end
+        end
+    else
+        for key in pairs(self.dirty_keys or {}) do keys[#keys + 1] = key end
     end
     self.dirty_keys, self.dirty_all = nil, false
+    return work
+end
+
+function App:_flushSettings()
     if self.settings_dirty then
         self.settings_dirty = false
-        self.settings:delSetting("library")
-        self.settings:saveSetting("categories", self.categories)
-        self.settings:saveSetting("prefs", self.prefs)
+        local data = self.settings.data
+        data.library = nil
+        data.categories, data.prefs = self.categories, self.prefs
         local ok, err = pcall(self.settings.flush, self.settings)
         if not ok then logger.warn("mangalibrary: saving settings failed", err) end
     end
+end
+
+-- Write everything now (KOReader's FlushSettings, leaving the reader, exit,
+-- before a sync).
+function App:flush()
+    local work = self:_takeFlushWork()
+    local cdir, ldir = self:_storageDirs()
+    for i = work.i, #work.keys do self:_flushKey(work.keys[i], cdir, ldir) end
+    self.flush_work = nil
+    self:_flushSettings()
+    self.save_scheduled = false
     self.dirty = false
+end
+
+-- The coalesced save (2 s after a change). One manga is quick; an unknown
+-- change (App:save() without an entry: every manga is serialised again)
+-- took many seconds in one go on a Kobo, during which no tap was handled.
+-- So it is written in short slices with the UI running in between.
+App.FLUSH_SLICE_SECONDS = 0.05
+function App:_flushSlice()
+    if not self.save_scheduled then return end -- a full flush ran meanwhile
+    local work = self:_takeFlushWork()
+    local keys = work.keys
+    local gettime = require("socket").gettime
+    local stop = gettime() + App.FLUSH_SLICE_SECONDS
+    local cdir, ldir = self:_storageDirs()
+    while work.i <= #keys do
+        self:_flushKey(keys[work.i], cdir, ldir)
+        work.i = work.i + 1
+        if gettime() >= stop then break end
+    end
+    if work.i <= #keys then
+        UIManager:scheduleIn(0.1, function() self:_flushSlice() end)
+        return
+    end
+    self.flush_work = nil
+    self:_flushSettings()
+    self.save_scheduled = false
+    -- Something was saved while the slices ran.
+    if self.dirty_all or self.dirty_keys or self.settings_dirty then
+        self:_scheduleFlush()
+    else
+        self.dirty = false
+    end
 end
 
 function App:downloadDir()
@@ -378,6 +455,7 @@ function App:registerSource(source, origin)
 end
 
 function App:loadSources()
+    self.ui_gen = (self.ui_gen or 0) + 1
     for id in pairs(self.sources) do self.sources[id] = nil end
     self.source_errors = {}
     local function load_dir(dir, origin)
@@ -1021,8 +1099,60 @@ end
 -- same (screens and the download queue hold them), files stay local, and
 -- reading done while the sync ran is kept.
 local SYNC_LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true, read = true }
-function App:applySynced(before, synced)
-    for key in pairs(before) do
+-- What a sync changed, worked out in the sync's background process.
+-- syncSnapshot(library) before the sync, syncDiff(library, snapshot) after:
+-- { changed = { key = entry }, removed = { keys }, same_chapters = { key = true } }.
+-- An untouched table serialises to the same bytes; one the sync rebuilt with
+-- equal content may not, which only costs a comparison in the UI process.
+function App.syncSnapshot(library)
+    local buffer = require("string.buffer")
+    local snap = { entry = {}, chapters = {} }
+    for key, entry in pairs(library) do
+        local chapters = entry.chapters
+        entry.chapters = nil
+        snap.entry[key] = buffer.encode(entry)
+        entry.chapters = chapters
+        snap.chapters[key] = chapters and buffer.encode(chapters) or ""
+    end
+    return snap
+end
+function App.syncDiff(library, snap)
+    local buffer = require("string.buffer")
+    local changed, removed, same_chapters = {}, {}, {}
+    for key, entry in pairs(library) do
+        local chapters = entry.chapters
+        local chapters_same = snap.chapters[key] == (chapters and buffer.encode(chapters) or "")
+        entry.chapters = nil
+        local entry_same = snap.entry[key] == buffer.encode(entry)
+        entry.chapters = chapters
+        if not (entry_same and chapters_same) then
+            changed[key] = entry
+            if chapters_same and snap.entry[key] then same_chapters[key] = true end
+        end
+    end
+    for key in pairs(snap.entry) do
+        if library[key] == nil then removed[#removed + 1] = key end
+    end
+    return { changed = changed, removed = removed, same_chapters = same_chapters }
+end
+
+-- opts (a sync that reports only what it changed, see syncNow):
+--   removed        keys the sync dropped (default: keys of `before` that
+--                  are not in `synced`)
+--   same_chapters  keys whose chapter list is unchanged: the list this
+--                  process holds stays, so its file is not written again
+-- Returns the keys it touched.
+function App:applySynced(before, synced, opts)
+    opts = opts or {}
+    local touched = {}
+    local removed = opts.removed
+    if not removed then
+        removed = {}
+        for key in pairs(before) do
+            if synced[key] == nil then removed[#removed + 1] = key end
+        end
+    end
+    for _, key in ipairs(removed) do
         local entry = self.library[key]
         if entry and synced[key] == nil then
             if entry.downloads and next(entry.downloads) then
@@ -1031,14 +1161,20 @@ function App:applySynced(before, synced)
                 self.library[key] = nil
             end
         end
+        -- (An in-process sync has removed it from the shared table already.)
+        if synced[key] == nil then touched[#touched + 1] = key end
     end
+    local same_chapters = opts.same_chapters or {}
     for key, incoming in pairs(synced) do
+        touched[#touched + 1] = key
         local entry = self.library[key]
         if not entry then
             self.library[key] = incoming
         else
             for field, value in pairs(incoming) do
-                if not SYNC_LOCAL_ONLY[field] then entry[field] = value end
+                if not SYNC_LOCAL_ONLY[field] and not (field == "chapters" and same_chapters[key] and entry.chapters) then
+                    entry[field] = value
+                end
             end
             for field in pairs(entry) do
                 if incoming[field] == nil and not SYNC_LOCAL_ONLY[field] and field ~= "chapters" and field ~= "fetched" then
@@ -1066,6 +1202,7 @@ function App:applySynced(before, synced)
             end
         end
     end
+    return touched
 end
 
 -- cb(err, stats). opts.silent: no Wi-Fi prompt, no dialogs.
@@ -1078,6 +1215,8 @@ function App:syncNow(cb, opts)
         self.syncing = true
         self:flush()
         local library, categories = self.library, self.categories
+        local categories_before = {}
+        for i, c in ipairs(categories) do categories_before[i] = c end
         local before = {}
         for k, e in pairs(self.library) do
             local read = {}
@@ -1110,19 +1249,35 @@ function App:syncNow(cb, opts)
             local client = Sync.new(http, { url = cfg.url, api_key = cfg.api_key,
                 allow_http = cfg.url:match("^http://") ~= nil, state = state,
                 resolve_source = resolve, suwayomi_fallback = suwayomi, foreign_path = foreign })
+            -- Most syncs change a few manga or none. Sending the whole
+            -- library back made the UI process decode it, replace every
+            -- chapter list and write every file again (many seconds without
+            -- a response on a Kobo): find out here, in the background, what
+            -- the sync changed and send back only that.
+            local snap = App.syncSnapshot(library)
             local _, _, stats = client:syncNow(library, categories)
-            -- The child edited its copy of the tables; send them back.
-            return { library = library, categories = categories, state = client.state, stats = stats }
+            local result = App.syncDiff(library, snap)
+            result.categories, result.state, result.stats = categories, client.state, stats
+            return result
         end, function(result)
             self.syncing, self.sync_job = false, nil
             self.sync_status = nil
             os.remove(progress)
             result = result or {}
-            if type(result.library) == "table" then self:applySynced(before, result.library) end
+            local touched = {}
+            if type(result.changed) == "table" then
+                touched = self:applySynced(before, result.changed,
+                    { removed = result.removed or {}, same_chapters = result.same_chapters })
+            end
+            local categories_changed = false
             if type(result.categories) == "table" then
                 -- Copy first: in-process jobs hand back this very table.
                 local incoming = {}
                 for i, c in ipairs(result.categories) do incoming[i] = c end
+                categories_changed = #incoming ~= #categories_before
+                for i, c in ipairs(incoming) do
+                    if c ~= categories_before[i] then categories_changed = true end
+                end
                 for i = #self.categories, 1, -1 do self.categories[i] = nil end
                 for i, c in ipairs(incoming) do self.categories[i] = c end
             end
@@ -1144,8 +1299,14 @@ function App:syncNow(cb, opts)
             self.settings:saveSetting("sync_state", result.state)
             self.settings:saveSetting("last_sync", os.time())
             self.last_sync_attempt = os.time()
-            self:save()
-            self:notifyTop("sync")
+            -- Only the manga the sync touched are written.
+            self.lib_gen = (self.lib_gen or 0) + 1
+            self.dirty_keys = self.dirty_keys or {}
+            for _, key in ipairs(touched) do self.dirty_keys[key] = true end
+            self:saveSettings()
+            -- "sync_idle": nothing changed, so screens that show the library
+            -- do not redraw (a settings page still updates its "last sync").
+            self:notifyTop((#touched > 0 or categories_changed) and "sync" or "sync_idle")
             if cb then cb(nil, result.stats or {}) end
         end, function(err)
             self.syncing, self.sync_job = false, nil
@@ -1530,6 +1691,7 @@ function App:onQueueChange(items)
 end
 
 function App:notifyTop(reason)
+    self.ui_gen = (self.ui_gen or 0) + 1
     local top = self:top()
     if top and not top.closed and top.onAppChanged then top:onAppChanged(reason) end
 end
@@ -1605,8 +1767,18 @@ function App:_show(screen)
     screen.hidden_by_push = false
     screen.on_back = screen.on_back or function() self:pop() end
     if screen.covers_fullscreen ~= false then
-        screen:rebuild()
+        -- Building a page is the slow part on an e-reader (sorting, text
+        -- layout, file checks), so it is not done twice:
+        --  * a new screen was just built by its init;
+        --  * the screen under a closed one (sort sheet, download queue,
+        --    settings...) kept its drawn page, which is shown again as it is
+        --    when nothing it shows changed meanwhile (uiGen).
+        local gen = self:uiGen()
+        if not (screen.built_fresh or (screen.reuseKept and screen:reuseKept(gen))) then
+            screen:rebuild()
+        end
     end
+    screen.built_fresh, screen.kept_gen = nil, nil
     self.nav_count = (self.nav_count or 0) + 1
     UIManager:show(screen, (self.nav_count % App.FLASH_EVERY == 0) and "flashui" or "ui")
     if screen.onShown then screen:onShown() end
@@ -1618,6 +1790,8 @@ function App:push(screen)
     local top = self:top()
     if top then
         top.hidden_by_push = true
+        -- Its drawn page stays for the way back (Kit.Screen:onCloseWidget).
+        top.kept_gen = top.keep_on_push and not top.closed and self:uiGen() or nil
         UIManager:close(top)
     end
     self.stack[#self.stack + 1] = screen

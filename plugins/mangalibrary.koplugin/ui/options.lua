@@ -287,6 +287,7 @@ KINDS.settings = function(self, app)
         choice(self, app, { title = "Sleep screen", get = function() return app:pref("sleep_screen") end,
             set = function(v) app:setPref("sleep_screen", v) end, options = {
                 { value = "page", label = "Current page", sub = "With the sleep message. 18+ manga show the logo instead" },
+                { value = "page_always", label = "Always the current page" },
                 { value = "logo", label = "Logo" },
                 { value = "name", label = "Name only" },
                 { value = "text", label = "Text only", sub = "A white screen with the sleep message" } } }),
@@ -300,7 +301,8 @@ KINDS.settings = function(self, app)
         action("Tracking services", app:pref("tracker_auto_update") and "AniList, MyAnimeList, Kitsu, MangaUpdates · updates after reading"
             or "AniList, MyAnimeList, Kitsu, MangaUpdates", function()
             app:open("options", { kind = "trackers" }) end, "tracking"),
-        action("Extension repositories", nil, function() app:open("options", { kind = "repos" }) end, "extension"),
+        action("Extension repos", "Mihon repos (Suwayomi) and KomaHon servers", function()
+            app:open("options", { kind = "repos" }) end, "extension"),
         action("Suwayomi server", (app.settings:readSetting("suwayomi") or {}).url or "Not connected",
             function() app:open("options", { kind = "suwayomi" }) end, "sync"),
         toggle(app, "show_nsfw", "Show 18+ sources"),
@@ -314,8 +316,7 @@ KINDS.settings = function(self, app)
             or app:lastLogCode() and ("Last code: " .. app:lastLogCode())
             or "Crash log and device info for a bug report", function() app:sendLogs() end, "error"),
         action("About", "KomaHon " .. app.VERSION, function()
-            app:message("KomaHon " .. app.VERSION .. "\nA Mihon-style manga app for KOReader.\n\n" ..
-                "Sources: " .. #app:sourceList() .. " installed\nLibrary: " .. #app:favorites() .. " manga")
+            dofile(HERE .. "about.lua").show(app)
         end, "info"),
     }
 end
@@ -345,9 +346,83 @@ KINDS.download_options = function(self, app)
     }
 end
 
+-- Where extensions come from: the Mihon repos of the Suwayomi server (Mihon
+-- extensions run there) and KomaHon's own extension servers (Lua sources),
+-- plus the 18+ switch.
+local function repo_label(r)
+    if r.name then return r.name end
+    local host, path = tostring(r.url):match("^https?://([^/]+)(.*)$")
+    if host == "raw.githubusercontent.com" then
+        local owner, repo = path:match("^/([^/]+)/([^/]+)")
+        if owner then return owner .. "/" .. repo end
+    end
+    return host or tostring(r.url)
+end
 KINDS.repos = function(self, app)
     local ext = app.extensions
-    local rows = { header("Extension servers") }
+    local cfg = app.settings:readSetting("suwayomi")
+    local rows = {
+        toggle(app, "show_nsfw", "Show 18+ sources", "Sources and extensions marked 18+ (also in Settings)",
+            function() ext:invalidate() end),
+        header("Mihon extension repos (on your Suwayomi server)"),
+    }
+    if not (cfg and cfg.url) then
+        rows[#rows + 1] = action("Connect a Suwayomi server", "Mihon extensions run on it; KomaHon reads them",
+            function() app:open("options", { kind = "suwayomi" }) end, "sync")
+    else
+        -- Read the list from the server once per visit, only when Wi-Fi is
+        -- already on (tap "Reload" to bring it up).
+        local function load(force)
+            self.mihon_state = "loading"
+            local function go()
+                ext:refreshSuwayomiRepos(function(err)
+                    self.mihon_state = err and "error" or "done"
+                    self.mihon_error = err and tostring(err) or nil
+                    if not self.closed then self:refresh() end
+                end)
+            end
+            if force then app:online(go) else go() end
+        end
+        if self.mihon_state == nil and app:isOnline() then
+            -- Not inside build(): the job's callback refreshes this screen.
+            self.mihon_state = "loading"
+            require("ui/uimanager"):nextTick(function() if not self.closed then load(false) end end)
+        end
+        local list, known = ext:suwayomiRepos()
+        for _, r in ipairs(list) do
+            rows[#rows + 1] = action(repo_label(r), r.url, function()
+                app:message(repo_label(r) .. "\n" .. tostring(r.url) ..
+                    "\n\nTo remove it, use the Suwayomi web interface.")
+            end, "extension")
+        end
+        if #list == 0 then
+            rows[#rows + 1] = { title = known and "No Mihon repos on the server yet" or "Not loaded yet",
+                subtitle = "Add one below (Keiyoushi and others publish an index URL)" }
+        end
+        local state = self.mihon_state
+        rows[#rows + 1] = action(state == "loading" and "Loading from your Suwayomi server…" or "Reload from server",
+            state == "error" and ("Could not load: " .. tostring(self.mihon_error):sub(1, 70))
+                or (not known and "Shown: repos of the extensions seen so far") or nil,
+            function() if self.mihon_state ~= "loading" then load(true) end end, "refresh")
+        rows[#rows + 1] = action("Add Mihon repo", "Index URL, e.g. https://example.org/index.min.json", function()
+            app:input("Mihon extension repo (index URL)", "https://", function(url)
+                self.mihon_state = "loading"; self:refresh()
+                app:online(function()
+                    ext:addSuwayomiRepo(url, function(err, r)
+                        self.mihon_state = "done"
+                        if err then app:message("Could not add the repo:\n" .. tostring(err))
+                        elseif r and r.failed and #r.failed > 0 then
+                            app:message("The Suwayomi server refused the repo:\n" .. tostring(r.failed[1].error))
+                        elseif r and r.added and #r.added > 0 then
+                            app:toast("Repo added. Its extensions are in Browse → Extensions.")
+                        else app:toast("Your Suwayomi server already has this repo") end
+                        if not self.closed then self:refresh() end
+                    end)
+                end)
+            end, { hint = "https://example.org/repo/index.min.json" })
+        end, "add")
+    end
+    rows[#rows + 1] = header("KomaHon extension servers")
     local function server_sub(r)
         local st = r.status or {}
         local parts = { r.enabled and "Active" or "Disabled" }
@@ -360,6 +435,10 @@ KINDS.repos = function(self, app)
         return table.concat(parts, " · ")
     end
     local servers = ext:repos()
+    if #servers == 0 then
+        rows[#rows + 1] = { title = "None added (none is built in)",
+            subtitle = "Lua sources for KomaHon; host your own (EXTENSION-SERVER.md)" }
+    end
     for _, r in ipairs(servers) do
         rows[#rows + 1] = action(r.url, server_sub(r), function()
             app:menu(r.url, {
@@ -383,14 +462,14 @@ KINDS.repos = function(self, app)
             })
         end, r.enabled and "public" or "extension")
     end
-    rows[#rows + 1] = action("Add server", "Address of a server (index.json is added if missing)", function()
+    rows[#rows + 1] = action("Add KomaHon server", "Address of a server (index.json is added if missing)", function()
         app:input("Extension server address", "https://", function(url)
             local added, err = ext:addRepo(url)
             if not added then return app:message(err) end
             self:refresh()
         end, { hint = "https://you.github.io/your-repo/" })
     end, "add")
-    if #servers > 0 then
+    if #servers > 0 or (cfg and cfg.url) then
         rows[#rows + 1] = action("Check for updates now", nil, function()
             app:online(function()
                 ext:checkUpdates(function(err, count, errors)
@@ -403,10 +482,10 @@ KINDS.repos = function(self, app)
         end, "refresh")
     end
     rows[#rows + 1] = header("About")
-    rows[#rows + 1] = { title = "Host your own server", subtitle = "Any static web host or GitHub Pages; see EXTENSION-SERVER.md" }
+    rows[#rows + 1] = { title = "Mihon repos list APK extensions", subtitle = "Only a Suwayomi server can run them" }
+    rows[#rows + 1] = { title = "KomaHon servers list Lua sources", subtitle = "Any static web host; see EXTENSION-SERVER.md" }
     rows[#rows + 1] = { title = "Checked every 12 h when Browse opens", subtitle = "Only when Wi-Fi is already on" }
-    rows[#rows + 1] = { title = "Mihon APK repos cannot run here.", subtitle = "For those, connect a Suwayomi server." }
-    return "Extension servers", rows
+    return "Extension repos", rows
 end
 
 KINDS.suwayomi = function(self, app)
@@ -464,7 +543,8 @@ KINDS.suwayomi = function(self, app)
         end, "sync"),
         action("Disconnect", nil, function()
             app.settings:delSetting("suwayomi"); app.settings:delSetting("suwayomi_sources")
-            app.settings:delSetting("suwayomi_extensions"); app:saveSettings(); app:loadSources(); self:refresh()
+            app.settings:delSetting("suwayomi_extensions"); app.settings:delSetting("suwayomi_repos")
+            app:saveSettings(); app:loadSources(); self:refresh()
         end, "close"),
         header("Help"),
         { title = "Suwayomi runs real Mihon extensions", subtitle = "Self-host it (Docker) on a PC/NAS/VPS; see SUWAYOMI.md" },

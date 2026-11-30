@@ -105,7 +105,9 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
   `scenario_backup.lua`, `scenario_ext.lua`, `scenario_tracking.lua`,
   `scenario_live.lua` (live MangaDex browse, download, read),
   `scenario_readme.lua` (README shots with real covers),
-  `scenario_sleep.lua` (each sleep screen choice and the NSFW override).
+  `scenario_sleep.lua` (each sleep screen choice and the NSFW override),
+  `scenario_open.lua` (the "Opening chapter" card, the page browser grid,
+  the Extensions tab and the Extension repos page).
 - `shot.lua` clears `settings/mangalibrary.lua`,
   `settings/mangalibrary-chapters/` and `settings/mangalibrary-library/` in
   the runtime directory and uses `/tmp/mangalibrary-shot`. If another agent
@@ -178,6 +180,10 @@ this was written): one file per manga in `settings/mangalibrary-library/`
 (named by md5 of the key), chapter lists in `settings/mangalibrary-chapters/`,
 everything else in `settings/mangalibrary.lua`. Writes are coalesced
 (2 s) and forced on KOReader's FlushSettings and when leaving the reader.
+The coalesced write runs in 50 ms slices (`App:_flushSlice`) so a big save
+does not freeze the UI; `App:flush()` writes everything at once. A sync
+sends back only the manga it changed (`App.syncSnapshot`/`syncDiff` in the
+job, `applySynced` with `opts`), so it writes only those.
 
 - `app:save(entry)`: that manga changed (progress, read marks).
 - `app:saveSettings()`: prefs, queue, sync state and other settings.
@@ -192,6 +198,24 @@ everything else in `settings/mangalibrary.lua`. Writes are coalesced
 rectangles; `refresh()` rebuilds everything. Hit-testing walks the list
 backwards, so a hit added later wins over an earlier one that overlaps.
 Add overlays (buttons on covers, dialogs) after what they cover.
+
+**Going back reuses the drawn page.** A screen with `keep_on_push = true`
+(library, updates, history, more, downloads, manga) keeps its draw ops when
+another screen is pushed over it, and `App:_show` shows them again without
+`build()` when `App:uiGen()` is unchanged. `uiGen` changes on `app:save`,
+`app:saveSettings`/`setPref`, any `app.settings:saveSetting`, `notifyTop`,
+new covers and `update_status`. If a screen's own state changes while it is
+hidden without any of those (a job callback), set `self.kept_gen = nil` (or
+call `self:refresh()`, which does that while hidden). A new screen is built
+once (by its init), not again by `_show`.
+
+**Files on the device are slow.** The storage is FAT: asking for a file that
+does not exist scans the whole folder, and nothing remembers the answer once
+the folder changes. Never probe for files per item per repaint or per poll
+tick. The cover cache answers from a listing kept in memory
+(`Cache:rescan`); use `covers:path/realPath/wants`, not `lfs.attributes`.
+`tools/manga-tests/perf_back.lua` counts builds, sorts, file look-ups, forks
+and writes for the common back actions: keep them at zero.
 
 **E-ink refresh costs.** `Kit.Screen:refresh()` uses `"ui"` (fast partial).
 Screen changes flash only every `App.FLASH_EVERY` (6) navigations; the

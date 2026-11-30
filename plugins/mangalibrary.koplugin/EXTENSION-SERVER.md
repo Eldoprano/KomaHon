@@ -101,10 +101,13 @@ python3 tools/build_extension_repo.py /var/www/manga-extensions --name "My exten
 
 ## Point the app at the server
 
-Go to **Browse → Extensions → ⋮ → Extension servers**, or tap the **Extension
-servers** row at the top of the Extensions tab.
+Go to **Browse → Extensions → ⋮ → Extension repos**, or tap the **Extension
+repos** row at the top of the Extensions tab. The page has two lists: the
+Mihon extension repos of your Suwayomi server (Mihon extensions run there;
+**Add Mihon repo** adds one to the server) and the KomaHon extension servers
+described here. It also has the **Show 18+ sources** switch.
 
-- **Add server.** Enter the server address, such as
+- **Add KomaHon server.** Enter the server address, such as
   `https://you.github.io/koreader/` or `http://192.168.1.10:8080/`.
   `index.json` is added automatically. You can also enter a full URL to an
   index file.

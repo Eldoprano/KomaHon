@@ -20,14 +20,51 @@ Cache.MAX_IMAGES = 30
 Cache.MAX_IMAGE_BYTES = 1024 * 1024
 Cache.MAX_CACHE_BYTES = 40 * 1024 * 1024   -- Browse covers; library covers are in keep/
 Cache.MAX_SECONDS = 150
+Cache.BACKFILL_REST_SECONDS = 120 -- pause after a background batch that saved nothing
+Cache.REQUEST_SECONDS = 40     -- one cover request (the transport's default is 60)
 Cache.FAIL_SECONDS = 30 * 60   -- don't retry a failed cover for this long
 Cache.THUMB_W = 360            -- width of thumbnails made from chapter pages
 Cache.KEEP_W = 450             -- library covers wider than this are shrunk (grid cards are ~230 px)
 Cache.KEEP_SHRINK_BYTES = 80 * 1024
 Cache.color = false            -- app pref "color_covers": keep colour in shrunk covers
 
+-- File name (without extension) of a cover id. Screens ask for the same ids
+-- on every repaint, so the two checksums are remembered.
+local key_memo, key_count = {}, 0
 local function key(url)
-    return string.format("%08x%08x", Zip.crc32(url), Zip.crc32(url:reverse()))
+    local k = key_memo[url]
+    if k then return k end
+    k = string.format("%08x%08x", Zip.crc32(url), Zip.crc32(url:reverse()))
+    if key_count >= 4000 then key_memo, key_count = {}, 0 end
+    key_memo[url], key_count = k, key_count + 1
+    return k
+end
+
+-- MangaDex sends browser-like User-Agents (http.lua's default) to a bot
+-- challenge page instead of the image, so its covers need an honest client
+-- name (the same one sources/lib/mangadex_base.lua uses). Covers saved by
+-- Mihon or a Suwayomi server are the original uploads, often several MB:
+-- ask for MangaDex's 512 px thumbnail of it first.
+Cache.MANGADEX_UA = "KOReader-MangaLibrary/0.2"
+-- Returns the URLs to try in order and the headers to send.
+function Cache.request(url, headers)
+    local host = url:match("^https?://([^/:?#]+)")
+    host = host and host:lower() or ""
+    if not (host == "mangadex.org" or host:sub(-13) == ".mangadex.org"
+        or host:sub(-17) == ".mangadex.network") then
+        return { url }, headers
+    end
+    local h = {}
+    for k, v in pairs(headers or {}) do h[k] = v end
+    local has_ua = false
+    for k in pairs(h) do if k:lower() == "user-agent" then has_ua = true end end
+    if not has_ua then h["User-Agent"] = Cache.MANGADEX_UA end
+    local urls = { url }
+    if host == "uploads.mangadex.org" and url:match("/covers/[^/?#]+/[^/?#]+$")
+        and not url:match("%.%d+%.jpg$") then
+        urls = { url .. ".512.jpg", url }
+    end
+    return urls, h
 end
 
 local function mkdirs(path)
@@ -179,13 +216,45 @@ function Cache.new(dir, on_update, client_factory)
     mkdirs(dir)
     mkdirs(dir .. "/keep")
     return setmetatable({ dir = dir, keep_dir = dir .. "/keep", on_update = on_update,
-        client_factory = client_factory, worker = nil, pending = nil, failed = {} }, Cache)
+        client_factory = client_factory, worker = nil, pending = nil, failed = {},
+        gen = 0 }, Cache)
 end
 
-local function find(prefix)
-    for _, suffix in ipairs({ "jpg", "png", "webp", "gif" }) do
-        local path = prefix .. "." .. suffix
-        if lfs.attributes(path, "mode") == "file" then return path end
+-- Which covers exist is answered from a listing of the two folders kept in
+-- memory. Asking the file system instead cost up to twelve look-ups per
+-- missing cover, each a scan of the whole folder on the FAT storage of an
+-- e-reader (a name that does not exist is never cached there), and the
+-- library asks for every cover on every repaint and every poll.
+local EXT_RANK = { jpg = 1, png = 2, webp = 3, gif = 4 }
+local function list_covers(dir)
+    local out, rank = {}, {}
+    for name in lfs.dir(dir) do
+        local base, ext = name:match("^([0-9a-f]+)%.([a-z]+)$")
+        local r = base and EXT_RANK[ext]
+        if r and (not rank[base] or r < rank[base]) then
+            out[base], rank[base] = dir .. "/" .. name, r
+        end
+    end
+    return out
+end
+local function dir_stamp(dir)
+    return tostring(lfs.attributes(dir, "modification"))
+end
+
+-- Read both folders again (the worker child, pruning or "Clear cover cache"
+-- changed them).
+function Cache:rescan()
+    self.stamp = dir_stamp(self.keep_dir) .. "|" .. dir_stamp(self.dir)
+    self.in_keep, self.in_dir = list_covers(self.keep_dir), list_covers(self.dir)
+    self.scanned = os.time()
+end
+-- Rescan when a folder changed behind our back (two look-ups of folders
+-- that exist: cheap), and now and then anyway (FAT keeps folder times in
+-- 2-second steps).
+function Cache:_fresh()
+    if not self.in_keep or os.time() - (self.scanned or 0) > 300
+        or self.stamp ~= dir_stamp(self.keep_dir) .. "|" .. dir_stamp(self.dir) then
+        self:rescan()
     end
 end
 
@@ -193,12 +262,15 @@ end
 -- from a downloaded chapter (used only when the real cover is missing).
 function Cache:realPath(url)
     if type(url) ~= "string" or not url:match("^https?://") then return nil end
+    if not self.in_keep then self:rescan() end
     local k = key(url)
-    return find(self.keep_dir .. "/" .. k) or find(self.dir .. "/" .. k)
+    return self.in_keep[k] or self.in_dir[k]
 end
 
 function Cache:altPath(alt)
-    return type(alt) == "string" and find(self.keep_dir .. "/" .. key(alt)) or nil
+    if type(alt) ~= "string" then return nil end
+    if not self.in_keep then self:rescan() end
+    return self.in_keep[key(alt)]
 end
 
 function Cache:path(url, alt)
@@ -215,7 +287,11 @@ function Cache:_pin(path)
     local base = path:sub(#self.dir + 2)
     if path:sub(1, #self.dir + 1) ~= self.dir .. "/" or base:find("/") then return path end
     local target = self.keep_dir .. "/" .. base
-    if os.rename(path, target) then return target end
+    if os.rename(path, target) then
+        local k = base:match("^([0-9a-f]+)%.")
+        if k and self.in_keep then self.in_dir[k], self.in_keep[k] = nil, target end
+        return target
+    end
     return path
 end
 
@@ -243,6 +319,12 @@ function Cache:_backfill()
         end
         return
     end
+    -- Nothing to fetch without a network (chapter thumbnails are made when
+    -- their manga is on screen).
+    if self.online and not self.online() then return end
+    -- The last batch got nothing (stopped, timed out, server down): do not
+    -- fork a new one every time a screen is shown.
+    if self.backfill_rest and os.time() < self.backfill_rest then return end
     local ok, items = pcall(self.backfill, Cache.MAX_IMAGES)
     if ok and type(items) == "table" and #items > 0 then self:start(items, true) end
 end
@@ -250,17 +332,6 @@ end
 function Cache:_poll()
     local worker = self.worker
     if not worker then return end
-    local changed = false
-    for _, item in ipairs(worker.items) do
-        local path = self:path(item.cover_url, item.cover_alt)
-        if path and path ~= item.cover_path then
-            item.cover_path = path; changed = true; worker.saved = worker.saved + 1
-        end
-    end
-    -- Background batches fetch covers that are not on screen: no repaint.
-    if changed and self.on_update and not worker.background then self.on_update() end
-    -- An update callback may close the grid and stop this worker.
-    if self.worker ~= worker then return end
     local done = true
     for _, pid in ipairs(worker.pids) do
         if not ffiutil.isSubProcessDone(pid) then
@@ -268,6 +339,22 @@ function Cache:_poll()
             if not ffiutil.isSubProcessDone(pid) then done = false end
         end
     end
+    -- One listing of the folders tells what the children saved since the
+    -- last tick (after the check above, so the last cover is not missed).
+    self:rescan()
+    local changed = false
+    for _, item in ipairs(worker.items) do
+        local path = self:path(item.cover_url, item.cover_alt)
+        if path and path ~= item.cover_path then
+            item.cover_path = path; changed = true; worker.saved = worker.saved + 1
+        end
+    end
+    -- Screens that kept a drawn page (see App:_show) redraw when covers arrived.
+    if changed then self.gen = self.gen + 1 end
+    -- Background batches fetch covers that are not on screen: no repaint.
+    if changed and self.on_update and not worker.background then self.on_update() end
+    -- An update callback may close the grid and stop this worker.
+    if self.worker ~= worker then return end
     if done then
         self.worker = nil
         UIManager:allowStandby()
@@ -295,6 +382,8 @@ function Cache:_poll()
         elseif worker.saved > 0 and not worker.killed then
             -- Something arrived, so the network works: keep filling the library.
             self:_backfill()
+        elseif worker.background and worker.saved == 0 then
+            self.backfill_rest = now + Cache.BACKFILL_REST_SECONDS
         end
     else
         UIManager:scheduleIn(0.5, worker.poll)
@@ -302,16 +391,7 @@ function Cache:_poll()
 end
 
 function Cache:start(items, background)
-    -- Calls may arrive while a previous page's worker is still running.
-    -- Stop work for the page no longer visible and retain only the newest
-    -- request. The poller reaps the old child before starting its successor.
-    if self.worker then
-        if background then return true end
-        self.pending = items
-        self.worker.killed = true
-        for _, pid in ipairs(self.worker.pids) do ffiutil.terminateSubProcess(pid) end
-        return true
-    end
+    self:_fresh()
     local visible, missing = {}, {}
     for i = 1, math.min(#items, Cache.MAX_IMAGES) do
         local item = items[i]
@@ -326,18 +406,46 @@ function Cache:start(items, background)
             -- The child leaves this marker when the cover really failed.
             item.cover_fail_mark = (prefix or (item.cover_alt and self.keep_dir .. "/" .. key(item.cover_alt))
                 or (self.dir .. "/none")) .. ".failed"
+            local cbz = item.cover_alt and not self:altPath(item.cover_alt) and item.cover_cbz or nil
             missing[#missing + 1] = { url = url, fail_mark = item.cover_fail_mark,
-                headers = item.cover_headers,
-                prefix = url and ((item.cover_keep and self.keep_dir or self.dir) .. "/" .. key(url)),
-                keep = item.cover_keep,
-                cbz = item.cover_alt and not self:altPath(item.cover_alt) and item.cover_cbz or nil,
+                headers = item.cover_headers, prefix = prefix,
+                id = url or ("cbz:" .. tostring(cbz)),
+                keep = item.cover_keep, cbz = cbz,
                 alt_prefix = item.cover_alt and (self.keep_dir .. "/" .. key(item.cover_alt)) }
         end
     end
+    local worker = self.worker
     -- Everything is cached already: the screen drew it, nothing to repaint.
-    -- Use the idle worker for the rest of the library.
+    -- A worker that is running goes on (coming back to a page whose covers
+    -- are all there must not kill and restart the batch that fills the rest
+    -- of the library), but what it saves is no longer on screen.
     if #missing == 0 then
-        if not background then self:_backfill() end
+        if background then return true end
+        self.pending = nil
+        if worker then worker.background = true
+        else self:_backfill() end -- use the idle worker for the rest of the library
+        return true
+    end
+    -- Calls may arrive while a previous page's worker is still running.
+    if worker then
+        if background then return true end
+        -- The same covers are being fetched already (a screen asks again
+        -- when it is shown and after every repaint): let that worker finish.
+        local covered = not worker.killed
+        for _, cover in ipairs(missing) do
+            if not worker.ids[cover.id] then covered = false; break end
+        end
+        if covered then
+            for _, item in ipairs(visible) do worker.items[#worker.items + 1] = item end
+            worker.background = false
+            self.pending = nil
+            return true
+        end
+        -- Stop work for the page no longer visible and retain only the newest
+        -- request. The poller reaps the old child before starting its successor.
+        self.pending = items
+        worker.killed = true
+        for _, pid in ipairs(worker.pids) do ffiutil.terminateSubProcess(pid) end
         return true
     end
     -- Two downloaders side by side: covers are small, so the time goes into
@@ -349,6 +457,9 @@ function Cache:start(items, background)
     for i, cover in ipairs(missing) do table.insert(shares[(i - 1) % children + 1], cover) end
     local function download_share(list)
         local http = self.client_factory and self.client_factory() or HTTP.new()
+        -- One slow or dead cover must not use up the batch's time: the
+        -- covers behind it would never be reached.
+        http.MAX_ATTEMPTS = 2
         local started = os.time()
         for index, cover in ipairs(list) do
             if os.time() - started >= Cache.MAX_SECONDS then break end
@@ -356,17 +467,24 @@ function Cache:start(items, background)
             local url_err
             if cover.url then
                 local part = cover.prefix .. ".part"
-                ok, err = pcall(function()
-                    -- Plain http only for user-configured servers (Suwayomi) whose
-                    -- cover URLs carry the server's auth headers.
-                    http:download(cover.url, part, cover.headers, Cache.MAX_IMAGE_BYTES * 3, nil,
-                        { allow_http = cover.url:match("^http://") ~= nil })
-                    local ext = image_type(part)
-                    local final = cover.prefix .. "." .. ext
-                    assert(os.rename(part, final))
-                    if cover.keep then Cache.shrinkKept(final, cover.prefix) end
-                end)
-                if not ok then os.remove(part); url_err = err end
+                local urls, headers = Cache.request(cover.url, cover.headers)
+                for _, url in ipairs(urls) do
+                    ok, err = pcall(function()
+                        -- Plain http only for user-configured servers (Suwayomi) whose
+                        -- cover URLs carry the server's auth headers.
+                        http:download(url, part, headers, Cache.MAX_IMAGE_BYTES * 3, nil,
+                            { allow_http = url:match("^http://") ~= nil, timeout = Cache.REQUEST_SECONDS })
+                        local ext = image_type(part)
+                        local final = cover.prefix .. "." .. ext
+                        assert(os.rename(part, final))
+                        if cover.keep then Cache.shrinkKept(final, cover.prefix) end
+                    end)
+                    if ok then break end
+                    os.remove(part)
+                    -- A dead network fails the same way for the next URL.
+                    if tostring(err):find("Wi%-Fi") then break end
+                end
+                if not ok then url_err = err end
             end
             if not ok and cover.cbz then
                 local cbz_ok, cbz_err = pcall(Cache.thumbFromCbz, cover.cbz, cover.alt_prefix .. ".jpg")
@@ -407,7 +525,9 @@ function Cache:start(items, background)
         end
     end
     if #pids == 0 then return false end
-    local worker = { pids = pids, items = visible, started = os.time(),
+    local ids = {}
+    for _, cover in ipairs(missing) do ids[cover.id] = true end
+    worker = { pids = pids, items = visible, ids = ids, started = os.time(),
         background = background, saved = 0 }
     worker.poll = function() self:_poll() end
     self.worker = worker
@@ -436,6 +556,7 @@ function Cache:stop()
             end
         end
         self.worker = nil
+        self.stamp = nil -- the killed children may have saved covers: list again
         UIManager:scheduleIn(0.8, reap)
     end
 end
@@ -455,6 +576,7 @@ function Cache:pruneKept(wanted)
         local base = name:match("^([0-9a-f]+)%.[a-z]+$")
         if base and not names[base] and os.remove(self.keep_dir .. "/" .. name) then removed = removed + 1 end
     end
+    if removed > 0 then self:rescan() end
     return removed
 end
 

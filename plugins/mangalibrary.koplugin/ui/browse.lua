@@ -170,6 +170,7 @@ end
 function Browse:sourceRows()
     local app = self.app
     local rows = {}
+    local hint_at = 1 -- the hint goes first, where people look (nsfwHintRow)
     local last = app.settings:readSetting("last_used_source")
     local pinned = app.settings:readSetting("pinned_sources") or {}
     local function row(source)
@@ -209,7 +210,8 @@ function Browse:sourceRows()
             end
         end
     end
-    rows[#rows + 1] = self:nsfwHintRow("sources", hidden, "Installed sources")
+    local hint = self:nsfwHintRow("sources", hidden, "Installed sources")
+    if hint then table.insert(rows, hint_at, hint) end
     self.empty_text = "No sources for the selected languages.\nInstall some in the Extensions tab."
     if #app.source_errors > 0 then
         rows[#rows + 1] = { header = "Problems" }
@@ -286,21 +288,10 @@ function Browse:extensionRows()
         return { title = ext.name, subtitle = sub, icon = "extension", button = button,
             cb = function() self:extensionInfo(ext) end }
     end
-    local servers = app.extensions.repos and app.extensions:repos() or {}
-    local active = 0
-    for _, r in ipairs(servers) do if r.enabled then active = active + 1 end end
-    local checked = app.extensions.lastChecked and app.extensions:lastChecked()
-    local sub
-    if #servers == 0 then sub = "None added · host your own (see EXTENSION-SERVER.md)"
-    else
-        sub = active .. " of " .. #servers .. " active"
-        if checked then
-            local age = math.max(0, os.time() - checked)
-            sub = sub .. " · checked " .. (age < 3600 and (math.floor(age / 60) .. " min") or (math.floor(age / 3600) .. " h")) .. " ago"
-        end
-    end
-    rows[#rows + 1] = { title = "Extension servers", subtitle = sub, icon = "public",
-        cb = function() app:open("options", { kind = "repos" }) end }
+    rows[#rows + 1] = self:repoRow()
+    -- Right below it, on the first page: the available list can be
+    -- hundreds of rows long, a hint at its end is never seen.
+    rows[#rows + 1] = self:nsfwHintRow("extensions", hidden, "Extensions")
     if #updates > 0 then
         rows[#rows + 1] = { header = "Updates pending (" .. #updates .. ")" }
         if #updates > 1 then
@@ -322,7 +313,6 @@ function Browse:extensionRows()
         end
         rows[#rows + 1] = ext_row(e)
     end
-    rows[#rows + 1] = self:nsfwHintRow("extensions", hidden, "Extensions")
     if not app.settings:readSetting("suwayomi") then
         rows[#rows + 1] = { header = "More extensions" }
         rows[#rows + 1] = { title = "Connect a Suwayomi server", icon = "sync",
@@ -331,6 +321,37 @@ function Browse:extensionRows()
     end
     self.empty_text = "No extensions."
     return rows
+end
+
+-- "Extension repos" row: Mihon repos (on the Suwayomi server) and KomaHon's
+-- own extension servers, both edited on the options "repos" page.
+function Browse.repoSummary(app)
+    local ext = app.extensions
+    local servers = ext.repos and ext:repos() or {}
+    local active = 0
+    for _, r in ipairs(servers) do if r.enabled then active = active + 1 end end
+    local function n(count, one, many) return count .. " " .. (count == 1 and one or many) end
+    local komahon = n(active, "KomaHon server", "KomaHon servers")
+    if active ~= #servers then komahon = komahon .. " (" .. #servers - active .. " off)" end
+    if not app.settings:readSetting("suwayomi") then
+        return "No Suwayomi server for Mihon repos · " .. komahon
+    end
+    local mihon, known = {}, true
+    if ext.suwayomiRepos then mihon, known = ext:suwayomiRepos() end
+    if not known and #mihon == 0 then return "Mihon repos on your Suwayomi server · " .. komahon end
+    return n(#mihon, "Mihon repo", "Mihon repos") .. " · " .. komahon
+end
+
+function Browse:repoRow()
+    local app = self.app
+    local sub = Browse.repoSummary(app)
+    local checked = app.extensions.lastChecked and app.extensions:lastChecked()
+    if checked then
+        local age = math.max(0, os.time() - checked)
+        sub = sub .. " · checked " .. (age < 3600 and (math.floor(age / 60) .. " min") or (math.floor(age / 3600) .. " h")) .. " ago"
+    end
+    return { title = "Extension repos", subtitle = sub, icon = "public",
+        cb = function() app:open("options", { kind = "repos" }) end }
 end
 
 function Browse:install(ext)
@@ -407,7 +428,7 @@ function Browse:extensionMenu()
     app:menu("Extensions", {
         { text = "Check for updates", callback = function() self:refreshExtensions() end },
         { text = "Update all", enabled = app.extensions:updateCount() > 0, callback = function() self:updateAll() end },
-        { text = "Extension servers", callback = function() app:open("options", { kind = "repos" }) end },
+        { text = "Extension repos", callback = function() app:open("options", { kind = "repos" }) end },
         { text = "Suwayomi server", callback = function() app:open("options", { kind = "suwayomi" }) end },
         { text = "Languages", callback = function() app:open("options", { kind = "languages" }) end },
         { text = (app:pref("show_nsfw") and "Hide" or "Show") .. " 18+ sources", callback = function()

@@ -4,7 +4,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
 
-local Downloads = Kit.Screen:extend{ name = "mangalibrary_downloads", swipe_back = true }
+local Downloads = Kit.Screen:extend{ name = "mangalibrary_downloads", swipe_back = true, keep_on_push = true }
 
 function Downloads:setup() self.page = 1 end
 
@@ -140,6 +140,8 @@ function Downloads:goPage(p)
     self.page = p
     self:refresh("partial")
 end
-function Downloads:onAppChanged() self:refresh() end
+function Downloads:onAppChanged(reason)
+    if not Kit.quietChange(reason) then self:refresh() end
+end
 
 return Downloads

@@ -6,7 +6,9 @@ local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
 local UIManager = require("ui/uimanager")
 
-local Library = Kit.Screen:extend{ name = "mangalibrary_library" }
+-- keep_on_push: back from the sort sheet, the download queue, settings or a
+-- manga shows the grid as it was drawn when nothing changed (App:_show).
+local Library = Kit.Screen:extend{ name = "mangalibrary_library", keep_on_push = true }
 
 function Library:setup()
     self.page = 1
@@ -14,7 +16,29 @@ function Library:setup()
     self.cat_index = self.app.settings:readSetting("library_last_category") or 1
 end
 
+-- Filtering and sorting the whole library is redone only when something
+-- stored changed (App.ui_gen: a save, a setting, the queue), not for every
+-- repaint (page turns, covers arriving, selection).
+function Library:cached(what, compute)
+    local stamp = (self.app.ui_gen or 0) .. "|" .. tostring(self.query)
+    local cache = self.list_cache
+    if not cache or cache.stamp ~= stamp then
+        cache = { stamp = stamp }
+        self.list_cache = cache
+    end
+    local value = cache[what]
+    if value == nil then
+        value = compute()
+        cache[what] = value
+    end
+    return value
+end
+
 function Library:categoryTabs()
+    return self:cached("tabs", function() return self:_categoryTabs() end)
+end
+
+function Library:_categoryTabs()
     local app = self.app
     local tabs = {}
     local counts = app:pref("show_category_counts")
@@ -62,6 +86,10 @@ function Library:filtered(list)
 end
 
 function Library:entries(category)
+    return self:cached("entries:" .. tostring(category), function() return self:_entries(category) end)
+end
+
+function Library:_entries(category)
     local app = self.app
     local out = self:filtered(app:favorites(category))
     local sort, desc = app:pref("library_sort"), app:pref("library_sort_desc")
@@ -75,9 +103,13 @@ function Library:entries(category)
         latest = latest_upload,
         added = function(e) return e.date_added or 0 end,
     })[sort] or title
+    -- One key per manga, not one per comparison (the unread and latest
+    -- keys walk the chapter list).
+    local keys, titles = {}, {}
+    for _, e in ipairs(out) do keys[e], titles[e] = keyfn(e), title(e) end
     table.sort(out, function(a, b)
-        local ka, kb = keyfn(a), keyfn(b)
-        if ka == kb then return title(a) < title(b) end
+        local ka, kb = keys[a], keys[b]
+        if ka == kb then return titles[a] < titles[b] end
         if desc then return ka > kb end
         return ka < kb
     end)
@@ -248,7 +280,7 @@ function Library:onShown()
 end
 function Library:onCoversUpdated() self:refresh() end
 function Library:onAppChanged(reason)
-    if reason == "queue" then return end -- badges refresh on next build
+    if reason == "queue" or Kit.quietChange(reason) then return end -- badges refresh on next build
     self:refresh()
 end
 

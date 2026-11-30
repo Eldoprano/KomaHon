@@ -7,7 +7,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
 
-local MangaScreen = Kit.Screen:extend{ name = "mangalibrary_manga", swipe_back = false }
+local MangaScreen = Kit.Screen:extend{ name = "mangalibrary_manga", swipe_back = false, keep_on_push = true }
 
 local STATUS = { ongoing = "Ongoing", completed = "Completed", hiatus = "On hiatus",
     cancelled = "Cancelled", publishing_finished = "Publishing finished", unknown = "Unknown" }
@@ -41,6 +41,9 @@ function MangaScreen:fetch()
         self.job = app:refreshManga(self.entry, function(err, entry)
             self.loading, self.job = false, nil
             if err then self.error = err else self.entry = entry end
+            -- Finished while another screen is on top: the kept page still
+            -- says "loading".
+            self.kept_gen = nil
             if not self.closed then
                 self:refresh()
                 local cover = app:coverItem(self.entry)
@@ -64,7 +67,9 @@ function MangaScreen:rebuild()
 end
 
 function MangaScreen:onCoversUpdated() self:refresh() end
-function MangaScreen:onAppChanged() self:refresh() end
+function MangaScreen:onAppChanged(reason)
+    if not Kit.quietChange(reason) then self:refresh() end
+end
 
 function MangaScreen:chapters()
     local app, entry = self.app, self.entry

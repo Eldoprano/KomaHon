@@ -17,7 +17,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Reading = dofile(HERE .. "reading.lua")
 
 local Sleep = {}
-Sleep.CHOICES = { "page", "logo", "name", "text" }
+Sleep.CHOICES = { "page", "page_always", "logo", "name", "text" }
 Sleep.LOGO = HERE .. "assets/sleep_logo.png"
 Sleep.NAME = HERE .. "assets/sleep_name.png"
 
@@ -59,6 +59,7 @@ function Sleep.mode(app)
     if not active then return nil end
     local mode = app:pref("sleep_screen") or "page"
     if mode == "page" and Sleep.isNsfw(app, entry) then mode = "logo" end
+    if mode == "page_always" then mode = "page" end -- the page stays, 18+ or not
     return mode
 end
 

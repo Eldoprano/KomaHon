@@ -80,7 +80,8 @@ function Manga:moveSleepMessage()
 end
 
 -- The file browser comes up for a moment before the manga screens cover it
--- (start-up, leaving a chapter), and is never drawn. Taps queued meanwhile
+-- (start-up, leaving a chapter), and is never drawn (leaving a chapter: the
+-- manga screens go up from its Show event, Reading.restore). Taps queued meanwhile
 -- (a slow close, impatient tapping) would land on its undrawn title-bar
 -- buttons, which crashes KOReader (IconButton: image.dimen is nil). Swallow
 -- taps until a manga screen is up again.
@@ -93,7 +94,14 @@ function Manga:guardFileManager()
     fm.handleEvent = function(widget, event)
         -- App:_show lifts the guard shortly after a manga screen is up.
         if app.fm_guard and event and event.handler == "onGesture" then return true end
-        return handleEvent(widget, event)
+        local result = handleEvent(widget, event)
+        -- Leaving a chapter: put the manga screens over the browser now,
+        -- in the tick it is shown, so it is never painted (Reading.restore).
+        if event and event.handler == "onShow" and app.restore_now then
+            local ok, err = pcall(app.restore_now)
+            if not ok then logger.warn("mangalibrary restore", err) end
+        end
+        return result
     end
     -- Never leave the browser dead if no manga screen comes up.
     UIManager:scheduleIn(5, function()
