@@ -307,12 +307,21 @@ function App:loadChapterFiles()
     end
 end
 
+-- Returns true only when the whole text is in place. A full disk often shows
+-- only at close() (a small file sits in the buffer until then): renaming
+-- after a failed close would put a cut-off file over the good one, and a
+-- manga whose file cannot be read is gone from the library at the next start.
 local function write_atomic(path, text)
-    local f = io.open(path .. ".part", "wb")
+    local part = path .. ".part"
+    local f = io.open(part, "wb")
     if not f then return false end
     local ok = f:write(text)
-    f:close()
-    return ok and os.rename(path .. ".part", path)
+    local closed = f:close()
+    if not (ok and closed) then
+        os.remove(part)
+        return false
+    end
+    return os.rename(part, path) and true or false
 end
 
 -- Write (or remove) the files of one manga. Unchanged files are not written.
@@ -329,9 +338,12 @@ function App:_flushKey(key, cdir, ldir)
         return
     end
     local chapters = entry.chapters
+    local failed = false
     if chapters and self.chapters_saved[key] ~= chapters then
         if write_atomic(chapter_file(cdir, key), "return " .. dump(chapters) .. "\n") then
             self.chapters_saved[key] = chapters
+        else
+            failed = true
         end
     end
     entry.chapters = nil
@@ -339,11 +351,25 @@ function App:_flushKey(key, cdir, ldir)
     entry.chapters = chapters
     if ok then
         text = "return " .. text .. "\n"
-        if text ~= self.entry_saved[key] and write_atomic(entry_file(ldir, key), text) then
-            self.entry_saved[key] = text
+        if text ~= self.entry_saved[key] then
+            if write_atomic(entry_file(ldir, key), text) then
+                self.entry_saved[key] = text
+            else
+                failed = true
+            end
         end
     else
         logger.warn("mangalibrary: cannot save", key, text)
+    end
+    -- A write that failed (storage full, card error) is tried again with
+    -- the next save or flush instead of being forgotten.
+    if failed then
+        self.unsaved_keys = self.unsaved_keys or {}
+        if not self.unsaved_keys[key] then logger.warn("mangalibrary: could not write the files of", key) end
+        self.unsaved_keys[key] = true
+    elseif self.unsaved_keys then
+        self.unsaved_keys[key] = nil
+        if next(self.unsaved_keys) == nil then self.unsaved_keys = nil end
     end
 end
 
@@ -359,6 +385,10 @@ function App:_takeFlushWork()
         end
     else
         for key in pairs(self.dirty_keys or {}) do keys[#keys + 1] = key end
+        -- Writes that failed last time.
+        for key in pairs(self.unsaved_keys or {}) do
+            if not (self.dirty_keys and self.dirty_keys[key]) then keys[#keys + 1] = key end
+        end
     end
     self.dirty_keys, self.dirty_all = nil, false
     return work
@@ -368,7 +398,9 @@ function App:_flushSettings()
     if self.settings_dirty then
         self.settings_dirty = false
         local data = self.settings.data
-        data.library = nil
+        -- A library still kept in the settings file (older versions) leaves
+        -- it only once every manga has its own file.
+        if not self.unsaved_keys then data.library = nil end
         data.categories, data.prefs = self.categories, self.prefs
         local ok, err = pcall(self.settings.flush, self.settings)
         if not ok then logger.warn("mangalibrary: saving settings failed", err) end
@@ -411,6 +443,12 @@ function App:_flushSlice()
     self.flush_work = nil
     self:_flushSettings()
     self.save_scheduled = false
+    if self.unsaved_keys and not self.save_failed_warned then
+        self.save_failed_warned = true
+        pcall(self.toast, self, "Could not save your library. Is the storage full?")
+    elseif not self.unsaved_keys then
+        self.save_failed_warned = nil
+    end
     -- Something was saved while the slices ran.
     if self.dirty_all or self.dirty_keys or self.settings_dirty then
         self:_scheduleFlush()
