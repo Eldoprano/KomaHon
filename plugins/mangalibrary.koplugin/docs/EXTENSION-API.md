@@ -1,13 +1,9 @@
 # Using the extension server from other apps
 
-Manga Library gets its sources from two kinds of server. Both are plain,
-self-hosted services, and neither is tied to this plugin:
-
-1. **Suwayomi-Server** runs the real Mihon/Keiyoushi extension APKs and
-   offers them over a GraphQL API. Any client that speaks HTTP can use every
-   Mihon extension this way. This is the universal route.
-2. **A static Lua extension repo** (`index.json` plus Lua files). Only useful
-   to clients that run Lua source adapters like this plugin does.
+KomaHon gets its sources from a **Suwayomi-Server**, which runs the real
+Mihon/Keiyoushi extension APKs and offers them over a GraphQL API. It is a
+plain, self-hosted service and not tied to this plugin: any client that
+speaks HTTP can use every Mihon extension this way.
 
 On top of Suwayomi, the reference deployment adds an AVIF-to-JPEG proxy and a
 timer that keeps extensions updated.
@@ -38,6 +34,14 @@ mutation, renewed with `refreshToken`) also works; access tokens live
 Use HTTPS, or a LAN/VPN address. Basic auth sends the password with every
 request.
 
+A server shared by many readers (the KomaHon server is one) has no login and
+sits behind a gate that lets through reading, browsing, installing and
+updating extensions, and the library and read-state mutations, and refuses
+what would change the server for everybody (settings, extension stores,
+uninstalling, source preferences, backup uploads, introspection). A refused
+request gets **HTTP 403** with a body in GraphQL's error shape,
+`{"errors":[{"message":"<reason>"}]}`; show that reason.
+
 The examples use these shell variables and `jq`:
 
 ```sh
@@ -58,7 +62,7 @@ gql '{aboutServer{name version buildType}}'
 - Source ids are `LongString` (64-bit). Send and store them as **strings**;
   they do not fit in a double.
 - Manga and chapter ids are `Int`. They are database ids of that server
-  only; see section 5 for ids that survive a server change.
+  only; see section 4 for ids that survive a server change.
 - Timestamps are `LongString`, usually milliseconds.
 
 ### Extension repositories
@@ -318,28 +322,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now suwayomi-update-exte
 The script expects `server.conf` at `/var/lib/suwayomi/data/server.conf`;
 edit `CONF` for another data directory.
 
-## 4. Static Lua extension repo
-
-The plugin's own extension server is a folder of static files built by
-`tools/build_extension_repo.py`. Full description:
-[EXTENSION-SERVER.md](../EXTENSION-SERVER.md). In short, `index.json` is a
-list of entries:
-
-```json
-{ "id": "asurascans", "name": "Asura Scans", "lang": "en", "version": 1, "nsfw": false,
-  "file": "catalog/asurascans.lua", "path": "catalog/asurascans.lua", "sha256": "...",
-  "deps": [ { "path": "sources/lib/html.lua", "sha256": "..." } ] }
-```
-
-- `file` is relative to `index.json`, absolute (`/...`), or a full URL.
-- Clients must check every file against its `sha256` before using it, and
-  offer an update only when `version` goes up.
-- The files are Lua source adapters following [CONTRACT.md](../CONTRACT.md)
-  (`popular`, `latest`, `search`, `details`, `chapters`, `pages`). Another
-  app can reuse them only if it can run Lua with that `http` object; for
-  everything else, use Suwayomi.
-
-## 5. Ids that work across apps and servers
+## 4. Ids that work across apps and servers
 
 **Mihon source id.** Every Mihon source has a 64-bit id derived from its
 name, language and version:

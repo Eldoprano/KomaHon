@@ -8,7 +8,8 @@ A Mihon-style manga app for e-readers. KomaHon is a fork of
 [KOReader](https://github.com/koreader/koreader) with a manga plugin built in:
 browse sources, keep a library with categories, read online or download
 chapters, and stay in sync with Mihon through SyncYomi or backup files.
-Mihon extensions work through a self-hosted Suwayomi server.
+Its sources are Mihon extensions, running on the KomaHon server or on your
+own Suwayomi server.
 
 Built on and tested with a Kobo Glo (N613, e-ink). It should run anywhere
 KOReader runs, but nothing else has been tried yet.
@@ -22,18 +23,21 @@ KOReader runs, but nothing else has been tried yet.
 
 ## What it can do
 
-- **Any Mihon extension**, through a
-  [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) you host.
-  Suwayomi runs the same extensions Mihon uses, and their sources show up in
-  KomaHon like its own: browse, search, read, download. Add Mihon extension
-  repositories (Keiyoushi, for example) from the Extensions tab. A manga
-  synced from your phone whose extension the server doesn't have yet gets it
-  installed the first time you open it. The server setup, including a timer
-  that keeps installed extensions up to date, is in
+- **Sources are Mihon extensions.** They run on a
+  [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server), which runs
+  the same extensions Mihon uses; KomaHon shows their sources to browse,
+  search, read and download. Out of the box that is the KomaHon server, so
+  there is nothing to set up: install the extensions you want in **Browse →
+  Extensions**. The server keeps them up to date. A manga synced from your
+  phone whose extension the server doesn't have yet gets it installed the
+  first time you open it, and after restoring a backup KomaHon offers to
+  install the extensions it needs.
+- **Or your own Suwayomi server**, set in **Settings → Suwayomi server**.
+  There you also choose the extension repositories (Keiyoushi, for example)
+  and can remove extensions; the KomaHon server is shared by everyone, so it
+  picks its repositories itself. The server setup is in
   [komahon-backend](https://github.com/Eldoprano/komahon-backend); see also
   [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md).
-- **No server needed to start**: MangaDex, WeebCentral and 34 more sources
-  are built in and run on the e-reader itself.
 - **Browse** sources by language with Popular, Latest, Search and filters,
   search all of them at once, and **migrate** a manga to another source
   keeping read chapters, categories and trackers.
@@ -139,8 +143,9 @@ Your library and settings stay on the Kobo.
 2. On the Kobo's home screen, tap **KomaHon** in the bottom bar (the book
    icon), then **KomaHon** in the small menu that opens. The library opens;
    the first start takes a few seconds.
-3. Go to **Browse** and pick a source (MangaDex works without any setup).
-   Search for a title, add it to the library, and tap a chapter to read it.
+3. Go to **Browse** and pick a source. More are in the **Extensions** tab:
+   tap **Install** next to one. Search for a title, add it to the library,
+   and tap a chapter to read it.
 4. Coming from Mihon? **More → Data and storage → Restore backup → Upload
    from your phone** brings your library over (see above).
 
@@ -177,13 +182,12 @@ nobody has looked at it there yet.
 ## More documentation
 
 - [SYNC.md](plugins/mangalibrary.koplugin/SYNC.md): Mihon backups and SyncYomi.
-- [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md): running Suwayomi-Server for Mihon extensions.
-- [EXTENSION-SERVER.md](plugins/mangalibrary.koplugin/EXTENSION-SERVER.md): hosting your own Lua
-  extension server.
+- [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md): the KomaHon server, and running your own
+  Suwayomi-Server.
 - [EXTENSION-API.md](plugins/mangalibrary.koplugin/docs/EXTENSION-API.md): using the same server setup
   from other apps.
 - [TRACKING.md](plugins/mangalibrary.koplugin/TRACKING.md): tracker setup.
-- [CONTRACT.md](plugins/mangalibrary.koplugin/CONTRACT.md): source adapter and library data contracts.
+- [CONTRACT.md](plugins/mangalibrary.koplugin/CONTRACT.md): source and library data contracts.
 - [AGENTS.md](plugins/mangalibrary.koplugin/AGENTS.md): notes for people and coding agents working on
   the code (layout, tests, packaging, gotchas).
 
@@ -208,8 +212,7 @@ Everything else is in the plugin.
 
 ## Licence and provenance
 
-AGPL-3.0 (see [COPYING](COPYING)), like KOReader. Source ports keep the Keiyoushi
-Apache-2.0 attribution in [`sources/NOTICE.md`](plugins/mangalibrary.koplugin/sources/NOTICE.md). Icons: Material Design Icons
+AGPL-3.0 (see [COPYING](COPYING)), like KOReader. Icons: Material Design Icons
 (Apache-2.0, `plugins/mangalibrary.koplugin/icons/LICENSE.txt`). CA bundle: Mozilla via curl (MPL-2.0).
 No APK binaries are distributed; the only manga artwork is the cover thumbnails and one page in the screenshots.
 

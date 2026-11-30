@@ -1,13 +1,14 @@
-# Manga Library internal contracts (v2)
+# KomaHon internal contracts (v2)
 
-Shared by sources, the Suwayomi bridge, backup/sync and trackers. UI code lives in
+Shared by the Suwayomi bridge (the only place sources come from),
+backup/sync and trackers. UI code lives in
 `main.lua`, `ui/*.lua` and is owned by the UI work; other modules must not
 require UI widgets so they stay testable with plain LuaJIT + the KOReader runtime.
 
 ## HTTP client (`http.lua`)
 
 Every network function receives an `http` object. It runs blocking in a forked
-subprocess on device, so source code may simply call it synchronously.
+subprocess on device, so code using it may simply call it synchronously.
 
 ```lua
 http:get(url, headers)                 --> body string (max 8 MiB), HTTPS only
@@ -28,12 +29,17 @@ HTTP.decode_json(str), HTTP.form_encode(tbl)
 * Responses are not gzip-decoded; `Accept-Encoding: identity` is always sent.
 * Errors are Lua errors (strings). Use `pcall` where a partial result is fine.
 
-## Source adapter (`sources/*.lua`, `catalog/*.lua`)
+## Source adapter
 
-A source file returns a table. Required fields: `id` (stable, lowercase,
-`[a-z0-9_.-]`), `name`, `lang` (ISO code or "all"), `version` (integer, bump on
-change). Optional: `nsfw` (bool), `base_url`, `supports_latest` (bool),
-`description`, `filters` (see below), `rate_limit` (seconds between requests).
+Every source is a Mihon extension on a Suwayomi server. `suwayomi.lua`
+(`Suwayomi:makeSource`) wraps each of the server's sources in the table
+below, which is what the rest of the app (`app.sources[id]`, the download
+queue, the screens) works with; `App:registerSource` accepts any table of
+this shape (the tests use stubs, `tools/manga-tests/fakesources.lua`).
+
+Required fields: `id` (stable; `suwayomi:<mihon source id>`), `name`, `lang`
+(ISO code or "all"), `version` (integer). Optional: `nsfw` (bool),
+`base_url`, `supports_latest` (bool), `description`, `filters` (see below).
 
 ```lua
 source:popular(http, page)              --> { items = {Item...}, has_next = bool }
@@ -48,16 +54,27 @@ source:pages(http, chapter)             --> { { url=, headers=, key= }... }
 * `Details` = `{ title=, author=, artist=, description=, genres = {"..."},
   status = "ongoing"|"completed"|"hiatus"|"cancelled"|"publishing_finished"|"unknown",
   cover_url=, url=, nsfw = true|false|nil }` (`nsfw`: the manga itself is
-  adult content, e.g. MangaDex's erotica/pornographic rating; KomaHon then
-  never leaves its page on the sleep screen)
+  adult content; KomaHon then never leaves its page on the sleep screen)
 * `Chapter` = `{ id = "stable-id" (string), title =, url =, number = float|nil,
   date_upload = unix seconds|nil, scanlator = string|nil }`
 * Page images must be JPEG/PNG/GIF/WebP. Headers such as Referer go in `headers`.
 * `key` (optional): a name for the page that stays the same when its `url`
   changes between calls (temporary image servers, signed links). A resumed
   download keeps the pages it already has by `key`, else by `url`.
-* `id` values are persisted: never derive them from list position.
-* Never fetch or execute remote Lua code from a source.
+* `id` values are persisted: never derive them from list position. Suwayomi
+  adapters use the extension's own manga and chapter URLs (what Mihon
+  stores), so an entry matches the same manga in a Mihon backup or sync.
+* The app never fetches or executes remote Lua code.
+
+Library entries may name a source that is not in `app.sources`:
+
+* `suwayomi:<id>` the server does not run yet: its extension is installed
+  on the server when the manga is opened (`App:installSuwayomiSource`).
+* anything else (`App:sourceGone`): a source KomaHon used to ship as Lua
+  code (`removedsources.lua` has their names and their Mihon id mapping,
+  nothing that can load a manga), or `mihon:<id>` kept by a restore without
+  a server. These entries keep read state and downloads, show "Source not
+  available", and are moved with Migrate.
 * `filters` (optional): `{ { key="sort", name="Sort", type="select", options={{"Popular","popular"},...}, default=1 },
   { key="genre", name="Genres", type="multi", options={{"Action","1"},...} },
   { key="status", name="Status", type="select", options=... } }` — search
@@ -86,8 +103,13 @@ library["<source_id>:<manga_id>"] = {
   viewer = nil|"ltr"|"rtl"|"vertical"|"webtoon",   -- per-manga reader override
 }
 settings `categories` = { "Name", ... } (ordered; "Default" is implicit)
-settings `extension_repos` = { "https://.../index.json" }
-settings `suwayomi` = { url=, username=, password= }
+settings `suwayomi` = { url=, username=, password=, auth_mode=, avif_proxy= }
+    -- the reader's own server; unset: the KomaHon server (`suwayomi_url` in
+    -- buildconfig.lua, no login). Read it with `Suwayomi.config(settings)` /
+    -- `app:suwayomiConfig()`, never directly: that also says whether the
+    -- server is the shared one (`cfg.shared`).
+settings `suwayomi_sources`, `suwayomi_extensions`, `suwayomi_repos`
+    -- what the server listed last (for offline use); dropped when the server changes
 settings `trackers` = { anilist = { token= , expires= }, mal = {...}, ... }
 ```
 

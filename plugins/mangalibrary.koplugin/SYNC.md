@@ -45,10 +45,17 @@ Which source a manga opens with:
 
 | Mihon source | Here | Ids |
 |---|---|---|
-| MangaDex (any language) | `mangadex` | `/manga/<uuid>` → manga id `<uuid>`, `/chapter/<uuid>` → chapter id |
-| Weeb Central | `weebcentral` | `/series/<id>/<slug>` → `<id>`, `/chapters/<id>` → `<id>` |
-| any bundled catalog source (Madara, MangaThemesia, Mangabox, MangaHere/Fox, Asura, Flame, WEBTOON, …) | its catalog id, enabled automatically after a sync brings manga from it | per source, from `source.mihon` (see `sources/lib/mihon.lua`); Mihon's url and memo are kept for the way back |
-| anything else | `suwayomi:<mihon source id>` when a Suwayomi server is set up (`suwayomi_fallback`), otherwise listed as *unknown source* | the Mihon URL is the id |
+| any Mihon extension | `suwayomi:<mihon source id>`: the same extension on the Suwayomi server (the KomaHon server, or your own) | the Mihon URL is the id |
+| a manga this library already holds under a source KomaHon no longer has (`mangadex`, `weebcentral`, `mangakakalot`, …) | that entry | per source, in `removedsources.lua`; Mihon's url and memo are kept for the way back |
+| any source, in a build without a Suwayomi server | kept as `mihon:<mihon source id>` by a restore, listed as *unknown source* by a sync | the Mihon URL is the id |
+
+Older versions of KomaHon had MangaDex, WeebCentral and 34 other sources
+built in. Manga added with them stay in the library, with what you read and
+downloaded, and say **Source not available**; **Migrate** moves one to the
+matching Mihon extension (More → *Migrate N manga from removed sources*
+goes through all of them). Until then a backup or a sync still carries them
+as the Mihon manga they are, so the phone keeps seeing them and their
+progress, and they come back to the same entry here.
 
 Unknown sources are reported with their name and number of manga
 (`result.unknown_sources`), and their entries are returned raw
@@ -158,28 +165,31 @@ part of the settings file.
 
 ## Any Mihon extension through Suwayomi
 
-Sources without a native adapter (NHentai, MangaFire, Bato, …) run as the
-real Mihon extension on a [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
-Set one up once (Browse → Extensions → Suwayomi server, or a settings import
-with a `suwayomi` block); after that:
+Every source runs as the real Mihon extension on a
+[Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server): the KomaHon
+server, or your own (Settings → Suwayomi server, or a settings import with a
+`suwayomi` block; see [SUWAYOMI.md](SUWAYOMI.md)).
 
-- Synced manga from unknown sources land in the library as
-  `suwayomi:<mihon source id>`, with Mihon's own manga/chapter URLs as ids.
+- Synced manga land in the library as `suwayomi:<mihon source id>`, with
+  Mihon's own manga/chapter URLs as ids.
+- After a restore, the extensions the backup's manga need and the server
+  does not run yet are listed, with **Install** and **Not now**.
 - Opening one whose extension the server lacks installs exactly that
   extension on the server (same name, source id checked). The server only
   keeps what is actually read.
-- A manga the server has never seen is added through a one-manga backup
-  upload, not as a favourite, so the server's own library stays empty.
+- A manga your own server has never seen is added through a one-manga backup
+  upload, not as a favourite, so the server's own library stays empty. The
+  KomaHon server takes no uploads: there the manga is looked up with a
+  search for its title in its source.
 - When an extension changed its chapter URLs (MangaFire did), read marks,
   bookmarks and pages follow by chapter number, like Mihon's migration.
 - Exported/synced back, the ids are the extension's URLs again, so the
   phone sees the progress.
 
-Extensions removed from Keiyoushi need another repository on the server
-(Browse → Extensions → Suwayomi server → repositories). The reference server
-also has Cursed Yūzōnō (`https://github.com/yuzono/cursed-manga-repo/raw/repo/index.pb`:
-NHentai, Hitomi, E-Hentai, Pururin, Hentai2Read, Hentai20). Komikku's built-in
-E-Hentai/ExHentai (source ids 6901/6902) and merged entries have no extension.
+Extensions removed from Keiyoushi need another repository on the server.
+On your own server add it in Browse → Extensions → Extension repos; the
+KomaHon server picks its repositories itself. Komikku's merged entries have
+no extension.
 
 Some sources only serve AVIF (Hitomi), which KOReader cannot decode. With
 `"avif_proxy": true` in the `suwayomi` settings, pages and covers go through
@@ -196,7 +206,7 @@ repository.
 - `suwayomi.service`: user `suwayomi`, data in `/var/lib/suwayomi/data`,
   `-Xmx384m`, `MemoryMax=750M`, listens on 127.0.0.1:4567 only; about
   560 MB resident.
-- `server.conf`: `authMode = BASIC_AUTH`, Keiyoushi in `extensionStores`,
+- `server.conf`: `authMode = BASIC_AUTH` (a private server), Keiyoushi in `extensionStores`,
   `kcefEnabled = false`, library updates off (the e-reader does its own).
 - Caddy: `suwayomi.<domain>` with `handle_path /jpeg/* { reverse_proxy 127.0.0.1:4568 }`
   and everything else to 127.0.0.1:4567.

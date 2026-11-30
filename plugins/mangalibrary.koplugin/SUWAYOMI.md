@@ -2,10 +2,35 @@
 
 KOReader cannot run Android APKs. [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server)
 can: it loads the same Mihon/Keiyoushi extension APKs that the Mihon app uses and
-offers them over a GraphQL API. Manga Library connects to that server (`suwayomi.lua`),
-so every source the server has installed shows up on the Kobo as a normal source.
-The server also fetches the page images and serves them to the Kobo. Sources that need
-special headers, cookies or decryption work the same way they do in Mihon.
+offers them over a GraphQL API. KomaHon connects to such a server (`suwayomi.lua`):
+every source the server has installed shows up on the Kobo, and these are all the
+sources KomaHon has. The server also fetches the page images and serves them to the
+Kobo. Sources that need special headers, cookies or decryption work the same way they
+do in Mihon.
+
+## The KomaHon server (the default)
+
+Until you set a server of your own, KomaHon uses the KomaHon server
+(`suwayomi_url` in `buildconfig.lua`). There is nothing to enter and no login.
+
+It is one server for everybody who uses KomaHon, so what would change it for the
+others is not offered there:
+
+| on the KomaHon server | |
+| --- | --- |
+| browse, search, read, download | yes |
+| install an extension (Browse → Extensions, or when a synced manga needs it) | yes |
+| update extensions (Browse → Extensions → refresh; the server also does it by itself every 6 hours) | yes |
+| uninstall an extension | no |
+| add or remove extension repositories | no: the KomaHon server picks its extension repositories |
+| change a source's settings | no |
+
+A gate in front of the server refuses these requests as well (HTTP 403 with the
+reason, which KomaHon shows as it is).
+
+To use your own server, go to **Settings → Suwayomi server → Use your own server** and
+enter its address (and login). **Use the KomaHon server** on the same page goes back.
+The rest of this page is about running your own.
 
 Tested with Suwayomi-Server **v2.4.2373** (docker tag `stable`, November 2026) and the
 Keiyoushi extensions MangaPill 1.6.1 and MangaDex 1.6.5. The bridge also detects the
@@ -55,7 +80,7 @@ be read in transit without TLS.
 
 ## 2. HTTPS on a VPS (reverse proxy)
 
-Manga Library checks TLS certificates against its bundled CA list (`cacert.pem`).
+KomaHon checks TLS certificates against its bundled CA list (`cacert.pem`).
 Let's Encrypt works. Self-signed certificates are rejected. Example with
 [Caddy](https://caddyserver.com/), which gets the certificate itself:
 
@@ -78,7 +103,7 @@ encrypts the traffic.
 
 ## 3. Connect the Kobo
 
-Manga Library settings → Suwayomi: enter the server URL, user name and password. These
+Settings → Suwayomi server → Use your own server: enter the server URL, then the user name and password. These
 are stored in the plugin settings (`suwayomi = { url=, username=, password= }`).
 Optional keys:
 
@@ -88,12 +113,18 @@ Optional keys:
 | `page_format` | e.g. `"image/jpeg"`: the server converts every page to JPEG. Useful for WebP/AVIF sources on older firmware |
 | `include_nsfw` | `false` hides NSFW extensions and sources |
 
-Then use the extension manager to add a repository. Keiyoushi is
+Then add a repository in Browse → Extensions → Extension repos. Keiyoushi is
 `https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json`. The server
 saves it under its canonical URL `.../index.pb`, which is expected. After that, install
 extensions. Installing takes about 1–2 s per extension on the server. Each installed
 source appears as `suwayomi:<source id>` with the server's display name, for example
 "MangaDex (EN)".
+
+**Check for updates** (the refresh button of the Extensions tab) asks the server to
+reload its repositories and update every installed extension that has a newer version;
+nothing is downloaded to the Kobo. After restoring a Mihon backup, KomaHon lists the
+extensions its manga need that the server does not run yet and offers to install them,
+one after another.
 
 **Auth modes.** `basic_auth` is the recommended mode for the Kobo. `ui_login` also works.
 The bridge logs in with the `login` mutation, sends `Authorization: Bearer …` (also on page
@@ -127,7 +158,7 @@ FlareSolverr. A home server avoids that.
 
 ```lua
 local Suwayomi = dofile(HERE .. "suwayomi.lua")
-local client = Suwayomi.new(http, settings.suwayomi)
+local client = Suwayomi.new(http, Suwayomi.config(settings))   -- own server, else the KomaHon server
 client:about()                          --> { name, version, build_type, ... }
 client:sources()                        --> { { id, name, display_name, lang, icon_url, icon_headers,
                                         --      supports_latest, nsfw, content_warning, pkg }... }
@@ -139,6 +170,8 @@ client:globalSearch("query", ids)       --> per-source results; one failing sour
 client:extensions({ cached = false })   --> { { pkg, name, lang, version, installed, has_update,
                                         --      obsolete, nsfw, icon_url, repo }... } (updates first)
 client:installExtension(pkg); client:updateExtension(pkg); client:uninstallExtension(pkg)
+client:updateExtensions()               --> { updated = { names }, failed = { "name: why" }, ext, src }
+client:missingExtensions({ { id, name, lang }... })  --> { install = { { pkg, name, sources }... }, unknown }
 client:repos(); client:setRepos({ url... }); client:addRepo(url); client:removeRepo(url)
 client:preferences(source_id); client:setPreference(source_id, pref, value)  -- e.g. MangaDex data saver
 client:library({ chapters = true })     --> { categories, entries = { { key, source, manga, categories,
@@ -146,10 +179,11 @@ client:library({ chapters = true })     --> { categories, entries = { { key, sou
 client:setInLibrary(manga_id, bool); client:setChaptersRead({ chapter_id... }, bool)
 ```
 
-* Manga and chapter ids are the server's database ids as strings. They stay the same as
-  long as the server keeps its data volume. If you reinstall the server without the volume,
-  library entries need a re-import. Each item also keeps `source_url`, the source's own
-  manga path, so entries can be matched up again.
+* Library entries use the source's own manga and chapter URLs as ids (what Mihon stores),
+  so they stay valid on another server. The server's database ids are looked up when a
+  request needs them and cached as `suwayomi_id`.
+* A config with `shared = true` (the KomaHon server) never sends what that server refuses:
+  repository changes, uninstalling, source preferences, uploads, schema introspection.
 * `details()`/`chapters()` ask the server to refresh from the source. If the source fails,
   they fall back to the server's cached copy (`stale = true` on details).
 * Chapters come newest first. Upload dates are converted from milliseconds to seconds.
@@ -164,10 +198,11 @@ client:setInLibrary(manga_id, bool); client:setChaptersRead({ chapter_id... }, b
 | message | cause |
 | --- | --- |
 | `Suwayomi rejected the login (HTTP 404)` | wrong user name/password. In basic-auth mode Suwayomi answers 404 with `WWW-Authenticate` |
+| `Suwayomi: <a sentence>` after an action | the server, or a gate in front of it, refused the request and said why (HTTP 403 with a reason) |
 | `No Suwayomi GraphQL API at …` | the URL is wrong, or the reverse proxy path is wrong |
 | `Suwayomi: /fetchSourceManga: HTTP 403` | the source blocks the server, often Cloudflare (see section 4) |
 | `HTTPS connection or timeout failed` | the server is not reachable from the Kobo, or the request took longer than 60 s |
 
 Tests: `tools/manga-tests/suwayomi.lua` runs offline on fixtures captured from a real
-server (part of `run.py`). `tools/manga-tests/suwayomi_live.lua` runs the whole flow
+server, `default_server.lua` covers the KomaHon server (both part of `run.py`). `tools/manga-tests/suwayomi_live.lua` runs the whole flow
 against a running server (see the header of that file).

@@ -19,30 +19,31 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `libraryfile.lua` | Stable, readable chapter CBZ paths (`LibraryFile.plan`, used by `download.lua`). |
 | `covercache.lua` | Async cover downloads into `cache/mangalibrary-covers`. |
 | `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom). |
-| `extensions.lua` | Extension manager: bundled sources, catalog sources, Lua extension servers, Suwayomi. |
-| `sources/`, `catalog/` | Native Lua source adapters (MangaDex, WeebCentral, 34 catalog sources). Shared code in `sources/lib/` (Madara, MangaThemesia, Mangabox, Fox, HTML helpers, Mihon id mapping). `catalog/index.lua` holds versions. |
-| `suwayomi.lua` | Suwayomi-Server GraphQL client and source adapter. |
+| `suwayomi.lua` | Suwayomi-Server GraphQL client and source adapter: every source is a Mihon extension on a Suwayomi server. `Suwayomi.config(settings)` says which server: the reader's own, else the KomaHon server from `buildconfig.lua` (`cfg.shared = true`). |
+| `extensions.lua` | Extension manager: keeps the server's source, extension and repo lists in the settings (Browse works offline), makes the source adapters, installs and updates extensions on the server. |
+| `removedsources.lua`, `mihonmap.lua` | The Lua sources KomaHon used to ship (MangaDex, WeebCentral, 34 catalog sources) are gone. Their names and Mihon id mapping stay, so library manga from them are kept, shown as "Source not available", migrated, and still go through backups and sync unchanged. |
 | `backup.lua`, `protobuf.lua`, `gzip.lua` | Mihon `.tachibk` format, library mapping, Mihon source ids. |
 | `sync.lua` | SyncYomi v1/v2 client and merge rules. |
 | `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. |
 | `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server (komahon-backend) returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
 | `sleepscreen.lua` | The "Sleep screen" setting: wraps KOReader's `Screensaver:setup` while KomaHon is in use (page, logo, name, text; NSFW manga never stay on screen). Images in `assets/`, built by `tools/make_sleep_assets.py`. |
-| `buildconfig.lua` | Build settings (the log server URL). Your values go in the untracked `buildconfig.local.lua`; never commit server names. |
+| `buildconfig.lua` | Build settings: the servers KomaHon uses out of the box (`suwayomi_url`, the KomaHon server; `log_url`; `login_url`). These public names are in git on purpose. For a build with other servers, put your values in the untracked `buildconfig.local.lua`, which wins. |
 | `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. `trackers/relay.lua` is the phone login (QR code) client for komahon-backend's login relay (`login_url` in `buildconfig.local.lua`); see TRACKING.md. |
 
 UI (`ui/`): `kit.lua` is the immediate-mode UI kit; every other file is one
 screen (`library`, `updates`, `history`, `browse`, `source`, `globalsearch`,
-`migrate`, `manga`, `downloads`, `more`, `options` (settings pages),
+`migrate`, `manga`, `downloads`, `more`, `options` (settings pages, the
+Suwayomi server and Extension repos pages),
 `categories`, `stats`, `backup`, `tracking`, `tracker_login`, `transition`,
 `readermenu`). Screens are opened with `app:open(name, args)` and
 `app:showTab(id)`.
 
 Other places: `kobo/` (NickelMenu entry and icon), `launcher.sh` (sets
 `MANGA_LIBRARY_START=1`), `tools/manga-tests/` (tests and screenshot
-scenarios), `tools/build_extension_repo.py` (static extension server),
-`tools/package_manga.py` (Kobo archives). Server-side pieces (Suwayomi
-units, JPEG proxy, extension updater, the *Send logs* endpoint) live in the
-separate komahon-backend repository.
+scenarios), `tools/package_manga.py` (Kobo archives). Server-side pieces
+(Suwayomi units, the gate in front of the KomaHon server, JPEG proxy,
+extension updater, the *Send logs* endpoint) live in the separate
+komahon-backend repository.
 
 ## Running the tests
 
@@ -54,7 +55,8 @@ python3 tools/manga-tests/run.py ~/Projects/koreader-refs/runtime/lib/koreader
 ```
 
 `run.py` runs each `tools/manga-tests/<name>.lua` in its own process (45 s
-limit each), with `SDL_VIDEODRIVER=dummy` and `MANGA_REPO` set, plus Python
+limit each), with `SDL_VIDEODRIVER=dummy`, `MANGA_REPO` and
+`MANGA_LIBRARY_SUWAYOMI_URL=https://komahon.example.org` set, plus Python
 cross-checks (`backup_check.py` decodes exported backups independently,
 `download_zip.py` checks CBZs). It prints `[tests] <name>` before each test.
 
@@ -63,8 +65,15 @@ One test:
 ```sh
 REPO=~/Projects/koreader
 cd ~/Projects/koreader-refs/runtime/lib/koreader
-MANGA_REPO=$REPO SDL_VIDEODRIVER=dummy ./luajit -lsetupkoenv $REPO/tools/manga-tests/ui.lua $REPO
+MANGA_REPO=$REPO SDL_VIDEODRIVER=dummy MANGA_LIBRARY_SUWAYOMI_URL=https://komahon.example.org \
+  ./luajit -lsetupkoenv $REPO/tools/manga-tests/ui.lua $REPO
 ```
+
+Always set `MANGA_LIBRARY_SUWAYOMI_URL` when running a test by hand: without
+it the app's default server is the real KomaHon server from `buildconfig.lua`,
+and a test must never talk to that. Tests mock the server (`example.org`
+names); a test that needs a source that loads uses the stubs of
+`tools/manga-tests/fakesources.lua`.
 
 The `launch` test also needs `MANGA_LIBRARY_START=1`.
 
@@ -78,16 +87,14 @@ Environment variables the plugin reads:
   NickelMenu launcher).
 - `MANGA_LIBRARY_LOGIN_URL`: phone login relay address, wins over
   `login_url` in the build config (`http://127.0.0.1…` is allowed for tests).
+- `MANGA_LIBRARY_SUWAYOMI_URL`: the default Suwayomi server, wins over
+  `suwayomi_url` in the build config (`none`: no default server).
 
 Live tests are not part of `run.py` and need network or servers. Read each
-file's header first: `sync_live.lua`, `suwayomi_live.lua`, `live_smoke.lua`,
-`live_catalog.lua`, `trackers_live.lua`, `logreport_live.lua` (uploads one
+file's header first: `sync_live.lua`, `suwayomi_live.lua`,
+`trackers_live.lua`, `logreport_live.lua` (uploads one
 test log to the real log server), `relay_e2e.py` (phone login against a temp
 local PocketBase with komahon-backend's relay hooks; see TRACKING.md).
-
-After changing a catalog source, bump its version and regenerate the index:
-`./luajit -lsetupkoenv tools/manga-tests/gen_catalog_index.lua <repo>` (from
-the runtime directory). `run.py` fails if the index is stale.
 
 ## Headless screenshots
 
@@ -102,13 +109,18 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
 - Scenarios: `scenario_screens.lua` (all main screens, synthetic library),
   `scenario_reader.lua` (reader loop, transition page, reader menu),
   `scenario_phone_login.lua` (phone login screens; set `MANGA_LIBRARY_LOGIN_URL`),
-  `scenario_backup.lua`, `scenario_ext.lua`, `scenario_tracking.lua`,
-  `scenario_live.lua` (live MangaDex browse, download, read),
+  `scenario_backup.lua`, `scenario_tracking.lua`,
+  `scenario_ext.lua` (Extensions tab, Extension repos and Suwayomi pages on
+  the KomaHon server and on an own server, a manga whose source is gone and
+  the Migrate list for those, the extensions question after a restore),
   `scenario_readme.lua` (README shots with real covers),
   `scenario_sleep.lua` (each sleep screen choice and the NSFW override),
   `scenario_open.lua` (the "Opening chapter" card, the page browser grid,
   the Extensions tab and the Extension repos page),
   `scenario_storage.lua` (Downloads and storage with a device and an SD card).
+- `shot.lua` sets a made-up default server (`komahon.example.org`) and puts
+  a small source, extension and repo list in the settings, as if the device
+  had been online once; `SRC` is the source id the scenarios' manga use.
 - `shot.lua` clears `settings/mangalibrary.lua`,
   `settings/mangalibrary-chapters/` and `settings/mangalibrary-library/` in
   the runtime directory and uses `/tmp/mangalibrary-shot`. If another agent
@@ -126,7 +138,7 @@ EMULATE_READER_W=758 EMULATE_READER_H=1024 SDL_VIDEODRIVER=dummy \
 Back up the device first. The plugin's state lives in
 `.adds/koreader/settings/`: `mangalibrary.lua` (prefs, queue, sync state,
 tracker logins), `mangalibrary-library/` (one file per manga),
-`mangalibrary-chapters/`, `mangalibrary-extensions/`, and
+`mangalibrary-chapters/`, and
 `mangalibrary-sync-foreign.lua` (synced manga from sources this device cannot
 open). Copy the whole `settings/` folder.
 
@@ -138,7 +150,7 @@ tmp=$(mktemp -d)
 git archive HEAD plugins/mangalibrary.koplugin | tar -x -C "$tmp"
 rsync -rt --modify-window=1 --delete \
   "$tmp/plugins/mangalibrary.koplugin/" "$KOBO/.adds/koreader/plugins/mangalibrary.koplugin/"
-# git archive leaves out the untracked build settings (log server URL):
+# git archive leaves out the untracked build settings, if you have any:
 cp plugins/mangalibrary.koplugin/buildconfig.local.lua "$KOBO/.adds/koreader/plugins/mangalibrary.koplugin/" 2>/dev/null || true
 cp plugins/mangalibrary.koplugin/kobo/nickelmenu "$KOBO/.adds/nm/manga-library"
 sync
@@ -231,8 +243,28 @@ entries use the extension's own manga/chapter URLs as ids; the numeric
 Suwayomi ids are cached as `suwayomi_id` only.
 
 **Module boundaries.** Non-UI modules must not require UI widgets (see
-CONTRACT.md), so tests can load them directly. Sources never fetch or run
-remote Lua.
+CONTRACT.md), so tests can load them directly. The app never fetches or
+runs remote Lua.
+
+**Which Suwayomi server.** Never read the `suwayomi` setting directly: use
+`app:suwayomiConfig()` (or `Suwayomi.config(settings)` outside the app),
+which falls back to the KomaHon server, and `app:suwayomiShared()`. The
+KomaHon server is one server for every reader, behind a gate: it allows
+reading, `fetchExtensions`, installing and updating extensions, and the
+library/read-state mutations, and refuses everything that changes it for
+the others (repos, settings, uninstall, source preferences, backup uploads,
+introspection, logins). On it, hide what would be refused and say why in
+one plain line (`Suwayomi.SHARED_NOTE`); `suwayomi.lua` does not send such
+requests at all. A refusal arrives as HTTP 403 with
+`{"errors":[{"message":…}]}` and is shown as the server wrote it. Never
+send a login to the default server. Change servers with
+`app:setSuwayomiServer(cfg)`, which drops what the old one listed.
+
+**Sources that are gone.** `app.sources` holds only what the Suwayomi server
+runs. A library entry of another source (`app:sourceGone(entry)`) must stay
+usable: it keeps read state and downloads, opens downloaded chapters, says
+"Source not available" and leads to Migrate. Do not drop or rewrite such
+entries, and keep `removedsources.lua` in step with what backups need.
 
 **Offline-first.** Ask for Wi-Fi only when the user asked for something that
 needs it (`app:online(fn)`). Background checks (extension updates, auto
@@ -246,12 +278,15 @@ sync) run only when already online.
 - Never write to a user's real SyncYomi data from tests. `sync_live.lua`
   overwrites the data for the API key it gets: use a throwaway server or key.
 - `suwayomi_live.lua` installs extensions on the server it is pointed at.
-  Use a test server, or ask before touching a shared one.
+  Use a test server; never point it at the KomaHon server.
 - Never commit real backups (`.tachibk`), settings files or credentials.
   `MANGA_REAL_TACHIBK=/path/file.tachibk` lets `tools/manga-tests/backup.lua`
   test a real backup without committing it.
-- Refer to servers generically in docs and commit messages ("your SyncYomi
-  server").
+- The KomaHon servers in `buildconfig.lua` are public and named in git on
+  purpose. Anybody else's servers (your own Suwayomi or SyncYomi server, a
+  test server) stay out of the repository: refer to them generically in docs
+  and commit messages ("your SyncYomi server"), and use `example.org` names
+  in tests and screenshots.
 
 ## Mihon round trips
 
@@ -262,7 +297,7 @@ pure-Python decoder with Mihon's field numbers.
 
 ## Long-running scripts
 
-Anything that loops over many items (catalog checks, live runs, packaging,
+Anything that loops over many items (live runs, packaging,
 device installs) must print progress with flush (`[12/400] ...`), checkpoint
 partial results to disk so a crash keeps what was done, and have a time
 limit. `run.py`, `package_manga.py` and the live tests already do this;
