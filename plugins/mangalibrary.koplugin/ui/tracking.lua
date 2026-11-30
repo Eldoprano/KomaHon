@@ -32,7 +32,7 @@ function Tracking:build()
         local creds = self:creds(t.id)
         local bound = entry.trackers[t.id]
         self:text(t.name, m.pad, y + S(8), m.w * 0.6, { size = 16, bold = true })
-        if not creds then
+        if not self.Trackers.isLoggedIn(t.id, creds) then
             self:text("Not logged in", m.pad, y + S(36), m.w * 0.6, { size = 13, color = Kit.DARK })
             self:button("Log in", m.w - m.pad - S(120), y + S(10), S(120), S(40), function()
                 app:open("tracker_login", { tracker = t, on_done = function() self:refresh() end })

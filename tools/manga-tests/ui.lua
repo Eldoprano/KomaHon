@@ -88,6 +88,38 @@ app:top():apply()
 check(#entry.categories == 1, "assign keeps checked category")
 screen(function() app:open("tracking", { entry = entry }) end, "tracking")
 app:pop()
+-- A login that expired and could not be renewed (its token was cleared) is
+-- shown as logged out, on the settings page and on a manga's tracking page.
+do
+    local saved = app.settings:readSetting("trackers")
+    local function anilist_row()
+        app:open("options", { kind = "trackers" })
+        local found
+        for _, row in ipairs(app:top().rows or {}) do
+            if row.title == "AniList" then found = row.subtitle end
+        end
+        app:pop()
+        return tostring(found)
+    end
+    local function tracking_texts()
+        app:open("tracking", { entry = entry })
+        local top, seen = app:top(), {}
+        local real_text = top.text
+        top.text = function(self, str, ...) seen[#seen + 1] = tostring(str); return real_text(self, str, ...) end
+        top:refresh()
+        app:pop()
+        return table.concat(seen, "\n")
+    end
+    app.settings:saveSetting("trackers", { anilist = { token = "test-token" } })
+    check(anilist_row():find("Logged in", 1, true), "a tracker with a token shows as logged in")
+    app.settings:saveSetting("trackers", { anilist = { expires = 1 } })
+    check(anilist_row():find("Tap to log in", 1, true), "a cleared login shows as logged out: " .. anilist_row())
+    local texts = tracking_texts()
+    local n = select(2, texts:gsub("Not logged in", ""))
+    local Trackers = dofile(root .. "/plugins/mangalibrary.koplugin/trackers/init.lua")
+    check(n == #Trackers.list(), "and the tracking page offers to log in for all " .. #Trackers.list() .. ", got " .. n)
+    app.settings:saveSetting("trackers", saved)
+end
 -- Library filter: downloaded only hides entries without files
 app:showTab("library")
 local lib = app:top()
