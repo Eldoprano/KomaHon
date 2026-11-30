@@ -14,6 +14,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `main.lua` | Thin KOReader plugin: menu entry, gesture actions, start-up hook. Re-created for every FileManager/ReaderUI. |
 | `app.lua` | The `App` singleton for the whole KOReader process: library, categories, prefs, sources, queue, covers, jobs, screen stack, storage, sync triggers. |
 | `async.lua` | Background jobs in forked subprocesses (`Async.run`). |
+| `memory.lua`, `coldstore.lua` | Memory log and forks that free memory first; library data kept in its files until read. |
 | `http.lua` | Bounded HTTPS transport with certificate and hostname checks (`cacert.pem`). See CONTRACT.md for the API. |
 | `queue.lua`, `download.lua`, `zip.lua` | Persistent download queue (one worker fork), page checkpoints, atomic CBZ writing. |
 | `libraryfile.lua` | Stable, readable chapter CBZ paths (`LibraryFile.plan`, used by `download.lua`). |
@@ -183,7 +184,7 @@ child process (`ffiutil.runInSubProcess`); the result comes back through
 - Return plain data: no functions, cdata, userdata or metatables.
 - Inside a job use `app.http_direct`. `app.http` forks again per request
   (Trapper) and is for code on the UI thread.
-- At most `Async.MAX_RUNNING` (3) children at once; each fork copies a large
+- At most `Async.MAX_RUNNING` (2) children at once; each fork copies a large
   process, and a 256 MB Kobo runs out of memory with more.
 
 **The library table is shared.** `app.library` is the same table the
@@ -212,6 +213,32 @@ a copy from when it started, and what happened here meanwhile is newer.
 - A chapter list is rewritten when `entry.chapters` is a different table
   from the last saved one (identity check). Assign a new list rather than
   editing the old one in place.
+
+**Memory** (`memory.lua`, `coldstore.lua`). A Kobo Clara has 248 MiB and no
+swap, and a forked child copies whatever Lua memory it marks, so the
+library is kept small:
+
+- `app.entry_saved[key]` is a hash of the library file's text, not the text.
+- `entry.mihon` holds its small fields. The large ones (`chapter_meta`,
+  `unknown_hex`, `history`, `fp`) are read from the manga's file when
+  something indexes them and dropped again after the file was written.
+  `pairs(entry.mihon)` does not show them while they are dropped.
+- `entry.chapters` reads the chapter file (a few recent lists are kept).
+  `rawget(entry, "chapters")` is nil for such an entry. Assigning a list
+  holds it until the next flush wrote it. Do not keep a list in a cache
+  that outlives the screen; keep `app.store:gen(entry)` to notice changes.
+- `App:unreadCount`/`readCount` count once per manga. Code that walks
+  every manga's list at each repaint makes all lists stay in memory.
+- `App:warmLibrary()` turns every entry into a plain table with all of its
+  data. Call it in a job that serialises entries or returns them (the sync
+  does); `App:coolLibrary()` undoes it.
+- Fork with `Memory.fork` (it frees caches when memory is short and tries
+  once more after a failure). `Memory.log(where)` writes the memory line.
+
+**Preloading** (`App:preloadNext`): queue items with `preload = true`,
+started from `Reading.onReaderReady`, dropped by `App:cancelPreloads` when
+the reader closes the manga. Their download records carry `preloaded` and
+`expires` (`App:pruneTemporary` removes them).
 
 **Kit UI is immediate mode.** A screen's `build()` appends draw ops and hit
 rectangles; `refresh()` rebuilds everything. Hit-testing walks the list

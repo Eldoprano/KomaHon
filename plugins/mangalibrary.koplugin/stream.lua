@@ -16,6 +16,8 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Download = dofile(HERE .. "download.lua")
 local Zip = dofile(HERE .. "zip.lua")
 
+local gettime = require("socket").gettime
+
 local Stream = {}
 Stream.FIRST_PAGES = 2       -- open once this many pages are in
 Stream.MAX_PAGE_BYTES = 32 * 1024 * 1024
@@ -96,26 +98,61 @@ function Stream.new(app, entry, chapter, job)
     }, { __index = Stream })
 end
 
--- Write the preview with every page that has arrived (the download can
--- jump ahead to a page the reader asked for). `n` is ignored; kept for
--- callers that still pass a count.
+-- Put every page that has arrived into the preview (the download can jump
+-- ahead to a page the reader asked for). The first call writes the file
+-- with a placeholder for each missing page; later ones add the new pages to
+-- it (Zip.append) instead of writing everything again. `n` is ignored; kept
+-- for callers that still pass a count.
 function Stream:build(n)
-    local entries, placeholder = {}, nil
-    local built, count = {}, 0
+    local started = gettime()
+    local fresh = self.zip == nil
+    local built = fresh and {} or self.built_set
+    local changes, added, placeholder = {}, 0, nil
     for i = 1, self.total do
-        local page = self.working .. "/" .. string.format("%04d", i)
-        if self:isReady(i) then
-            built[i], count = true, count + 1
-            local ext = Download.image_type(page, Stream.MAX_PAGE_BYTES)
-            entries[i] = { path = page, name = string.format("%04d.%s", i, ext), max_bytes = Stream.MAX_PAGE_BYTES }
-        else
-            placeholder = placeholder or Stream.placeholder()
-            entries[i] = { path = placeholder, name = string.format("%04d.jpg", i) }
+        if not built[i] then
+            local page = self.working .. "/" .. string.format("%04d", i)
+            if self:isReady(i) then
+                local ext = Download.image_type(page, Stream.MAX_PAGE_BYTES)
+                changes[i] = { path = page, name = string.format("%04d.%s", i, ext), max_bytes = Stream.MAX_PAGE_BYTES }
+                added = added + 1
+            elseif fresh then
+                placeholder = placeholder or Stream.placeholder()
+                changes[i] = { path = placeholder, name = string.format("%04d.jpg", i) }
+            end
         end
     end
-    Zip.write(self.path .. ".part", entries)
-    assert(os.rename(self.path .. ".part", self.path))
+    if fresh then
+        self.mtime = self.mtime or lfs.attributes(self.path, "modification")
+        self.zip = Zip.append(self.path .. ".part", nil, changes)
+        assert(os.rename(self.path .. ".part", self.path))
+    elseif added > 0 then
+        local ok, zip = pcall(Zip.append, self.path, self.zip, changes)
+        if not ok then
+            -- The file may be cut off: write it whole next time.
+            self.zip, self.built_set, self.built = nil, nil, 0
+            error(zip, 0)
+        end
+        self.zip = zip
+    end
+    -- KOReader keeps drawn pages by file and modification time (whole
+    -- seconds): a preview written twice within a second would show the
+    -- placeholder it drew before. Every version gets a time of its own.
+    if fresh or added > 0 then
+        local mtime = lfs.attributes(self.path, "modification")
+        if mtime and self.mtime and mtime <= self.mtime then
+            mtime = self.mtime + 1
+            lfs.touch(self.path, mtime, mtime)
+        end
+        self.mtime = mtime
+    end
+    local count = 0
+    for i, change in pairs(changes) do
+        if change.path ~= placeholder then built[i] = true end
+    end
+    for _ in pairs(built) do count = count + 1 end
     self.built, self.built_set = count, built
+    logger.info(string.format("mangalibrary stream: preview has %d of %d pages (%d new, %d ms)",
+        count, self.total, added, math.floor((gettime() - started) * 1000)))
 end
 
 -- Open the chapter from what has arrived so far. Returns true when it did.
@@ -158,9 +195,12 @@ function Stream:_reopen(ui, page, path)
     if reading.page_browser then pcall(reading.page_browser.onClose, reading.page_browser) end
     reading.ready = false
     local Reading = dofile(HERE .. "reading.lua")
+    local started = gettime()
     local function after(new_ui)
         self.reopening = false
         Reading.configure(app, new_ui, page)
+        logger.info(string.format("mangalibrary stream: reopened at page %s in %d ms", tostring(page),
+            math.floor((gettime() - started) * 1000)))
     end
     if path and path ~= reading.path then
         -- The download is complete: read the real file from now on.
@@ -184,10 +224,12 @@ end
 -- The reader turned to `page`.
 function Stream:onPage(ui, page)
     if self.reopening then return end
+    -- A page the preview has is shown as it is: reopening takes seconds on
+    -- an e-reader, so it happens only for a page that is missing.
+    if self:shows(page) then return end
     if self.final_ready then
         return self:reopen(ui, page, self.final_ready)
     end
-    if self:shows(page) then return end
     if self:isReady(page) then
         local ok, err = pcall(self.build, self)
         if ok then return self:reopen(ui, page) end

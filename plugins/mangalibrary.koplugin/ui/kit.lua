@@ -270,6 +270,15 @@ local function cached_bb(path, w, h)
     return scaled
 end
 Kit.cached_bb = cached_bb
+-- Free every cached cover (memory.lua, while no screen is drawn: a screen
+-- shown again checks its images with Kit.keepImages and builds them anew).
+function Kit.dropImages()
+    for key, e in pairs(shared.map) do
+        pcall(e.bb.free, e.bb)
+        shared.map[key] = nil
+    end
+    shared.count = 0
+end
 -- A screen that shows draw ops it kept from an earlier build (manga page
 -- after "All chapters") checks that their cached images still exist and
 -- marks them as drawn now, so they are not evicted while on screen.

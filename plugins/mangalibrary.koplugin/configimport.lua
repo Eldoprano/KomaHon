@@ -167,7 +167,7 @@ CI.PREFS = {
     downloaded_only = is_bool, incognito = is_bool, start_in_manga = is_bool,
     show_continue_button = is_bool, sync_auto = is_bool,
     auto_download_new = is_bool, auto_download_limit = int_range(1, 1000),
-    delete_after_read = is_bool, download_ahead = int_range(0, 50),
+    delete_after_read = is_bool, download_ahead = int_range(0, 50), preload_next = is_bool,
     update_only_ongoing = is_bool, update_skip_unread = is_bool, update_on_open = is_bool,
     reader_mode = enum("ltr", "rtl", "vertical", "webtoon"), reader_fit = enum("page", "width"),
     tracker_auto_update = is_bool, double_tap_zoom = is_bool,

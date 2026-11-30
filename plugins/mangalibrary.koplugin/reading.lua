@@ -10,6 +10,8 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Reader = dofile(HERE .. "reader.lua")
 
 local Reading = {}
+Reading.PRELOAD_DELAY = 2 -- seconds after a chapter opened
+Reading.FREE_BELOW_MB = 64 -- available memory below which caches are freed when a chapter opens
 
 -- "Opening Chapter 12…" card: shown from the tap until the reader is ready
 -- (Reading.openDone), so the manga page left on screen meanwhile (~3 s on a
@@ -76,6 +78,13 @@ function Reading.open(app, entry, chapter, record)
     for i = #app.stack, 1, -1 do UIManager:close(app.stack[i]) end
     app.stack = {}
     app.covers:stop()
+    -- The manga screens are gone: when memory is short, so are their covers
+    -- and chapter lists (the reader needs the room for pages).
+    local Memory = dofile(HERE .. "memory.lua")
+    if Memory.low(Reading.FREE_BELOW_MB) then
+        Memory.log("low when opening a chapter")
+        Memory.free(true)
+    end
     app:recordHistory(entry, chapter.id, entry.last_page and entry.last_page[tostring(chapter.id)])
     local ReaderUI = require("apps/reader/readerui")
     local page
@@ -476,6 +485,17 @@ function Reading.onReaderReady(app, ui)
     Reading.openDone(app)
     if not reading then return end
     UIManager:nextTick(function() reading.ready = true end)
+    -- Have the next chapters ready (App:preloadNext), once this one is up.
+    if not reading.member then
+        local okc, total = pcall(ui.document.getPageCount, ui.document)
+        UIManager:scheduleIn(Reading.PRELOAD_DELAY, function()
+            if app.reading ~= reading then return end
+            local chapter = app:chapterById(entry, reading.chapter_id)
+            if not chapter then return end
+            local ok, err = pcall(app.preloadNext, app, entry, chapter, okc and total or nil)
+            if not ok then logger.warn("mangalibrary: preload", err) end
+        end)
+    end
     -- After a seamless switchDocument the after_open callback does not run.
     if not ui._mangalibrary_hooked then
         local mode = Reading.applyMode(app, ui, entry)
@@ -496,6 +516,11 @@ function Reading.onCloseDocument(app, ui)
         end)
     end
     if reading.page then app:recordHistory(entry, reading.chapter_id, reading.page) end
+    -- Leaving the manga: its unfinished preloads are dropped, unless the
+    -- reader is on the way to its next chapter.
+    if not (app.pending_next and app.pending_next.key == reading.key) then
+        pcall(app.cancelPreloads, app, entry)
+    end
     -- Return to the manga UI (adopted files only when the UI is the home screen).
     if not reading.adopted or app:pref("start_in_manga") then app.return_pending = true end
     -- The chapter is closed now: forget it so pending deletes can run and a
@@ -503,7 +528,10 @@ function Reading.onCloseDocument(app, ui)
     app.last_reading = reading
     if app.reading == reading then app.reading = nil end
     app:flush()
-    UIManager:nextTick(function() app:flushPendingDeletes() end)
+    UIManager:nextTick(function()
+        app:flushPendingDeletes()
+        pcall(app.pruneTemporary, app)
+    end)
     -- Send the progress to SyncYomi (no-op when not set up or offline).
     UIManager:scheduleIn(3, function() app:autoSync("read") end)
 end

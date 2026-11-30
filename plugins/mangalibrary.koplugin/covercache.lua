@@ -21,6 +21,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local HTTP = dofile(HERE .. "http.lua")
 local Zip = dofile(HERE .. "zip.lua")
 local DirectHosts = dofile(HERE .. "directhosts.lua")
+local Memory = dofile(HERE .. "memory.lua")
 
 local Cache = {}
 Cache.__index = Cache
@@ -28,6 +29,7 @@ Cache.MAX_IMAGES = 30
 Cache.MAX_IMAGE_BYTES = 1024 * 1024
 Cache.MAX_CACHE_BYTES = 40 * 1024 * 1024   -- Browse covers; library covers are in keep/
 Cache.MAX_SECONDS = 150
+Cache.BACKFILL_MIN_MB = 56        -- available memory below which the background batches wait
 Cache.BACKFILL_REST_SECONDS = 120 -- pause after a background batch that saved nothing
 Cache.REQUEST_SECONDS = 40     -- one cover request (the transport's default is 60)
 Cache.DIRECT_SECONDS = 20      -- one try at the cover on the source's own site
@@ -378,7 +380,8 @@ function Cache:_backfill()
     -- Each child is a fork of KOReader; with a sync or a download running
     -- too, a 256 MB Kobo runs out of memory (and the kernel then kills
     -- random processes). Try again once the other work is done.
-    if self.busy and self.busy() then
+    -- The same when little memory is left: covers can wait.
+    if (self.busy and self.busy()) or Memory.low(Cache.BACKFILL_MIN_MB) then
         if not self.backfill_retry then
             self.backfill_retry = function() self.backfill_retry = nil; self:_backfill() end
             UIManager:scheduleIn(30, self.backfill_retry)
@@ -517,7 +520,7 @@ function Cache:start(items, background)
     -- Two downloaders side by side: covers are small, so the time goes into
     -- connection setup and server latency, which overlap well.
     -- One child while other background work runs (memory), else two.
-    local children = (background or (self.busy and self.busy())) and 1 or 2
+    local children = (background or (self.busy and self.busy()) or Memory.low(Cache.BACKFILL_MIN_MB)) and 1 or 2
     local shares = {}
     for n = 1, children do shares[n] = {} end
     for i, cover in ipairs(missing) do table.insert(shares[(i - 1) % children + 1], cover) end
@@ -607,10 +610,10 @@ function Cache:start(items, background)
     local pids = {}
     for n, list in ipairs(shares) do
         if #list > 0 then
-            local pid = ffiutil.runInSubProcess(function()
+            local pid = Memory.fork(function()
                 download_share(list)
                 if n == 1 then prune(self.dir) end
-            end)
+            end, nil, "covers")
             if pid then pids[#pids + 1] = pid end
         end
     end

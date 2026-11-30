@@ -16,14 +16,25 @@ assert(Reader.memberPage(volume.path, "Chapter 3") == nil)
 assert(Reader.memberPage(volume.path) == nil)
 
 local mode, jumped, previous, next_page, opened_menu, zoom_toggles, zones
-local ui = {
+local block_searches, zoom_center = 0, nil
+local ui
+ui = {
     zooming = {
         onSetZoomMode = function(_, value) mode = value end,
-        onToggleFreeZoom = function(_, _, gesture)
-            zoom_toggles = (zoom_toggles or 0) + 1
-            assert(gesture.pos.x == 50)
-        end,
+        -- KOReader's toggle looks for a text block first (seconds on a
+        -- Kobo): the double tap must not go through it.
+        onToggleFreeZoom = function() block_searches = block_searches + 1 end,
+        zoom_mode = "page", zoom = 0.5, current_page = 2, dimen = { w = 600, h = 800 },
     },
+    document = { getNativePageDimensions = function() return { w = 1200, h = 1700 } end,
+        getPageBlock = function() block_searches = block_searches + 1 end },
+    view = { SetZoomCenter = function(_, x, y) zoom_center = { x = x, y = y } end },
+    handleEvent = function(_, event)
+        if event.handler == "onSetZoomMode" then
+            zoom_toggles = (zoom_toggles or 0) + 1
+            ui.zooming.zoom_mode = event.args[1]
+        end
+    end,
     paging = {
         onGotoPage = function(_, page) jumped = page end,
         onGotoViewRel = function(_, delta)
@@ -45,6 +56,40 @@ zones[2].handler()
 zones[3].handler({pos={x=50,y=50}})
 zones[4].handler({pos={x=50,y=50}})
 assert(previous and next_page and opened_menu and zoom_toggles == 1)
+-- Double tap: twice the screen width (600 px over a 1200 px page: zoom 1),
+-- around the tap, without the block search; a second one goes back.
+assert(ui.zooming.zoom_mode == "free" and ui.zooming.zoom == 1 and ui.zooming.orig_zoom == 0.5)
+assert(zoom_center and zoom_center.x == 100 and zoom_center.y == 100 and block_searches == 0)
+zones[4].handler({pos={x=50,y=50}})
+assert(ui.zooming.zoom_mode == "page" and zoom_toggles == 2 and block_searches == 0)
+-- A page that came out all white is drawn again after memory was freed;
+-- one that stays white is left alone from then on.
+do
+    local Blitbuffer = require("ffi/blitbuffer")
+    local renders, white = 0, true
+    local doc = { renderPage = function()
+        renders = renders + 1
+        local bb = Blitbuffer.new(64, 64, Blitbuffer.TYPE_BB8)
+        bb:fill(Blitbuffer.COLOR_WHITE)
+        if not (white and renders == 1) then bb:paintRect(8, 8, 40, 40, Blitbuffer.COLOR_BLACK) end
+        return { bb = bb }
+    end }
+    Reader.guardRendering(doc)
+    local tile = doc:renderPage(1)
+    assert(renders == 2 and not Reader.allWhite(tile.bb), "a blank page is drawn again")
+    tile = doc:renderPage(1)
+    assert(renders == 3, "a drawn page is not drawn twice")
+    local blank = { renderPage = function()
+        renders = renders + 1
+        local bb = Blitbuffer.new(64, 64, Blitbuffer.TYPE_BB8)
+        bb:fill(Blitbuffer.COLOR_WHITE)
+        return { bb = bb }
+    end }
+    Reader.guardRendering(blank)
+    renders = 0
+    blank:renderPage(4); blank:renderPage(4); blank:renderPage(4)
+    assert(renders == 4, "a page that is white is tried twice, once: " .. renders)
+end
 assert(zones[1].screen_zone.ratio_x == 0 and zones[2].screen_zone.ratio_x == 0.68)
 
 local fake_reader = { instance = ui }
