@@ -22,57 +22,47 @@ KOReader runs, but nothing else has been tried yet.
 
 ## What it can do
 
-- **Library**: cover grid or list, categories as tabs, unread and download
-  badges, filter, sort, search, multi-select, *Update library*.
-- **Continue reading**: a play button on each cover opens the next chapter.
-- **Updates** (new chapters by day) and **History** (resume, remove,
-  incognito mode).
-- **Browse**: sources by language with Popular / Latest / Search and filters;
-  **global search** across sources; **Extensions** to install sources;
-  **Migrate** a manga to another source, keeping read chapters, categories
-  and trackers.
-- **Read online**: tapping a chapter opens it once its first pages are in;
-  the rest arrive while you read. Such chapters are removed after a day
-  unless you tap the download button. The download button keeps chapters.
-- **Chapter filters**: unread, downloaded, bookmarked, and per manga which
-  translation groups to show (synced with Mihon's scanlator filter).
-- **Downloads**: queue with progress, pause/resume, reorder, cancel, retry;
-  download ahead while reading; optional delete after reading. Partial
-  downloads resume after a restart.
-- **Reader**: KOReader's reader with left-to-right, right-to-left, vertical
-  and webtoon modes per manga, double-tap zoom, a compact Mihon-style menu
-  on centre tap, and a **chapter transition page** (tap for the next chapter).
-- **Trackers**: AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori,
-  Bangumi; progress is updated after reading. Setup: [TRACKING.md](plugins/mangalibrary.koplugin/TRACKING.md).
-- **Mihon backups**: import and export `.tachibk` (Mihon, TachiyomiSY,
-  Komikku).
-- **SyncYomi sync**: automatic, on open, after reading, when Wi-Fi connects.
-  Details: [SYNC.md](plugins/mangalibrary.koplugin/SYNC.md).
-- **Settings import from a link or file**: SyncYomi key, tracker logins,
-  servers and preferences, from a JSON file (template:
-  `tools/config-template.json`) or a `.tachibk`. Shows what will change
-  before applying; secrets are never displayed.
-- **Send logs** (Settings → Send logs): uploads the end of KOReader's
-  `crash.log` with the app and KOReader versions, device model, free memory
-  and storage and recent download errors, and shows a short code
-  (`KH-7Q4M`) to pass on to the developer. Removed on the device first: API
-  keys, tokens, passwords, cookies, manga titles and ids, file names, URL
-  paths, your server names, usernames, emails, IP and MAC addresses. The
-  server keeps no IP address. Only the developer can read the log, and it
-  is deleted after 30 days. Asks for Wi-Fi only then. Needs a
-  log server: set `log_url` in `buildconfig.local.lua` (see
-  `plugins/mangalibrary.koplugin/buildconfig.lua`) when you make your own build.
-- **Sources without a server**: MangaDex, WeebCentral and 34 bundled
-  catalog sources (Lua ports of Keiyoushi extensions).
-- **Self-hosted extension server**: a static folder of Lua sources with
-  update notices. See [EXTENSION-SERVER.md](plugins/mangalibrary.koplugin/EXTENSION-SERVER.md).
-- **Any Mihon extension through Suwayomi**: connect a Suwayomi server and its
-  sources show up like local ones. A synced manga whose extension the server
-  lacks installs that extension on demand. AVIF-only sources work through an
-  optional AVIF-to-JPEG converter. See [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md).
-- **Offline-first**: Wi-Fi is only requested when something needs it;
-  downloaded chapters open without a network; the queue waits for Wi-Fi.
-- **Kobo**: NickelMenu entry and home button.
+- **Any Mihon extension**, through a
+  [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) you host.
+  Suwayomi runs the same extensions Mihon uses, and their sources show up in
+  KomaHon like its own: browse, search, read, download. Add Mihon extension
+  repositories (Keiyoushi, for example) from the Extensions tab. A manga
+  synced from your phone whose extension the server doesn't have yet gets it
+  installed the first time you open it. The server setup, including a timer
+  that keeps installed extensions up to date, is in
+  [komahon-backend](https://github.com/Eldoprano/komahon-backend); see also
+  [SUWAYOMI.md](plugins/mangalibrary.koplugin/SUWAYOMI.md).
+- **No server needed to start**: MangaDex, WeebCentral and 34 more sources
+  are built in and run on the e-reader itself.
+- **Browse** sources by language with Popular, Latest, Search and filters,
+  search all of them at once, and **migrate** a manga to another source
+  keeping read chapters, categories and trackers.
+- **Read online or download.** An online chapter opens as soon as its first
+  pages are in, and the rest arrive while you read. Downloads have a queue
+  you can pause, reorder and cancel, survive a restart, can run ahead while
+  you read, and go to the device or an SD card.
+- **A reader made for manga**: left to right, right to left, vertical and
+  webtoon, set per manga; double-tap zoom; a compact Mihon-style menu; and a
+  page between chapters that takes you to the next one.
+- **Trackers**: AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori and
+  Bangumi. Log in by scanning a QR code with your phone; progress is updated
+  after reading. Setup: [TRACKING.md](plugins/mangalibrary.koplugin/TRACKING.md).
+- **Bring your Mihon library over.** Make a backup in Mihon (or TachiyomiSY,
+  Komikku), then in KomaHon go to **More → Data and storage → Restore
+  backup** and choose **Upload from your phone**: scan the QR code and pick
+  the backup file. Library, categories, read chapters and trackers come
+  along. Copying the `.tachibk` over USB works too.
+- **SyncYomi sync** keeps KomaHon and Mihon in step: when KomaHon opens,
+  after reading, and when Wi-Fi connects. Details:
+  [SYNC.md](plugins/mangalibrary.koplugin/SYNC.md).
+- **Settings import**: your SyncYomi key, tracker logins and servers from a
+  settings file or a link, with a preview of what will change. Secrets are
+  never shown on screen.
+- **Offline first**: Wi-Fi is used only when something needs it, downloaded
+  chapters open without a network, and the download queue waits for Wi-Fi.
+- **Library, Updates and History** as in Mihon, with categories, filters,
+  unread and download badges, and a button on each cover that opens the next
+  chapter.
 
 ## Install on a Kobo
 
@@ -100,7 +90,8 @@ Glo (N613, firmware 4.x).
    NickelMenu if they are missing). If the Kobo isn't connected by USB yet,
    tell me how to connect it and wait. Back up its .adds folder and
    .kobo/Kobo/Kobo eReader.conf first, delete nothing else, and ask me
-   before doing anything the README doesn't say.
+   before doing anything the README doesn't say. When it's done, tell me
+   how to open KomaHon and how to bring my Mihon library over.
    ```
 
 3. When it is done, eject the Kobo and unplug it. Then go to
@@ -143,13 +134,15 @@ Your library and settings stay on the Kobo.
 
 ### Open KomaHon
 
-1. On the Kobo's home screen, tap **KomaHon** in the bottom bar (the book
-   icon). This is NickelMenu's menu.
-2. Tap **KomaHon** in the menu that opens. KOReader starts straight into the
-   library. The first start takes a few seconds.
-3. Turn on Wi-Fi when it asks, then go to **Browse** and pick a source
-   (MangaDex works without any setup). Search for a title, add it to the
-   library, and tap a chapter to read it.
+1. Connect the Kobo to Wi-Fi first, in the Kobo's own settings. Turning
+   Wi-Fi on from inside KOReader doesn't always work.
+2. On the Kobo's home screen, tap **KomaHon** in the bottom bar (the book
+   icon), then **KomaHon** in the small menu that opens. The library opens;
+   the first start takes a few seconds.
+3. Go to **Browse** and pick a source (MangaDex works without any setup).
+   Search for a title, add it to the library, and tap a chapter to read it.
+4. Coming from Mihon? **More → Data and storage → Restore backup → Upload
+   from your phone** brings your library over (see above).
 
 To leave, use **More → KOReader file browser**, then KOReader's menu
 (**☰ → Exit**) to get back to the Kobo's home screen.
@@ -174,18 +167,11 @@ nobody has looked at it there yet.
 
 ## Not yet / ideas
 
-- Komikku's built-in E-Hentai/ExHentai sources (ids 6901/6902) and
-  TachiyomiSY merged entries have no extension, so they cannot be opened
-  here. They are kept and synced back unchanged.
-- The Kobo still boots into its own home screen; opening the app takes one
-  tap on the NickelMenu entry.
-- Covers are cached as files (library covers kept, small and grayscale
-  unless *Colour covers* is on) but decoded again on each visit; no disk
-  cache of decoded bitmaps.
-- Reading online reopens the chapter when you reach pages that arrived
-  after it opened (a short reload).
-- Native Lua sources break when a site changes its markup or adds Cloudflare.
-  The Suwayomi route is more robust.
+- One tap from the Kobo's home screen. NickelMenu always opens its menu
+  first, so it takes two.
+- Starting straight into KomaHon when the Kobo turns on.
+- Reading online: reaching pages that were still downloading when the
+  chapter opened reloads the chapter for a moment.
 - Untested on devices other than the Kobo Glo.
 
 ## More documentation
@@ -205,8 +191,10 @@ nobody has looked at it there yet.
 
 - **The app**: [`plugins/mangalibrary.koplugin/`](plugins/mangalibrary.koplugin/). Everything KomaHon does lives in this folder.
 - **Tests and screenshot scenarios**: [`tools/manga-tests/`](tools/manga-tests/).
-- **Server side** (Suwayomi units, JPEG proxy, extension updater, the *Send
-  logs* endpoint): the separate komahon-backend repository.
+- **Server side**: [komahon-backend](https://github.com/Eldoprano/komahon-backend)
+  has everything to host your own: Suwayomi-Server with the extension
+  updater, phone login for trackers, backup upload from the phone, and the
+  log upload used in bug reports.
 
 ## Branches
 
@@ -227,4 +215,4 @@ No APK binaries are distributed; the only manga artwork is the cover thumbnails 
 
 KOReader's own README is in [README.KOReader.md](README.KOReader.md).
 
-Named after Koma-chan.
+Named after Koma-chan ❤️
