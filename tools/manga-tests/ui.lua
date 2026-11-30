@@ -447,17 +447,17 @@ do
     app:updateLibrary()
     local summary = said
     -- Details cost a request to the site per manga: fetched with the first
-    -- update, then left alone for a week.
+    -- update, then left alone for a day.
     table.sort(detail_requests)
     check(table.concat(detail_requests, " ") == "upd-bad upd-ok", "the first update also fetches details")
     detail_requests, app.update_job = {}, nil -- (the synchronous job stub leaves it set)
     app:updateLibrary()
     check(table.concat(detail_requests, " ") == "upd-bad", "an update soon after fetches only chapter lists (and what failed)")
-    app.library["stub:upd-ok"].details_update = os.time() - 8 * 86400
+    app.library["stub:upd-ok"].details_update = os.time() - 2 * 86400
     detail_requests, app.update_job = {}, nil -- (the synchronous job stub leaves it set)
     app:updateLibrary()
     table.sort(detail_requests)
-    check(table.concat(detail_requests, " ") == "upd-bad upd-ok", "details are fetched again after a week")
+    check(table.concat(detail_requests, " ") == "upd-bad upd-ok", "details are fetched again after a day")
     said, app.update_job = summary, nil
     UIManager.nextTick = real.tick
     app.job, app.sources.stub, app.online, app.toast, app.notifyTop = real.job, real.source, real.online, real.toast, real.notify

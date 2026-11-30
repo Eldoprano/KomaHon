@@ -1740,7 +1740,7 @@ function App:mergeFetched(entry, details, chapters)
 end
 
 -- Library update (Mihon's pull-to-refresh / "Update library").
-App.DETAILS_EVERY = 7 * 86400
+App.DETAILS_EVERY = 86400
 function App:updateLibrary(category, on_progress)
     if self.update_job then return self:toast("Library update already running") end
     local entries = {}
@@ -1792,7 +1792,7 @@ function App:updateLibrary(category, on_progress)
             end
             UIManager:nextTick(step)
         -- The chapter list every time; title, status, cover and the rest only
-        -- when they were last fetched over a week ago. Each is a request to
+        -- when they were last fetched over a day ago. Each is a request to
         -- the manga's site, and details rarely change.
         end, { chapters_only = now() - (entry.details_update or 0) < App.DETAILS_EVERY })
         if self.update_job then self.update_job.key = key end
