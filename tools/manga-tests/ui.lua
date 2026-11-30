@@ -317,6 +317,38 @@ do
     app.job, app.sources.mangadex = real_job, real_source
     app.library[key], app.library["mangadex:empty-new"] = nil, nil
 end
+-- Restoring a backup over a manga that is already here adds what the backup
+-- knows: page positions, tracker links, Mihon's scanlator filter.
+do
+    local key = "mangadex:restore-merge"
+    local cur = { source = "mangadex", favorite = true, manga = { id = "restore-merge", title = "Here already" },
+        chapters = { { id = "c1", number = 1 } }, read = { c1 = true }, last_page = { c2 = 9 }, trackers = {},
+        date_added = 2000 }
+    app.library[key] = cur
+    app:flush()
+    app:open("backup", {})
+    local scr = app:top()
+    local added, updated = scr:merge({ categories = {}, library = {
+        [key] = { source = "mangadex", favorite = true, manga = { id = "restore-merge", title = "Here already" },
+            chapters = { { id = "c1", number = 1 } }, read = { c3 = true },
+            last_page = { c2 = 4, c5 = 12 }, date_added = 1000, viewer = "webtoon",
+            trackers = { anilist = { remote_id = 42, progress = 5 } },
+            mihon = { source_id = "2499283573021220255", excluded_scanlators = { "Group" }, notes = "n" } },
+        ["mangadex:restore-new"] = { source = "mangadex", favorite = true, read = {},
+            manga = { id = "restore-new", title = "New from backup" } } } })
+    app:pop()
+    check(added == 1 and updated == 1 and app.library[key] == cur, "restore merges into the existing manga")
+    check(cur.read.c1 and cur.read.c3, "read marks of both sides")
+    check(cur.last_page.c5 == 12 and cur.last_page.c2 == 9, "page positions from the backup, the furthest one wins")
+    check(cur.trackers.anilist and cur.trackers.anilist.remote_id == 42, "tracker links from the backup")
+    check(cur.mihon and cur.mihon.excluded_scanlators[1] == "Group" and cur.mihon.notes == "n", "Mihon's scanlator filter and notes")
+    check(cur.date_added == 1000 and cur.viewer == "webtoon", "date added and reader mode")
+    check(app.dirty_keys and app.dirty_keys[key] and app.dirty_keys["mangadex:restore-new"] and not app.dirty_all,
+        "only the restored manga are written")
+    app:flush()
+    app.library[key], app.library["mangadex:restore-new"] = nil, nil
+    app:save(); app:flush()
+end
 -- A library update that found new chapters still says how many manga failed.
 do
     local UIManager = require("ui/uimanager")

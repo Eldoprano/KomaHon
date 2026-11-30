@@ -108,6 +108,9 @@ function BackupScreen:merge(restored)
     local added, updated = 0, 0
     for key, incoming in pairs(restored.library or {}) do
         local current = app.library[key]
+        -- Only the manga in the backup are written again.
+        app.dirty_keys = app.dirty_keys or {}
+        app.dirty_keys[key] = true
         if not current then
             app.library[key] = incoming
             added = added + 1
@@ -118,8 +121,33 @@ function BackupScreen:merge(restored)
             for id, v in pairs(incoming.read or {}) do if v then current.read[id] = true end end
             current.bookmarks = current.bookmarks or {}
             for id, v in pairs(incoming.bookmarks or {}) do if v then current.bookmarks[id] = true end end
+            -- Page within a chapter: the furthest one wins.
+            for id, page in pairs(incoming.last_page or {}) do
+                current.last_page = current.last_page or {}
+                if (tonumber(page) or 0) > (tonumber(current.last_page[id]) or 0) then current.last_page[id] = page end
+            end
             if not current.chapters or #current.chapters == 0 then current.chapters = incoming.chapters end
-            current.trackers = current.trackers or incoming.trackers
+            -- Tracker links this device does not have yet (an empty table
+            -- here must not hide the backup's).
+            current.trackers = current.trackers or {}
+            for name, link in pairs(incoming.trackers or {}) do
+                if current.trackers[name] == nil then current.trackers[name] = link end
+            end
+            -- Mihon's own data (scanlator filter, notes, source ids for the
+            -- way back): taken where this device has none.
+            if type(incoming.mihon) == "table" then
+                if type(current.mihon) ~= "table" then
+                    current.mihon = incoming.mihon
+                else
+                    for field, value in pairs(incoming.mihon) do
+                        if current.mihon[field] == nil then current.mihon[field] = value end
+                    end
+                end
+            end
+            if incoming.date_added and (not current.date_added or incoming.date_added < current.date_added) then
+                current.date_added = incoming.date_added
+            end
+            if current.viewer == nil then current.viewer = incoming.viewer end
             if incoming.history and (not current.history or (incoming.history.time or 0) > (current.history.time or 0)) then
                 current.history = incoming.history
             end
@@ -135,7 +163,8 @@ function BackupScreen:merge(restored)
     for _, c in ipairs(restored.categories or {}) do
         if not have[c] then app.categories[#app.categories + 1] = c end
     end
-    app:save()
+    app.lib_gen = (app.lib_gen or 0) + 1
+    app:saveSettings()
     return added, updated
 end
 
