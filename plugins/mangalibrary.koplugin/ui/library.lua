@@ -204,7 +204,7 @@ function Library:buildGrid(entries, y, area_h)
         local can_continue = app:pref("show_continue_button") and next(self.selected) == nil
             and app:nextToRead(entries[i]) ~= nil
         self:coverCard(item, x, cy, g, {
-            on_tap = function(it) self:tapEntry(it.entry) end,
+            on_tap = function(it) self:tapEntry(it.entry, { x = x, y = cy, w = g.card_w, h = g.cover_h }) end,
             on_hold = function(it) self:toggleSelect(it.entry) end,
             on_continue = can_continue and function(it) self:continueReading(it.entry) end or nil,
         })
@@ -251,7 +251,7 @@ function Library:buildList(entries, y, area_h)
         end
         if item.selected then self:rect(0, ry, S(6), row_h, Kit.BLACK) end
         self:rect(tx, ry + row_h - 1, m.w - tx, 1, Kit.LIGHT)
-        self:hit(0, ry, m.w, row_h, function() self:tapEntry(item.entry) end,
+        self:hit(0, ry, m.w, row_h, function() self:tapEntry(item.entry, { x = 0, y = ry, w = m.w, h = row_h }) end,
             function() self:toggleSelect(item.entry) end)
     end
     self.visible = visible
@@ -291,9 +291,21 @@ function Library:goPage(p)
     self.app.covers:start(self.visible or {})
 end
 
-function Library:tapEntry(entry)
+-- Opening a manga takes a moment on an e-reader (its chapter list is read
+-- and laid out), so the cover answers the tap at once. A second, impatient
+-- tap arrives when the manga page is up: that page ignores taps for a moment,
+-- so it opens nothing there.
+Library.OPEN_GUARD = 0.4
+function Library:tapEntry(entry, area)
     if next(self.selected) then return self:toggleSelect(entry) end
-    self.app:open("manga", { entry = entry })
+    if self.opening then return end
+    self.opening = true
+    local mark = area and self:pressed(area.x, area.y, area.w, area.h)
+    local ok, screen = pcall(self.app.open, self.app, "manga", { entry = entry })
+    self.opening = nil
+    if mark then self:released(mark) end
+    if not ok then error(screen, 0) end
+    screen.tap_guard_until = require("socket").gettime() + Library.OPEN_GUARD
 end
 
 function Library:toggleSelect(entry)

@@ -394,5 +394,99 @@ function C.check_query(name, query)
     return C.trim(query)
 end
 
+-- Search with simpler forms --------------------------------------------------
+-- A tracker often knows a manga under another title than the source (only
+-- the romaji one, no subtitle, no article), and finds nothing for the full
+-- one. C.search_forms lists what to try, in order; C.search_any tries them.
+C.MAX_SEARCH_FORMS = 8
+
+local function squeeze(s) return (C.trim((s:gsub("%s+", " "))) or "") end
+local function no_article(s) return (s:gsub("^[Tt]he%s+", ""):gsub("^[Aa]n?%s+", "")) end
+-- The part before a subtitle: "Title: Subtitle", "Title - Subtitle", "Title (Other)".
+local function main_part(s)
+    local cut = #s + 1
+    for _, pattern in ipairs({ "():%s", "()%s%-%s", "()%s–%s", "()%s—%s", "()%s%(", "()%s%[" }) do
+        local at = s:match(pattern)
+        if at and at < cut then cut = at end
+    end
+    return s:sub(1, cut - 1)
+end
+-- ASCII punctuation becomes spaces; letters of any script stay.
+local function no_punctuation(s) return (s:gsub("['’]", ""):gsub("[%p]", " ")) end
+
+--- The title a manga's address names: "/title/524v9-some-manga-name" gives
+-- "some manga name". nil when the last part of the path is not a name.
+function C.slug_title(url)
+    if type(url) ~= "string" then return nil end
+    local path = url:gsub("^%a[%w+.-]*://[^/]+", ""):gsub("[?#].*$", ""):gsub("/+$", "")
+    local last = path:match("([^/]+)$")
+    if not last then return nil end
+    last = last:gsub("%.%a+$", "")
+    local words = {}
+    for word in last:gmatch("[^%-_%.%s]+") do
+        -- Ids ("524v9", "12345", hex) are not part of the name.
+        if word:match("^%a+$") and not (#word >= 8 and word:match("^%x+$")) then words[#words + 1] = word end
+    end
+    if #words < 2 then return nil end
+    return table.concat(words, " ")
+end
+
+--- What to search for, in order: `query` as typed, then without a leading
+-- article, without its subtitle, without punctuation, the other titles in
+-- `others` (alternative titles, the title another tracker has), and last the
+-- end of the title and its longest word. No doubles, at most
+-- C.MAX_SEARCH_FORMS. "id:123" is looked up as it is.
+function C.search_forms(query, others)
+    local forms, seen = {}, {}
+    local function add(form)
+        if type(form) ~= "string" then return end
+        form = squeeze(form)
+        local key = form:lower()
+        if #form < 2 or seen[key] or #forms >= C.MAX_SEARCH_FORMS then return end
+        seen[key] = true
+        forms[#forms + 1] = form
+    end
+    query = squeeze(type(query) == "string" and query or "")
+    add(query)
+    if query == "" or C.id_query(query) then return forms end
+    local plain = no_article(query)
+    add(plain)
+    local main = main_part(plain)
+    add(main)
+    add(no_punctuation(main))
+    add(no_punctuation(plain))
+    for _, other in ipairs(type(others) == "table" and others or {}) do add(other) end
+    -- Words of the title as written ("Senko-san" stays one word).
+    local written = {}
+    for word in main:gmatch("%S+") do written[#written + 1] = word end
+    if #written > 2 then add(written[#written - 1] .. " " .. written[#written]) end
+    if #written > 1 then
+        local longest = ""
+        for _, word in ipairs(written) do
+            if #word >= #longest then longest = word end
+        end
+        if #longest >= 5 then add(longest) end
+    end
+    return forms
+end
+
+--- Runs search(form) for each form until one finds something. Returns its
+-- results and the form; {} and nil when none did. An error on the first form
+-- is raised, one on a later form ends the search.
+function C.search_any(search, forms)
+    for index, form in ipairs(forms) do
+        local results
+        if index == 1 then
+            results = search(form)
+        else
+            local ok, value = pcall(search, form)
+            if not ok then break end
+            results = value
+        end
+        if type(results) == "table" and #results > 0 then return results, form end
+    end
+    return {}, nil
+end
+
 package.loaded[CACHE_KEY] = C
 return C

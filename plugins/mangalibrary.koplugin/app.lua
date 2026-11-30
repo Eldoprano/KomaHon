@@ -136,8 +136,14 @@ function App:init()
     self.queue:start()
 end
 
+-- Online: Wi-Fi is on and has an address. NetworkMgr:isOnline() is not asked:
+-- it looks a host name up, and when that is slow or fails on a working
+-- connection (right after wake-up, a network that blocks the name), the
+-- reader would be asked to turn on Wi-Fi that is on.
 function App:isOnline()
-    return NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1"
+    if os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return true end
+    local ok, connected = pcall(function() return NetworkMgr:isWifiOn() and NetworkMgr:isConnected() end)
+    return ok and connected and true or false
 end
 
 -- Downloads need Wi-Fi: ask for it only when the user queued something.
@@ -552,25 +558,71 @@ function App:sourceGone(id)
     return not id:match("^suwayomi:")
 end
 
---- Library manga whose source is gone, sorted by title.
-function App:goneEntries()
+--- The id of a removed source's manga, however it was written: the library
+-- can hold one manga twice, as "<slug>" (the source's own id) and as
+-- "/manga/<slug>" (Mihon's url, from a backup or a sync).
+function App:goneMangaId(entry)
+    local id = tostring(entry.manga.id)
+    local removed = self:removedSources().get(entry.source)
+    local mihon = removed and removed.mihon
+    return mihon and mihon.manga_id(id, { title = entry.manga.title }) or id
+end
+
+local function count_keys(t)
+    local n = 0
+    for _ in pairs(t or {}) do n = n + 1 end
+    return n
+end
+
+--- The other library copies of a manga whose source is gone (same source,
+-- same manga under another id).
+function App:goneTwins(entry)
     local list = {}
-    for _, entry in pairs(self.library) do
-        if entry.favorite and self:sourceGone(entry.source) then list[#list + 1] = entry end
+    if not self:sourceGone(entry.source) then return list end
+    local id = self:goneMangaId(entry)
+    for _, other in pairs(self.library) do
+        if other ~= entry and other.favorite and other.source == entry.source and self:goneMangaId(other) == id then
+            list[#list + 1] = other
+        end
     end
-    table.sort(list, function(a, b) return (a.manga.title or ""):lower() < (b.manga.title or ""):lower() end)
     return list
+end
+
+--- Library manga whose source is gone, sorted by title; a manga the library
+-- holds twice comes once (the copy with more read chapters). The second
+-- value maps such an entry to its other copies.
+function App:goneEntries()
+    local list, twins, first = {}, {}, {}
+    for _, entry in pairs(self.library) do
+        if entry.favorite and self:sourceGone(entry.source) then
+            local key = entry.source .. "\0" .. self:goneMangaId(entry)
+            local group = first[key]
+            if group then group[#group + 1] = entry else first[key] = { entry } end
+        end
+    end
+    for _, group in pairs(first) do
+        table.sort(group, function(a, b)
+            local ar, br = count_keys(a.read), count_keys(b.read)
+            if ar ~= br then return ar > br end
+            return tostring(a.manga.id) < tostring(b.manga.id)
+        end)
+        local main = table.remove(group, 1)
+        list[#list + 1] = main
+        if #group > 0 then twins[main] = group end
+    end
+    table.sort(list, function(a, b)
+        local at, bt = (a.manga.title or ""):lower(), (b.manga.title or ""):lower()
+        if at ~= bt then return at < bt end
+        return self:entryKey(a) < self:entryKey(b)
+    end)
+    return list, twins
 end
 
 --- How many (cached until the library or the sources change).
 function App:goneCount()
     if self.gone_count and self.gone_gen == self.lib_gen then return self.gone_count end
-    local n = 0
-    for _, entry in pairs(self.library) do
-        if entry.favorite and self:sourceGone(entry.source) then n = n + 1 end
-    end
-    self.gone_count, self.gone_gen = n, self.lib_gen
-    return n
+    self.gone_count, self.gone_gen = #self:goneEntries(), self.lib_gen
+    return self.gone_count
 end
 
 App.GONE_TEXT = "Source not available"
@@ -941,6 +993,9 @@ function App.sortChapters(chapters, desc)
         if an and bn and an ~= bn then return an < bn end
         if an and not bn then return true end
         if bn and not an then return false end
+        -- The same number twice (a special, another group): the source's order.
+        local ao, bo = tonumber(a.c.source_order), tonumber(b.c.source_order)
+        if ao and bo and ao ~= bo then return ao < bo end
         local ad, bd = tonumber(a.c.date_upload) or 0, tonumber(b.c.date_upload) or 0
         if ad ~= bd then return ad < bd end
         return a.i > b.i -- sources usually list newest first
@@ -1225,10 +1280,12 @@ function App:job(fn, on_done, on_error, opts)
     return Async.run(function() return fn(http) end, on_done, on_error, opts)
 end
 
--- Run network work after making sure Wi-Fi is up.
+-- Run network work after making sure Wi-Fi is up: at once when it is,
+-- otherwise KOReader asks (or turns it on, as set there) and runs `fn` once
+-- connected.
 function App:online(fn)
-    if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return fn() end
-    NetworkMgr:runWhenOnline(fn)
+    if self:isOnline() then return fn() end
+    NetworkMgr:runWhenConnected(fn)
 end
 
 -- Send logs -----------------------------------------------------------------------
@@ -1566,7 +1623,7 @@ function App:syncNow(cb, opts)
         end, { timeout = 300 })
     end
     if opts.silent then
-        if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return run() end
+        if self:isOnline() then return run() end
         return cb and cb("offline")
     end
     self:online(run)
@@ -1699,7 +1756,7 @@ end
 
 function App:mergeFetched(entry, details, chapters)
     if type(details) == "table" and not details._error then
-        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id", "nsfw" }) do
+        for _, k in ipairs({ "title", "author", "artist", "description", "genres", "status", "cover_url", "url", "suwayomi_id", "nsfw", "update_strategy" }) do
             if details[k] ~= nil and details[k] ~= "" then entry.manga[k] = details[k] end
         end
         entry.details_update = now()
@@ -1741,16 +1798,89 @@ end
 
 -- Library update (Mihon's pull-to-refresh / "Update library").
 App.DETAILS_EVERY = 86400
+
+-- A manga its extension marks as never getting new chapters (Mihon's
+-- UpdateStrategy.ONLY_FETCH_ONCE, used by gallery sources: one chapter,
+-- complete when it appears). From the Suwayomi server's details or from a
+-- Mihon backup.
+function App.fetchOnce(entry)
+    local manga, mihon = entry.manga or {}, entry.mihon
+    if manga.update_strategy then return manga.update_strategy == "fetch_once" end
+    return mihon ~= nil and tonumber(mihon.update_strategy) == 1
+end
+
+-- Sources left out of library updates: the reader's choice per source
+-- (setting "update_skip_sources", source id -> true/false). Without a choice,
+-- each manga marked "fetch once" is left out once it has its chapters, so a
+-- gallery source (every manga of it in the library marked so) counts as
+-- left out. A source the reader chose to keep updates all its manga.
+function App:gallerySource(source_id)
+    local any = false
+    for _, entry in pairs(self.library) do
+        if entry.favorite and entry.source == source_id then
+            if not App.fetchOnce(entry) then return false end
+            any = true
+        end
+    end
+    return any
+end
+-- Returns whether the source is left out and whether the reader chose that.
+function App:skipsSourceInUpdates(source_id)
+    local choice = (self.settings:readSetting("update_skip_sources") or {})[source_id]
+    if choice ~= nil then return choice, true end
+    return self:gallerySource(source_id), false
+end
+function App:setSkipSourceInUpdates(source_id, skip)
+    local choices = self.settings:readSetting("update_skip_sources") or {}
+    choices[source_id] = skip and true or false
+    self.settings:saveSetting("update_skip_sources", choices)
+end
+
+-- Why a library manga is left out of an update, or nil: "source" (the
+-- reader left its source out), "gallery" (marked "fetch once" and its
+-- chapters are known), "completed", "unread", "missing" (source not
+-- available). `choices` is the "update_skip_sources" setting.
+App.UPDATE_SKIP_ORDER = { "source", "gallery", "completed", "unread", "missing" }
+local SKIP_TEXT = {
+    source = { "from a source left out", "from sources left out" },
+    gallery = { "complete gallery", "complete galleries" },
+    completed = { "completed", "completed" },
+    unread = { "with unread chapters", "with unread chapters" },
+    missing = { "source not available", "source not available" },
+}
+function App:updateSkipReason(entry, choices)
+    if not self.sources[entry.source] then return "missing" end
+    local choice = choices[entry.source]
+    if choice == true then return "source" end
+    if choice == nil and App.fetchOnce(entry) and entry.chapters and #entry.chapters > 0 then return "gallery" end
+    if self:pref("update_only_ongoing") and entry.manga.status == "completed" then return "completed" end
+    if self:pref("update_skip_unread") and self:unreadCount(entry) > 0 then return "unread" end
+end
+-- "Skipped 120: 100 complete galleries, 20 from sources left out", or nil.
+function App.updateSkipText(skipped)
+    local total, parts = 0, {}
+    for _, reason in ipairs(App.UPDATE_SKIP_ORDER) do
+        local n = skipped[reason] or 0
+        if n > 0 then
+            total = total + n
+            parts[#parts + 1] = n .. " " .. SKIP_TEXT[reason][n == 1 and 1 or 2]
+        end
+    end
+    if total == 0 then return nil end
+    return "Skipped " .. total .. ": " .. table.concat(parts, ", ")
+end
+
 function App:updateLibrary(category, on_progress)
     if self.update_job then return self:toast("Library update already running") end
-    local entries = {}
+    local entries, skipped = {}, {}
+    local choices = self.settings:readSetting("update_skip_sources") or {}
     for _, entry in ipairs(self:favorites(category)) do
-        local status = entry.manga.status
-        local skip = (self:pref("update_only_ongoing") and status == "completed")
-            or (self:pref("update_skip_unread") and self:unreadCount(entry) > 0)
-        if not skip and self.sources[entry.source] then entries[#entries + 1] = entry end
+        local reason = self:updateSkipReason(entry, choices)
+        if reason then skipped[reason] = (skipped[reason] or 0) + 1 else entries[#entries + 1] = entry end
     end
-    if #entries == 0 then return self:toast("Nothing to update") end
+    self.last_update_skipped = skipped
+    local skip_text = App.updateSkipText(skipped)
+    if #entries == 0 then return self:toast("Nothing to update" .. (skip_text and ("\n" .. skip_text) or "")) end
     local index, new_total, failures = 0, 0, {}
     local auto = self:pref("auto_download_new")
     local function step()
@@ -1759,7 +1889,8 @@ function App:updateLibrary(category, on_progress)
             self.update_job, self.update_status = nil, nil
             self:setPref("last_library_update", now())
             self:toast((new_total > 0 and (new_total .. " new chapter(s)") or "No new chapters")
-                .. (#failures > 0 and (" · " .. #failures .. " failed") or ""))
+                .. (#failures > 0 and (" · " .. #failures .. " failed") or "")
+                .. (skip_text and ("\n" .. skip_text) or ""))
             self.last_update_failures = failures
             self:notifyTop()
             return
@@ -2168,8 +2299,10 @@ function App:message(text, timeout)
     if #list > 20 then table.remove(list, 1) end
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
 end
+-- A short note that goes away by itself. It never takes a tap for itself
+-- (`toast`): a tap while it shows closes it and reaches what is under it.
 function App:toast(text)
-    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false })
+    UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false, toast = true })
 end
 function App:confirm(text, ok_text, ok_cb, cancel_cb)
     UIManager:show(ConfirmBox:new{ text = text, ok_text = ok_text or "OK",

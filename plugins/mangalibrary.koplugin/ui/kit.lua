@@ -160,6 +160,22 @@ end
 function Kit.Screen:invert(x, y, w, h)
     self.ops[#self.ops + 1] = { kind = "invert", x = x, y = y, w = w, h = h }
 end
+--- Answers a tap that starts something slow: the area is shown inverted at
+-- once, before the work keeps the UI busy. Returns the mark; give it to
+-- released() when the work is done, so the page looks as before when it is
+-- shown again.
+function Kit.Screen:pressed(x, y, w, h)
+    local mark = { kind = "invert", x = x, y = y, w = w, h = h }
+    self.ops[#self.ops + 1] = mark
+    UIManager:setDirty(self, "fast", Geom:new{ x = self.dimen.x + x, y = self.dimen.y + y, w = w, h = h })
+    UIManager:forceRePaint()
+    return mark
+end
+function Kit.Screen:released(mark)
+    for i = #self.ops, 1, -1 do
+        if self.ops[i] == mark then return table.remove(self.ops, i) end
+    end
+end
 function Kit.Screen:widget(widget, x, y)
     self.widgets[#self.widgets + 1] = widget
     self.ops[#self.ops + 1] = { kind = "widget", widget = widget, x = x, y = y }

@@ -81,6 +81,36 @@ function Trackers.applyState(link, state)
     return link
 end
 
+--- Other titles of a library manga to search a tracker for: its alternative
+-- titles, the titles its other trackers know it by, and the one its address
+-- names. `except` is the tracker being searched.
+function Trackers.otherTitles(entry, except)
+    local list = {}
+    if type(entry) ~= "table" then return list end
+    local manga = type(entry.manga) == "table" and entry.manga or {}
+    for _, title in ipairs(type(manga.alt_titles) == "table" and manga.alt_titles or {}) do
+        if type(title) == "string" then list[#list + 1] = title end
+    end
+    local ids = {}
+    for id, link in pairs(type(entry.trackers) == "table" and entry.trackers or {}) do
+        if id ~= except and type(link) == "table" and type(link.title) == "string" then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    for _, id in ipairs(ids) do list[#list + 1] = entry.trackers[id].title end
+    list[#list + 1] = C.slug_title(manga.url) or C.slug_title(tostring(manga.id or ""))
+    return list
+end
+
+--- Searches tracker `id` for `query`; when that finds nothing, for simpler
+-- forms of it and for `others` (see C.search_forms). Returns the results of
+-- the first form that found any, and that form.
+function Trackers.search(http, id, creds, query, others)
+    local T = Trackers.get(id)
+    if not T then C.fail("Tracker", "unknown tracker " .. tostring(id)) end
+    query = C.check_query(T.name, query)
+    return C.search_any(function(form) return T.search(http, creds, form) end, C.search_forms(query, others))
+end
+
 -- Build the link stored in entry.trackers[id] from a search result.
 function Trackers.linkFromResult(id, result)
     return { remote_id = result.remote_id, title = result.title, url = result.url,

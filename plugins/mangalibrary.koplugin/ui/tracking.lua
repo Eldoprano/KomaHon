@@ -108,8 +108,18 @@ function Tracking:bind(t)
     local app, entry = self.app, self.entry
     app:input("Search " .. t.name, entry.manga.title or "", function(query)
         local creds = self:creds(t.id)
-        self:run(function(http) return t.search(http, creds, query) end, function(results)
+        -- Nothing for the title as typed: simpler forms and the manga's
+        -- other titles are tried, and the list says which one matched.
+        local Trackers = self.Trackers
+        local others = Trackers.otherTitles(entry, t.id)
+        self:run(function(http)
+            local results, form = Trackers.search(http, t.id, creds, query, others)
+            return { results = results, form = form }
+        end, function(found)
+            local results = type(found) == "table" and found.results
             if type(results) ~= "table" or #results == 0 then return app:message("No results on " .. t.name) end
+            local form = found.form
+            local simpler = form and form:lower() ~= (query:match("^%s*(.-)%s*$") or ""):lower()
             local items = {}
             for _, r in ipairs(results) do
                 local meta = {}
@@ -120,7 +130,8 @@ function Tracking:bind(t)
                 items[#items + 1] = { text = r.title .. (#meta > 0 and ("  (" .. table.concat(meta, ", ") .. ")") or ""),
                     callback = function() self:confirmBind(t, r) end }
             end
-            app:menu("Choose the matching entry", items)
+            app:menu(simpler and ('Nothing for "' .. query .. '". Results for "' .. form .. '":')
+                or "Choose the matching entry", items)
         end)
     end)
 end

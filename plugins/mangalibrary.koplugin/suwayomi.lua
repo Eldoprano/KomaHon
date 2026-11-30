@@ -430,6 +430,15 @@ local MANGA_FIELDS = "id title url realUrl thumbnailUrl inLibrary sourceId"
 local DETAIL_FIELDS = MANGA_FIELDS .. " author artist description genre status initialized"
 local CHAPTER_FIELDS = "id name url realUrl chapterNumber uploadDate scanlator sourceOrder pageCount isRead lastPageRead isBookmarked mangaId"
 
+-- Detail fields for this server. updateStrategy (the extension's word that
+-- a manga never gets new chapters: ONLY_FETCH_ONCE, used by gallery
+-- sources) is asked only of servers with the current schema; servers from
+-- before fetchMangaAndChapters may not know the field.
+function Suwayomi:_detailFields(http)
+    local schema = self:schema(http)
+    return schema.fetch_both and (DETAIL_FIELDS .. " updateStrategy") or DETAIL_FIELDS
+end
+
 function Suwayomi:_item(m)
     local id = tostring(int_id(m.id, "manga id"))
     return {
@@ -452,19 +461,33 @@ function Suwayomi:_details(m)
     item.description = nonempty(m.description)
     item.genres = genres
     item.status = STATUS[m.status] or "unknown"
+    if m.updateStrategy == "ONLY_FETCH_ONCE" then item.update_strategy = "fetch_once"
+    elseif m.updateStrategy == "ALWAYS_UPDATE" then item.update_strategy = "always" end
     return item
+end
+
+-- The chapter number of a chapter called `name`, given the number the server
+-- recognised. Number recognition can pick the wrong digits ("Group 2 Chapter
+-- 386" -> 2), so a "Chapter N"/"Ch. N" in the name wins. A name can hold more
+-- than one ("Ch. 31.5 - Special Chapter 2"): the server's number stays when
+-- the name says it too, otherwise the first one counts.
+function Suwayomi.chapterNumber(name, number)
+    number = tonumber(number)
+    if number and number < 0 then number = nil end
+    local lower, first, first_at = (name or ""):lower(), nil, nil
+    for _, pattern in ipairs({ "()chapter%s*(%d+%.?%d*)", "()ch%.%s*(%d+%.?%d*)" }) do
+        for at, digits in lower:gmatch(pattern) do
+            local n = tonumber(digits)
+            if n and n == number then return number end
+            if n and (not first_at or at < first_at) then first, first_at = n, at end
+        end
+    end
+    return first or number
 end
 
 function Suwayomi:_chapter(c)
     local id = tostring(int_id(c.id, "chapter id"))
-    local number = tonumber(c.chapterNumber)
-    if number and number < 0 then number = nil end
-    -- Number recognition can pick the wrong digits ("Group 2 Chapter 386"
-    -- -> 2). An explicit "Chapter N"/"Ch. N" in the name wins.
-    local name = str(c.name) or ""
-    local explicit = tonumber(name:lower():match("chapter%s*(%d+%.?%d*)")
-        or name:lower():match("ch%.%s*(%d+%.?%d*)"))
-    if explicit and explicit ~= number then number = explicit end
+    local number = Suwayomi.chapterNumber(str(c.name), c.chapterNumber)
     return {
         id = id, title = str(c.name) or ("Chapter " .. (number or "?")),
         url = nonempty(c.realUrl) or str(c.url), source_url = str(c.url), number = number,
@@ -506,24 +529,25 @@ end
 function Suwayomi:manga(manga_id, fetch, http)
     local id = int_id(manga_id, "manga id")
     local schema = self:schema(http)
+    local fields = self:_detailFields(http)
     if fetch then
         local ok, data = pcall(function()
             if schema.fetch_both or not schema.legacy_fetch then
                 return self:gql("mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:true,fetchChapters:false}){manga{"
-                    .. DETAIL_FIELDS .. "}}}", { id = id }, http).fetchMangaAndChapters.manga
+                    .. fields .. "}}}", { id = id }, http).fetchMangaAndChapters.manga
             end
-            return self:gql("mutation($id:Int!){fetchManga(input:{id:$id}){manga{" .. DETAIL_FIELDS .. "}}}",
+            return self:gql("mutation($id:Int!){fetchManga(input:{id:$id}){manga{" .. fields .. "}}}",
                 { id = id }, http).fetchManga.manga
         end)
         if ok and type(data) == "table" then return self:_details(data) end
         log("details refresh failed, using server cache: %s", tostring(data))
-        local cached = self:gql("query($id:Int!){manga(id:$id){" .. DETAIL_FIELDS .. "}}", { id = id }, http).manga
+        local cached = self:gql("query($id:Int!){manga(id:$id){" .. fields .. "}}", { id = id }, http).manga
         if not (cached and cached.initialized) then error(data, 0) end
         local d = self:_details(cached)
         d.stale = true
         return d
     end
-    return self:_details(self:gql("query($id:Int!){manga(id:$id){" .. DETAIL_FIELDS .. "}}", { id = id }, http).manga)
+    return self:_details(self:gql("query($id:Int!){manga(id:$id){" .. fields .. "}}", { id = id }, http).manga)
 end
 
 -- fetch=true asks the server to refresh the list from the source first.
@@ -1547,7 +1571,7 @@ function Suwayomi:library(opts, http)
     end
     table.sort(categories, function(a, b) return (a.order or 0) < (b.order or 0) end)
     local chapter_part = opts.chapters and (" chapters{nodes{" .. CHAPTER_FIELDS .. "}}") or ""
-    local data = self:gql("{mangas(condition:{inLibrary:true}){nodes{" .. DETAIL_FIELDS
+    local data = self:gql("{mangas(condition:{inLibrary:true}){nodes{" .. self:_detailFields(http)
         .. " inLibraryAt unreadCount source{id displayName} categories{nodes{id name}}" .. chapter_part .. "}}}", nil, http)
     local entries = {}
     for _, m in ipairs(data.mangas and data.mangas.nodes or {}) do

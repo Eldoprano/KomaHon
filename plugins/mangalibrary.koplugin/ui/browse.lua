@@ -247,6 +247,12 @@ function Browse:sourceMenu(source)
             app.settings:saveSetting("pinned_sources", pinned)
             self:refresh()
         end },
+        { text = app:skipsSourceInUpdates(source.id) and "Include in library updates" or "Skip in library updates",
+            callback = function()
+                local skip = not app:skipsSourceInUpdates(source.id)
+                app:setSkipSourceInUpdates(source.id, skip)
+                app:toast(skip and "Library updates skip this source" or "Library updates include this source")
+            end },
         { text = "Popular", callback = function() self:openSource(source, "popular") end },
         { text = "Latest", enabled = source.supports_latest == true, callback = function() self:openSource(source, "latest") end },
         { text = "Search", callback = function() self:openSource(source, "search") end },

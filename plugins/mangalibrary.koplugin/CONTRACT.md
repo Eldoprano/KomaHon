@@ -53,8 +53,12 @@ source:pages(http, chapter)             --> { { url=, headers=, key= }... }
 * `Item` = `{ id = "stable-id" (string), title =, url =, cover_url =, cover_headers = {} }`
 * `Details` = `{ title=, author=, artist=, description=, genres = {"..."},
   status = "ongoing"|"completed"|"hiatus"|"cancelled"|"publishing_finished"|"unknown",
-  cover_url=, url=, nsfw = true|false|nil }` (`nsfw`: the manga itself is
-  adult content; KomaHon then never leaves its page on the sleep screen)
+  cover_url=, url=, nsfw = true|false|nil,
+  update_strategy = "always"|"fetch_once"|nil }` (`nsfw`: the manga itself is
+  adult content; KomaHon then never leaves its page on the sleep screen;
+  `update_strategy = "fetch_once"`: the extension says the manga never gets
+  new chapters, as for galleries, so library updates leave it out once its
+  chapters are known)
 * `Chapter` = `{ id = "stable-id" (string), title =, url =, number = float|nil,
   date_upload = unix seconds|nil, scanlator = string|nil }`
 * Page images must be JPEG/PNG/GIF/WebP. Headers such as Referer go in `headers`.
