@@ -14,7 +14,7 @@ local lfs = require("libs/libkoreader-lfs")
 local dump = require("dump")
 local Manga = dofile(root .. "/plugins/mangalibrary.koplugin/main.lua")
 local app = Manga:new{ ui = { menu = { registerToMainMenu = function() end } } }.app
-local Store = dofile(root .. "/plugins/mangalibrary.koplugin/coldstore.lua")
+local Store = getmetatable(app.store) -- the app's copy of coldstore.lua
 local checks = 0
 local function check(cond, msg) assert(cond, msg); checks = checks + 1 end
 local function read_file(path) local f = assert(io.open(path, "rb")); local t = f:read("*a"); f:close(); return t end
@@ -183,6 +183,18 @@ check(#copy.chapters == 30 and copy.mihon.history.c1.last_read == 1700000004, "w
 app:coolLibrary()
 check(rawget(plain, "chapters") == nil and rawget(plain.mihon, "chapter_meta") == nil and #plain.chapters == 30,
     "small again afterwards")
+held = 0
+for _ in pairs(app.store.lists) do held = held + 1 end
+check(held <= Store.MAX_LISTS and not app.store.keep_all, "and the lists it read are not all kept: " .. held)
+-- A screen that walks every list (sorting by chapter count) keeps them, so
+-- it does not read every file at each repaint, until memory is short.
+Store.BURST_LOADS = 20
+app.store:dropLists()
+loads = app.store.loads
+for _ = 1, 2 do for _, entry in pairs(app.library) do local _ = #(entry.chapters or {}) end end
+check(app.store.keep_all and app.store.loads - loads <= N + 1, "every list read once for two walks: " .. app.store.loads - loads)
+app.store:dropLists()
+check(next(app.store.lists) == nil and not app.store.keep_all, "freed when memory is short")
 
 -- Removing a manga removes both files.
 app.library["mangadex:m6"] = nil

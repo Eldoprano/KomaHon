@@ -123,6 +123,10 @@ function Memory.fork(fn, with_pipe, what)
     if low then
         Memory.log("low before fork: " .. what)
         Memory.free(true)
+    else
+        -- The child copies every page of Lua memory it touches: leave it
+        -- no garbage to walk through.
+        collectgarbage("collect")
     end
     if low or not Memory.fork_logged or now - Memory.fork_logged >= Memory.FORK_LOG_SECONDS then
         Memory.fork_logged = now

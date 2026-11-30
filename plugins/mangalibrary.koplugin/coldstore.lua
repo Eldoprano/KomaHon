@@ -22,6 +22,7 @@ Store.__index = Store
 Store.MIHON_HEAVY = { chapter_meta = true, unknown_hex = true, history = true, fp = true }
 Store.MAX_LISTS = 24 -- chapter lists kept in memory besides the unwritten ones
 Store.BURST_LOADS, Store.BURST_SECONDS = 150, 3
+Store.KEEP_ALL_SECONDS = 600
 
 -- A file's text in one number: its length and CRC (the text itself was
 -- 8.6 MB for 956 manga).
@@ -187,7 +188,10 @@ end
 function Store:release(entry)
     local key = self.keys[entry]
     if not key then return end
+    local was = self.quiet
+    self.quiet = true
     local list = self:chapters(entry)
+    self.quiet = was
     self.keys[entry] = nil
     setmetatable(entry, nil)
     rawset(entry, "chapters", list)
@@ -197,6 +201,9 @@ function Store:_remember(key, list)
     self.tick = self.tick + 1
     if self.lists[key] == nil then self.count = self.count + 1 end
     self.lists[key], self.stamps[key] = list, self.tick
+    -- Lists kept for a screen that walks all of them go again some time
+    -- after it was last drawn.
+    if self.keep_all and os.time() - self.keep_all > Store.KEEP_ALL_SECONDS then self.keep_all = false end
     while self.count > Store.MAX_LISTS and not self.keep_all do
         local victim, oldest
         for k, stamp in pairs(self.stamps) do
@@ -225,12 +232,14 @@ function Store:chapters(entry)
     -- A screen that walks every manga's list (sorting by chapter count)
     -- would read every file again at each repaint: after many reads in a
     -- short time the lists stay, until memory is short (dropLists).
-    local now = os.time()
-    if not self.burst_start or now - self.burst_start > Store.BURST_SECONDS then
-        self.burst_start, self.burst = now, 0
+    if not self.quiet then
+        local now = os.time()
+        if not self.burst_start or now - self.burst_start > Store.BURST_SECONDS then
+            self.burst_start, self.burst = now, 0
+        end
+        self.burst = self.burst + 1
+        if self.burst > Store.BURST_LOADS then self.keep_all = now end
     end
-    self.burst = self.burst + 1
-    if self.burst > Store.BURST_LOADS and not self.quiet then self.keep_all = true end
     self:_remember(key, list)
     return list or nil
 end

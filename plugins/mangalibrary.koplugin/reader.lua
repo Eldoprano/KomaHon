@@ -76,11 +76,19 @@ end
 -- Kobo the first time on each page); a manga page has no such blocks, and
 -- the zoom it falls back to is this one.
 Reader.ZOOM = 2
+Reader.ZOOM_FREE_MB = 64 -- available memory below which caches are freed before zooming
 function Reader.toggleZoom(ui, ges, fit)
     local zooming = ui.zooming
     if zooming.zoom_mode == "free" then
         ui:handleEvent(require("ui/event"):new("SetZoomMode", fit or "page"))
         return
+    end
+    -- The zoomed page is drawn whole (about 20 MB for a moment on a Kobo
+    -- Clara): make room first when little is left.
+    local Memory = dofile(debug.getinfo(1, "S").source:sub(2):match("(.*/)") .. "memory.lua")
+    if Memory.low(Reader.ZOOM_FREE_MB) then
+        Memory.log("low before zoom")
+        Memory.free(true)
     end
     local page_size = ui.document:getNativePageDimensions(zooming.current_page)
     local dimen = zooming.dimen or ui.dimen
