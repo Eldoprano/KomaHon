@@ -136,8 +136,14 @@ function App:init()
     self.queue:start()
 end
 
+-- Online: Wi-Fi is on and has an address. NetworkMgr:isOnline() is not asked:
+-- it looks a host name up, and when that is slow or fails on a working
+-- connection (right after wake-up, a network that blocks the name), the
+-- reader would be asked to turn on Wi-Fi that is on.
 function App:isOnline()
-    return NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1"
+    if os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return true end
+    local ok, connected = pcall(function() return NetworkMgr:isWifiOn() and NetworkMgr:isConnected() end)
+    return ok and connected and true or false
 end
 
 -- Downloads need Wi-Fi: ask for it only when the user queued something.
@@ -1274,10 +1280,12 @@ function App:job(fn, on_done, on_error, opts)
     return Async.run(function() return fn(http) end, on_done, on_error, opts)
 end
 
--- Run network work after making sure Wi-Fi is up.
+-- Run network work after making sure Wi-Fi is up: at once when it is,
+-- otherwise KOReader asks (or turns it on, as set there) and runs `fn` once
+-- connected.
 function App:online(fn)
-    if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return fn() end
-    NetworkMgr:runWhenOnline(fn)
+    if self:isOnline() then return fn() end
+    NetworkMgr:runWhenConnected(fn)
 end
 
 -- Send logs -----------------------------------------------------------------------
@@ -1615,7 +1623,7 @@ function App:syncNow(cb, opts)
         end, { timeout = 300 })
     end
     if opts.silent then
-        if NetworkMgr:isOnline() or os.getenv("MANGA_LIBRARY_OFFLINE_OK") == "1" then return run() end
+        if self:isOnline() then return run() end
         return cb and cb("offline")
     end
     self:online(run)

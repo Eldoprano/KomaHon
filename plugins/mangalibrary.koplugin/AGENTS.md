@@ -272,7 +272,9 @@ entries, and keep `removedsources.lua` in step with what backups need.
 
 **Offline-first.** Ask for Wi-Fi only when the user asked for something that
 needs it (`app:online(fn)`). Background checks (extension updates, auto
-sync) run only when already online.
+sync) run only when already online. "Online" (`app:isOnline()`) means Wi-Fi
+is on and has an address; KOReader's `NetworkMgr:isOnline()` looks a host
+name up and can fail on a working connection, so it is not used.
 
 ## Secrets and user data
 
