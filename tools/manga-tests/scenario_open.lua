@@ -28,7 +28,7 @@ local function cbz(name, pages)
     os.execute("cd " .. tmp .. " && zip -q -0 '" .. path .. "' *.png")
     return path
 end
-local entry = app:entry("mangadex", { id = "op", title = "Open Test" })
+local entry = app:entry(SRC, { id = "op", title = "Open Test" })
 entry.chapters = { { id = "c11", title = "Chapter 11", number = 11 }, { id = "c12", title = "Chapter 12", number = 12 } }
 entry.downloads = { c11 = { path = cbz("Chapter 11", 30) } }
 app:setFavorite(entry, true)

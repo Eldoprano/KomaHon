@@ -15,8 +15,8 @@ function Browse:setup()
     self.page = 1
     -- Mihon opens Browse on Sources; the other tabs are a tap away.
     self.tab = (self.opts and self.opts.tab) or 1
-    -- Refresh extension server indexes at most every 12 h, only when already
-    -- online (never brings Wi-Fi up).
+    -- Read the server's extension and source lists again at most every
+    -- 12 h, only when already online (never brings Wi-Fi up).
     local ext = self.app.extensions
     if ext and ext.checkUpdates then
         ext:checkUpdates(function(_, _, _, checked)
@@ -174,9 +174,8 @@ function Browse:sourceRows()
     local last = app.settings:readSetting("last_used_source")
     local pinned = app.settings:readSetting("pinned_sources") or {}
     local function row(source)
-        local origin = source.origin == "suwayomi" and " · Suwayomi" or ""
-        return { title = source.name, subtitle = (LANG[source.lang] or source.lang or "") .. origin ..
-            (source.broken_reason and " · may be blocked" or ""),
+        return { title = source.name, subtitle = (LANG[source.lang] or source.lang or "") ..
+            (source.nsfw and " · 18+" or ""),
             button = source.supports_latest and { label = "Latest", cb = function() self:openSource(source, "latest") end } or nil,
             cb = function() self:openSource(source, "popular") end,
             hold = function() self:sourceMenu(source) end }
@@ -212,7 +211,20 @@ function Browse:sourceRows()
     end
     local hint = self:nsfwHintRow("sources", hidden, "Installed sources")
     if hint then table.insert(rows, hint_at, hint) end
-    self.empty_text = "No sources for the selected languages.\nInstall some in the Extensions tab."
+    self.empty_text = "No sources for the selected languages."
+    if not next(app.sources) then
+        -- First start, or nothing read from the server yet.
+        local cfg, shared = app:suwayomiConfig()
+        if cfg then
+            rows[#rows + 1] = { title = "Load sources", icon = "refresh",
+                subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (needs Wi-Fi)",
+                cb = function() self:loadExtensions() end }
+            rows[#rows + 1] = { title = "More sources", icon = "extension", subtitle = "Install Mihon extensions in the Extensions tab",
+                cb = function() self.tab, self.page = 2, 1; self:refresh() end }
+        else
+            self.empty_text = "No sources.\nConnect a Suwayomi server in Settings."
+        end
+    end
     if #app.source_errors > 0 then
         rows[#rows + 1] = { header = "Problems" }
         rows[#rows + 1] = { title = #app.source_errors .. " source(s) failed to load", icon = "error",
@@ -261,6 +273,7 @@ function Browse:extensionRows()
     local list = app.extensions:list()
     local updates, installed, available = {}, {}, {}
     local show_nsfw = app:pref("show_nsfw")
+    local cfg, shared = app:suwayomiConfig()
     local hidden = 0
     for _, ext in ipairs(list) do
         if ext.has_update then updates[#updates + 1] = ext
@@ -271,15 +284,13 @@ function Browse:extensionRows()
     end
     local function ext_row(ext)
         local sub = (LANG[ext.lang] or ext.lang or "") .. "  v" .. tostring(ext.version or "?")
-        if ext.has_update and ext.update_version then sub = sub .. " → v" .. tostring(ext.update_version) end
-        if ext.origin == "suwayomi" then sub = sub .. " · Suwayomi" end
         if ext.nsfw then sub = sub .. " · 18+" end
-        if ext.broken_reason then sub = sub .. " · may be blocked" end
         local button
         if ext.has_update then
             button = { label = "Update", style = "filled", cb = function() self:install(ext) end }
         elseif ext.installed then
-            if not ext.builtin then
+            -- The KomaHon server keeps its extensions: other readers use them too.
+            if not shared then
                 button = { label = "Uninstall", style = "text", cb = function() self:uninstall(ext) end }
             end
         else
@@ -288,16 +299,29 @@ function Browse:extensionRows()
         return { title = ext.name, subtitle = sub, icon = "extension", button = button,
             cb = function() self:extensionInfo(ext) end }
     end
+    if not cfg then
+        rows[#rows + 1] = { title = "Connect a Suwayomi server", icon = "sync",
+            subtitle = "Sources are Mihon extensions running on one",
+            cb = function() app:open("options", { kind = "suwayomi" }) end }
+        self.empty_text = "No extensions."
+        return rows
+    end
     rows[#rows + 1] = self:repoRow()
     -- Right below it, on the first page: the available list can be
     -- hundreds of rows long, a hint at its end is never seen.
     rows[#rows + 1] = self:nsfwHintRow("extensions", hidden, "Extensions")
+    if #list == 0 then
+        -- Nothing read from the server yet (first start, or it was offline).
+        rows[#rows + 1] = { title = "Load the extension list", icon = "refresh",
+            subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (needs Wi-Fi)",
+            cb = function() self:loadExtensions() end }
+    end
     if #updates > 0 then
         rows[#rows + 1] = { header = "Updates pending (" .. #updates .. ")" }
         if #updates > 1 then
-            rows[#rows + 1] = { title = #updates .. " updates", subtitle = "Download all pending updates", icon = "refresh",
-                button = { label = "Update all", style = "filled", cb = function() self:updateAll() end },
-                cb = function() self:updateAll() end }
+            rows[#rows + 1] = { title = #updates .. " updates", subtitle = "The server updates them", icon = "refresh",
+                button = { label = "Update all", style = "filled", cb = function() self:refreshExtensions() end },
+                cb = function() self:refreshExtensions() end }
         end
         for _, e in ipairs(updates) do rows[#rows + 1] = ext_row(e) end
     end
@@ -313,45 +337,47 @@ function Browse:extensionRows()
         end
         rows[#rows + 1] = ext_row(e)
     end
-    if not app.settings:readSetting("suwayomi") then
-        rows[#rows + 1] = { header = "More extensions" }
-        rows[#rows + 1] = { title = "Connect a Suwayomi server", icon = "sync",
-            subtitle = "Use real Mihon extensions (hundreds of sources)",
-            cb = function() app:open("options", { kind = "suwayomi" }) end }
-    end
     self.empty_text = "No extensions."
     return rows
 end
 
--- "Extension repos" row: Mihon repos (on the Suwayomi server) and KomaHon's
--- own extension servers, both edited on the options "repos" page.
+-- "Extension repos" row: the Mihon repos of the Suwayomi server (the options
+-- "repos" page lists them).
 function Browse.repoSummary(app)
     local ext = app.extensions
-    local servers = ext.repos and ext:repos() or {}
-    local active = 0
-    for _, r in ipairs(servers) do if r.enabled then active = active + 1 end end
     local function n(count, one, many) return count .. " " .. (count == 1 and one or many) end
-    local komahon = n(active, "KomaHon server", "KomaHon servers")
-    if active ~= #servers then komahon = komahon .. " (" .. #servers - active .. " off)" end
-    if not app.settings:readSetting("suwayomi") then
-        return "No Suwayomi server for Mihon repos · " .. komahon
-    end
-    local mihon, known = {}, true
-    if ext.suwayomiRepos then mihon, known = ext:suwayomiRepos() end
-    if not known and #mihon == 0 then return "Mihon repos on your Suwayomi server · " .. komahon end
-    return n(#mihon, "Mihon repo", "Mihon repos") .. " · " .. komahon
+    local cfg, shared = app:suwayomiConfig()
+    if not cfg then return "No Suwayomi server" end
+    local where = shared and "the KomaHon server" or "your Suwayomi server"
+    local mihon, known = ext:suwayomiRepos()
+    if not known and #mihon == 0 then return "Mihon repos on " .. where end
+    return n(#mihon, "Mihon repo", "Mihon repos") .. " on " .. where
 end
 
 function Browse:repoRow()
     local app = self.app
     local sub = Browse.repoSummary(app)
-    local checked = app.extensions.lastChecked and app.extensions:lastChecked()
+    local checked = app.extensions:lastChecked()
     if checked then
         local age = math.max(0, os.time() - checked)
         sub = sub .. " · checked " .. (age < 3600 and (math.floor(age / 60) .. " min") or (math.floor(age / 3600) .. " h")) .. " ago"
     end
     return { title = "Extension repos", subtitle = sub, icon = "public",
         cb = function() app:open("options", { kind = "repos" }) end }
+end
+
+-- Read the extension and source lists from the server (no updates).
+function Browse:loadExtensions()
+    local app = self.app
+    app:online(function()
+        self.status = "Loading extensions…"
+        if not self.closed then self:refresh() end
+        app.extensions:checkUpdates(function(err)
+            self.status = nil
+            if err then app:message("Could not load the extensions:\n" .. tostring(err)) end
+            if not self.closed then self:refresh() end
+        end, { force = true })
+    end)
 end
 
 function Browse:install(ext)
@@ -371,63 +397,44 @@ function Browse:uninstall(ext)
         end)
     end)
 end
-function Browse:updateAll()
-    local app = self.app
-    app.extensions:updateAll(function(errors)
-        self.status = nil
-        if errors and #errors > 0 then app:message("Some updates failed:\n" .. table.concat(errors, "\n")) end
-        if not self.closed then self:refresh() end
-    end, function(i, n, row)
-        self.status = "Updating " .. i .. "/" .. n .. ": " .. tostring(row.name)
-        if not self.closed then self:refresh("partial") end
-    end)
-end
 function Browse:extensionInfo(ext)
+    local e = ext.suwayomi or {}
     local lines = { ext.name, "Language: " .. (LANG[ext.lang] or ext.lang or "?"),
-        "Version: " .. tostring(ext.version or "?"), "Type: " .. (ext.origin or "?") }
-    if ext.bundled_version and ext.bundled_version ~= ext.version then
-        lines[#lines + 1] = "Bundled version: " .. tostring(ext.bundled_version)
-    end
-    if ext.server_version then
-        lines[#lines + 1] = "Server version: " .. tostring(ext.server_version)
-            .. (ext.repo_item and ext.repo_item.repo and ("\n  " .. ext.repo_item.repo) or "")
-    end
-    if ext.description then lines[#lines + 1] = "\n" .. ext.description end
-    if ext.broken_reason then lines[#lines + 1] = "\nNote: " .. ext.broken_reason end
-    local text = table.concat(lines, "\n")
-    if ext.repo_installed and (ext.origin == "builtin" or ext.origin == "catalog") then
-        -- A downloaded copy replaces the bundled one; allow going back.
-        return self.app:menu(text, {
-            { text = "Remove downloaded copy (use bundled version)", callback = function()
-                self.app.extensions:removeDownload(ext.id)
-                self.app:loadSources()
-                if not self.closed then self:refresh() end
-            end },
-            { text = "Close" },
-        })
-    end
-    self.app:message(text)
+        "Version: " .. tostring(ext.version or "?") }
+    if e.pkg then lines[#lines + 1] = "Package: " .. tostring(e.pkg) end
+    if type(e.repo) == "string" and e.repo ~= "" then lines[#lines + 1] = "Repo: " .. e.repo end
+    lines[#lines + 1] = "\nA Mihon extension. It runs on "
+        .. (self.app:suwayomiShared() and "the KomaHon server" or "your Suwayomi server")
+        .. ", which also keeps it up to date."
+    self.app:message(table.concat(lines, "\n"))
 end
+-- "Check for updates": the extensions run on the Suwayomi server, so the
+-- server is asked to update them; nothing is downloaded to the e-reader.
 function Browse:refreshExtensions()
     local app = self.app
-    self.status = "Checking extension servers…"
-    self:refresh()
     -- Explicit request: bring Wi-Fi up if needed.
     app:online(function()
-        app.extensions:checkUpdates(function(err, count, errors)
+        self.status = "Checking for extension updates…"
+        if not self.closed then self:refresh() end
+        app.extensions:updateOnServer(function(err, r)
             self.status = nil
-            if err then app:message("Refresh failed: " .. tostring(err))
-            elseif errors and #errors > 0 then app:message(table.concat(errors, "\n"))
-            elseif count and count > 0 then app:toast(count .. " update(s) available") end
+            if err then app:message("Check failed:\n" .. tostring(err))
+            elseif #r.failed > 0 then
+                app:message((#r.updated > 0 and (Browse.updatedText(#r.updated) .. "\n\n") or "")
+                    .. "Could not update:\n" .. table.concat(r.failed, "\n"))
+            else app:toast(Browse.updatedText(#r.updated)) end
             if not self.closed then self:refresh() end
-        end, { force = true })
+        end)
     end)
+end
+function Browse.updatedText(n)
+    if n == 0 then return "All extensions are up to date" end
+    return n .. (n == 1 and " extension updated" or " extensions updated")
 end
 function Browse:extensionMenu()
     local app = self.app
     app:menu("Extensions", {
         { text = "Check for updates", callback = function() self:refreshExtensions() end },
-        { text = "Update all", enabled = app.extensions:updateCount() > 0, callback = function() self:updateAll() end },
         { text = "Extension repos", callback = function() app:open("options", { kind = "repos" }) end },
         { text = "Suwayomi server", callback = function() app:open("options", { kind = "suwayomi" }) end },
         { text = "Languages", callback = function() app:open("options", { kind = "languages" }) end },
@@ -444,12 +451,24 @@ function Browse:migrateRows()
         if entry.favorite then counts[entry.source] = (counts[entry.source] or 0) + 1 end
     end
     local rows = {}
+    local gone = app:goneCount()
+    if gone > 0 then
+        -- The sources KomaHon once had built in: one list to go through.
+        rows[#rows + 1] = { title = "Migrate " .. gone .. " manga from removed sources", icon = "swap",
+            subtitle = "Their sources are no longer available", right = tostring(gone),
+            cb = function() app:open("migrate", { gone = true }) end }
+        rows[#rows + 1] = { header = "By source" }
+    end
     local ids = {}
-    for id in pairs(counts) do ids[#ids + 1] = id end
-    table.sort(ids)
+    local names = {}
+    for id in pairs(counts) do ids[#ids + 1] = id; names[id] = app:sourceName(id, true) end
+    table.sort(ids, function(a, b)
+        if names[a]:lower() ~= names[b]:lower() then return names[a]:lower() < names[b]:lower() end
+        return a < b
+    end)
     for _, id in ipairs(ids) do
-        rows[#rows + 1] = { title = app:sourceName(id), right = tostring(counts[id]),
-            subtitle = app.sources[id] and "Installed" or "Not installed",
+        rows[#rows + 1] = { title = names[id], right = tostring(counts[id]),
+            subtitle = app.sources[id] and "Installed" or (app:sourceGone(id) and app.GONE_TEXT or "Not installed"),
             cb = function() app:open("migrate", { source_id = id }) end }
     end
     self.empty_text = "Add manga to your library first."

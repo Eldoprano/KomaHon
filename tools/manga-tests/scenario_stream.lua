@@ -14,11 +14,11 @@ local root = "/tmp/mangalibrary-shot/Manga"
 os.execute("mkdir -p '" .. root .. "'")
 app.settings:saveSetting("download_dir", root)
 
-local entry = app:entry("mangadex", { id = "st", title = "Stream Test" })
+local entry = app:entry(SRC, { id = "st", title = "Stream Test" })
 local chapter = { id = "s1", title = "Chapter 1", number = 1 }
 entry.chapters = { chapter }
 app:setFavorite(entry, true)
-local final, _, working = Download.paths(root, "mangadex", entry.manga, chapter)
+local final, _, working = Download.paths(root, SRC, entry.manga, chapter)
 os.execute("mkdir -p '" .. working .. "'")
 local function add_page(i)
     local bb = Blitbuffer.new(600, 900, Blitbuffer.TYPE_BB8)
@@ -30,7 +30,7 @@ local function add_page(i)
     local f = assert(io.open(path .. ".ok", "w")); f:write("x\n"); f:close()
 end
 add_page(1); add_page(2)
-local job = { id = "st1", status = "downloading", total = 5, done = 2, source_id = "mangadex",
+local job = { id = "st1", status = "downloading", total = 5, done = 2, source_id = SRC,
     manga = entry.manga, chapter = chapter }
 
 local checks = 0

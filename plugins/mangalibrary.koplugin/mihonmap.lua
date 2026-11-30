@@ -1,7 +1,9 @@
--- Helpers for S.mihon: the mapping between a Mihon/Keiyoushi backup entry
--- (source id, SManga.url / SChapter.url, memo) and our (source id, item id).
+-- Helpers for removedsources.lua: the mapping between a Mihon/Keiyoushi
+-- backup entry (source id, SManga.url / SChapter.url, memo) and the ids
+-- (source id, item id) KomaHon's former Lua sources gave their manga.
 --
--- Contract of S.mihon (every field but the functions is plain data):
+-- Contract of a source's `mihon` table (every field but the functions is
+-- plain data):
 --   name, lang, version_id  Keiyoushi source name / Mihon lang code / versionId;
 --                           Mihon's id is md5(lower(name) .. "/" .. lang .. "/" .. version_id).
 --   id                      decimal string, only when the extension overrides the id.
@@ -114,14 +116,6 @@ function M.simple(o)
         chapter_url = function(id) return o.cprefix .. id .. (o.csuffix or "") end,
         manga_memo = o.manga_memo, chapter_memo = o.chapter_memo,
     })
-end
-
---- Overlay catalog-file overrides (o.mihon) on a family default spec.
-function M.merge(default, overrides)
-    local t = {}
-    for k, v in pairs(default) do t[k] = v end
-    for k, v in pairs(overrides or {}) do t[k] = v end
-    return t
 end
 
 return M

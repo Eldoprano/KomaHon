@@ -513,26 +513,107 @@ function App:registerSource(source, origin)
     return true
 end
 
+-- Every source is a Mihon extension on the Suwayomi server; the adapters
+-- are made from the cached source list (extensions.lua).
 function App:loadSources()
     self.ui_gen = (self.ui_gen or 0) + 1
     for id in pairs(self.sources) do self.sources[id] = nil end
     self.source_errors = {}
-    local function load_dir(dir, origin)
-        if lfs.attributes(dir, "mode") ~= "directory" then return end
-        for file in lfs.dir(dir) do
-            if file:match("%.lua$") then
-                local ok, source = pcall(dofile, dir .. "/" .. file)
-                if ok and type(source) == "table" then self:registerMihon(source) end
-                if not (ok and self:registerSource(source, origin)) then
-                    self.source_errors[#self.source_errors + 1] = file .. (ok and "" or (": " .. tostring(source)))
-                    logger.warn("mangalibrary: cannot load source", file, source)
-                end
-            end
-        end
+    self.gone_count = nil
+    self:removedSources()
+    self.extensions:registerSources()
+end
+
+-- Sources KomaHon used to ship as Lua code (removedsources.lua). Their
+-- manga stay in the library; backups and sync still need their Mihon ids.
+function App:removedSources()
+    if not self.removed_sources then
+        self.removed_sources = dofile(HERE .. "removedsources.lua")
+        local ok, Backup = pcall(dofile, HERE .. "backup.lua")
+        if ok then self.removed_sources.register(Backup) end
     end
-    load_dir(HERE .. "sources", "builtin")
-    load_dir(self.extensions:installDir(), "extension")
-    self.extensions:registerRemoteSources()
+    return self.removed_sources
+end
+
+--- True when nothing can load this source's manga any more: a removed
+-- built-in source, or one a backup named that no server runs. (A Suwayomi
+-- source the server lacks is not gone: it is installed there on demand.)
+-- Such manga keep their read state and downloads, and are moved to a
+-- Suwayomi source with Migrate.
+function App:sourceGone(id)
+    if type(id) == "table" then id = id.source end
+    if type(id) ~= "string" or self.sources[id] then return false end
+    return not id:match("^suwayomi:")
+end
+
+--- Library manga whose source is gone, sorted by title.
+function App:goneEntries()
+    local list = {}
+    for _, entry in pairs(self.library) do
+        if entry.favorite and self:sourceGone(entry.source) then list[#list + 1] = entry end
+    end
+    table.sort(list, function(a, b) return (a.manga.title or ""):lower() < (b.manga.title or ""):lower() end)
+    return list
+end
+
+--- How many (cached until the library or the sources change).
+function App:goneCount()
+    if self.gone_count and self.gone_gen == self.lib_gen then return self.gone_count end
+    local n = 0
+    for _, entry in pairs(self.library) do
+        if entry.favorite and self:sourceGone(entry.source) then n = n + 1 end
+    end
+    self.gone_count, self.gone_gen = n, self.lib_gen
+    return n
+end
+
+App.GONE_TEXT = "Source not available"
+--- What to say when something needs a source that is gone.
+function App:goneMessage(id)
+    return App.GONE_TEXT .. ": " .. self:sourceName(id, true) .. " is no longer part of KomaHon.\n"
+        .. "What you read and downloaded is kept. To get new chapters, move the manga to another source: "
+        .. "⋮ → Migrate to another source."
+end
+
+-- Suwayomi server ----------------------------------------------------------
+-- The server in use: the reader's own (settings key `suwayomi`), else the
+-- KomaHon server from the build config. Returns cfg (nil: none), shared.
+function App:suwayomiConfig()
+    return dofile(HERE .. "suwayomi.lua").config(self.settings)
+end
+
+--- True when the KomaHon server is in use. It is the same server for
+-- everybody: its repos, settings and installed extensions cannot be changed.
+function App:suwayomiShared()
+    local _, shared = self:suwayomiConfig()
+    return shared
+end
+
+--- "KomaHon server" or the address of the reader's own server.
+function App:suwayomiLabel()
+    local cfg, shared = self:suwayomiConfig()
+    if not cfg then return "Not connected" end
+    if shared then return "KomaHon server" end
+    return cfg.url
+end
+
+--- Use another server: `cfg` = { url=, username=, password=, auth_mode= },
+-- or nil for the KomaHon server. What was cached from the old server
+-- (sources, extensions, repos) is dropped when the address changes.
+function App:setSuwayomiServer(cfg)
+    local before = self:suwayomiConfig()
+    if type(cfg) == "table" and next(cfg) then self.settings:saveSetting("suwayomi", cfg)
+    else self.settings:delSetting("suwayomi") end
+    local after = self:suwayomiConfig()
+    if (before and before.url) ~= (after and after.url) then
+        for _, key in ipairs({ "suwayomi_sources", "suwayomi_extensions", "suwayomi_repos", "repo_index_checked" }) do
+            self.settings:delSetting(key)
+        end
+        package.loaded["mangalibrary.suwayomi_extensions_all"] = nil
+    end
+    self:saveSettings()
+    self:loadSources()
+    if self.extensions then self.extensions:invalidate() end
 end
 
 function App:registerMihon(source)
@@ -550,18 +631,24 @@ function App:sourceList()
     return list
 end
 function App:source(id) return self.sources[id] end
-function App:sourceName(id)
+-- plain = true: just the name, without "(not available)".
+function App:sourceName(id, plain)
     local source = self.sources[id]
     if source then return source.name end
-    -- Kept from a backup ("mihon:<id>"): the name the backup gave it.
-    if type(id) == "string" and id:match("^mihon:") then
+    local name = tostring(id)
+    local removed = self:removedSources().get(id)
+    if removed then name = removed.name end
+    if type(id) == "string" and (id:match("^mihon:") or id:match("^suwayomi:")) then
+        -- The name a backup or a sync gave it.
         for _, entry in pairs(self.library) do
             if entry.source == id and entry.mihon and entry.mihon.source_name then
-                return entry.mihon.source_name .. " (not installed)"
+                name = entry.mihon.source_name
+                break
             end
         end
     end
-    return tostring(id) .. " (not installed)"
+    if plain then return name end
+    return name .. (self:sourceGone(id) and " (not available)" or " (not installed)")
 end
 
 -- Library ------------------------------------------------------------------
@@ -1193,36 +1280,42 @@ function App:syncConfigured()
     return cfg and cfg.url and cfg.api_key and cfg or nil
 end
 
--- Mihon source -> our source. Catalog sources that are not enabled are also
--- known (and enabled after a sync that brought manga from them).
+-- Mihon source -> our source. A Mihon extension is a "suwayomi:<id>"
+-- source here (backup.lua maps what is left to it). The sources KomaHon once
+-- had built in are only used for manga this library already holds under
+-- them (the second return value says which), so a backup or a sync finds
+-- those again instead of adding a second copy.
 function App:mihonResolver()
     local Backup = dofile(HERE .. "backup.lua")
-    if not self.catalog_mihon_registered then
-        self.catalog_mihon_registered = true
-        for _, item in ipairs(self.extensions:catalog()) do
-            if item.file and not self.sources[item.id] then
-                local ok, source = pcall(dofile, HERE .. "catalog/" .. item.file)
-                if ok and type(source) == "table" then pcall(Backup.registerSource, source) end
-            end
-        end
+    local removed = self:removedSources()
+    local sources = self.sources
+    -- Manga a restore kept under their Mihon source ("mihon:<id>"), and the
+    -- manga of removed sources.
+    local kept, held = {}, {}
+    for key, entry in pairs(self.library) do
+        local id = type(entry.source) == "string" and entry.source:match("^mihon:(.+)$")
+        if id then kept[id] = true end
+        if removed.get(entry.source) or Backup.KNOWN_SOURCES[entry.source] then held[key] = true end
+    end
+    local function holds(source_id)
+        return function(manga_id) return held[App.key(source_id, manga_id)] == true end
     end
     local by_name = {}
     for id, source in pairs(self.sources) do
         by_name[(source.name or ""):lower():gsub("%s*%(.-%)", "")] = id
     end
-    local sources = self.sources
-    -- Manga a restore kept under their Mihon source ("mihon:<id>").
-    local kept = {}
-    for _, entry in pairs(self.library) do
-        local id = type(entry.source) == "string" and entry.source:match("^mihon:(.+)$")
-        if id then kept[id] = true end
-    end
+    -- Returns our source id; for a removed source also holds(manga_id) and
+    -- the source to use for manga the library does not hold (may be nil).
     return function(mihon_id, name, lang)
         mihon_id = tostring(mihon_id)
-        if sources["suwayomi:" .. mihon_id] then return "suwayomi:" .. mihon_id end
-        local found = Backup.defaultResolve(mihon_id, name, lang)
+        local now = sources["suwayomi:" .. mihon_id] and ("suwayomi:" .. mihon_id)
             or by_name[(name or ""):lower():gsub("%s*%(.-%)", "")]
-        if found then return found end
+        local old = Backup.defaultResolve(mihon_id, name, lang)
+        if old and not sources[old] then
+            if next(held) then return old, holds(old), now end
+            old = nil
+        end
+        if now or old then return now or old end
         -- Sync merges into those entries instead of keeping a second copy.
         if kept[mihon_id] then return "mihon:" .. mihon_id end
         return nil
@@ -1389,7 +1482,7 @@ function App:syncNow(cb, opts)
         local resolve = self:mihonResolver()
         local state = self.settings:readSetting("sync_state") or {}
         local foreign = DataStorage:getSettingsDir() .. "/mangalibrary-sync-foreign.lua"
-        local suwayomi = self.settings:readSetting("suwayomi") ~= nil
+        local suwayomi = self:suwayomiConfig() ~= nil
         -- The child reports its current step through this file.
         local progress = DataStorage:getSettingsDir() .. "/mangalibrary-sync-progress.txt"
         os.remove(progress)
@@ -1444,21 +1537,6 @@ function App:syncNow(cb, opts)
                 end
                 for i = #self.categories, 1, -1 do self.categories[i] = nil end
                 for i, c in ipairs(incoming) do self.categories[i] = c end
-            end
-            -- Manga from a bundled source that is not enabled yet: enable it.
-            local enabled = self.extensions:enabledCatalog()
-            local enable = {}
-            for _, entry in pairs(self.library) do
-                if entry.source and not self.sources[entry.source] and not enabled[entry.source] then
-                    for _, item in ipairs(self.extensions:catalog()) do
-                        if item.id == entry.source then enable[item.id] = true end
-                    end
-                end
-            end
-            if next(enable) then
-                for id in pairs(enable) do enabled[id] = true end
-                self.settings:saveSetting("enabled_catalog", enabled)
-                self:loadSources()
             end
             self.settings:saveSetting("sync_state", result.state)
             self.settings:saveSetting("last_sync", os.time())
@@ -1516,7 +1594,7 @@ end
 -- only the extensions somebody actually reads). cb(err)
 function App:installSuwayomiSource(entry, cb)
     local sid = type(entry.source) == "string" and entry.source:match("^suwayomi:(%-?%d+)$")
-    local cfg = self.settings:readSetting("suwayomi")
+    local cfg = self:suwayomiConfig()
     if not (sid and cfg and cfg.url) then return cb("Source " .. tostring(entry.source) .. " is not installed") end
     local mihon = entry.mihon or {}
     local name, lang = mihon.source_name, mihon.lang or entry.manga.lang
@@ -1552,6 +1630,7 @@ function App:refreshManga(entry, cb, opts)
             self:refreshManga(entry, cb, o)
         end)
     end
+    if not source and self:sourceGone(entry.source) then return cb and cb(self:goneMessage(entry.source)) end
     if not source then return cb and cb("Source " .. tostring(entry.source) .. " is not installed") end
     local manga = {}
     for k, v in pairs(entry.manga) do manga[k] = v end
@@ -1766,7 +1845,7 @@ end
 function App:downloadChapters(entry, chapters, opts)
     local quiet = opts and opts.quiet
     local source = self.sources[entry.source]
-    if not source then return self:toast("Source not installed") end
+    if not source then return self:toast(self:sourceGone(entry.source) and App.GONE_TEXT or "Source not installed") end
     local added, kept = 0, 0
     for _, chapter in ipairs(App.sortChapters(chapters, false)) do
         if self:keepDownload(entry, chapter.id) then
@@ -1903,6 +1982,9 @@ function App:openChapter(entry, chapter)
     end
     -- Not downloaded: download now (priority) and open when finished.
     local source = self.sources[entry.source]
+    if not source and self:sourceGone(entry.source) then
+        return self:message("This chapter is not downloaded.\n\n" .. self:goneMessage(entry.source))
+    end
     if not source then return self:message("Source not installed: " .. tostring(entry.source)) end
     -- Read online: a temporary download that opens once its first pages are in.
     local job = self:enqueue(source, entry.manga, chapter, { temporary = true })

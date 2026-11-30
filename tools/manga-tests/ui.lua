@@ -18,7 +18,9 @@ local app = plugin.app
 local checks = 0
 local function check(cond, msg) assert(cond, msg); checks = checks + 1 end
 check(registered == plugin, "registered to main menu")
-check(app.sources.mangadex and app.sources.weebcentral, "builtin sources loaded")
+check(next(app.sources) == nil, "no source without a cached source list")
+dofile(root .. "/tools/manga-tests/fakesources.lua").install(app, "stub")
+check(app.sources.stub, "stub source registered")
 check(#app.source_errors == 0, "no source load errors: " .. table.concat(app.source_errors, ", "))
 -- Chapter ordering
 local App = app
@@ -27,7 +29,7 @@ check(sorted[1].id == "a" and sorted[2].id == "c" and sorted[3].id == "b" and so
 local desc = App.sortChapters({ { id = "b", number = 2 }, { id = "a", number = 1 } }, true)
 check(desc[1].id == "b", "descending chapter sort")
 -- Entry lifecycle
-local entry = app:entry("mangadex", { id = "m1", title = "Test Manga", cover_url = "https://example.org/c.jpg" })
+local entry = app:entry("stub", { id = "m1", title = "Test Manga", cover_url = "https://example.org/c.jpg" })
 check(entry and not entry.favorite, "browsed entry is not in library")
 app:mergeFetched(entry, { description = "D", status = "ongoing" }, {
     { id = "1", number = 1, title = "Ch 1" }, { id = "2", number = 2, title = "Ch 2" }, { id = "3", number = 3, title = "Ch 3" } })
@@ -129,7 +131,7 @@ check(#lib:entries(nil) == 0, "downloaded-only filter")
 app:setPref("downloaded_only", false)
 lib.query = "nothing"; check(#lib:entries(nil) == 0, "library search"); lib.query = nil
 -- Queue controls
-local source = app.sources.mangadex
+local source = app.sources.stub
 local job = app.queue:enqueue(source, entry.manga, entry.chapters[3])
 local job2 = app.queue:enqueue(source, entry.manga, entry.chapters[4])
 app.queue:prioritize(job2.id)
@@ -164,11 +166,11 @@ local reloaded = app.library[app:entryKey(entry)]
 check(reloaded and reloaded.history and reloaded.history.page == 3, "library reloads from its files")
 local saved_entry_text = app.entry_saved
 -- Older versions kept the library inside the settings file: it moves out.
-app.settings:saveSetting("library", { ["mangadex:legacy-1"] = { source = "mangadex", favorite = true,
+app.settings:saveSetting("library", { ["stub:legacy-1"] = { source = "stub", favorite = true,
     manga = { id = "legacy-1", title = "Legacy" }, read = { c1 = true } } })
 app:loadLibrary()
 app:flush()
-local legacy_file = app:libraryDir() .. "/" .. require("ffi/sha2").md5("mangadex:legacy-1") .. ".lua"
+local legacy_file = app:libraryDir() .. "/" .. require("ffi/sha2").md5("stub:legacy-1") .. ".lua"
 check(app.settings:readSetting("library") == nil and lfs.attributes(legacy_file, "mode") == "file"
     and dofile(legacy_file).entry.read.c1, "old settings-file library migrated to per-manga files")
 os.remove(legacy_file)
@@ -235,41 +237,6 @@ do
     app.syncNow = real
     app.settings:delSetting("syncyomi")
 end
--- A Mihon backup entry from a bundled catalog source (Madara family, memo
--- style) resolves to that source even when it is not enabled, and goes back
--- out with Mihon's own url and memo.
-do
-    local Backup = dofile(app.HERE .. "backup.lua")
-    local resolve = app:mihonResolver()
-    local mihon_id = Backup.sourceId("MangaRead.org", "en", 1)
-    check(resolve(mihon_id, "MangaRead.org") == "mangaread", "Mihon source id resolves to a catalog source")
-    local backup = {
-        backupSources = { { sourceId = mihon_id, name = "MangaRead.org" } },
-        backupManga = { {
-            source = mihon_id, url = "48213", title = "Martial Peak",
-            memo = '{"path":"/manga/martial-peak/","genres":[]}',
-            chapters = {
-                { url = "chapter-3862", name = "Chapter 3862", read = true, lastPageRead = 4,
-                  memo = '{"mangaPath":"/manga/martial-peak/"}', chapterNumber = 3862 },
-                { url = "chapter-3863", name = "Chapter 3863", read = false,
-                  memo = '{"mangaPath":"/manga/martial-peak/"}', chapterNumber = 3863 },
-            },
-        } },
-    }
-    local result = Backup.toLibrary(backup, { resolve_source = resolve })
-    local key = "mangaread:/manga/martial-peak/"
-    local e = result.library[key]
-    check(e, "catalog manga imported under our id: " .. table.concat((function()
-        local t = {} for k in pairs(result.library) do t[#t + 1] = k end return t end)(), ","))
-    check(e.read["/manga/martial-peak/chapter-3862/"] and e.last_page["/manga/martial-peak/chapter-3862/"] == 5,
-        "catalog chapter progress imported")
-    local out = Backup.fromLibrary({ [key] = e }, {})
-    local bm = out.backupManga[1]
-    check(bm.source == mihon_id and bm.url == "48213", "exported with Mihon's source id and url")
-    local found
-    for _, c in ipairs(bm.chapters) do if c.url == "chapter-3862" then found = c end end
-    check(found and found.read and found.lastPageRead == 4, "exported chapter keeps Mihon url and page")
-end
 -- An extension changed its chapter URLs (real case: MangaFire, phone on an
 -- older extension than the Suwayomi server): read state follows by number,
 -- and the renamed chapters are not reported as new.
@@ -293,35 +260,35 @@ end
 -- A source that lists no chapters at all (a block page, a changed site)
 -- does not empty a manga that had chapters.
 do
-    local key = "mangadex:empty-list"
+    local key = "stub:empty-list"
     local list = { { id = "c2", number = 2 }, { id = "c1", number = 1 } }
-    local e = { source = "mangadex", favorite = true, manga = { id = "empty-list", title = "Keeps its chapters" },
+    local e = { source = "stub", favorite = true, manga = { id = "empty-list", title = "Keeps its chapters" },
         chapters = list, fetched = { c1 = 0, c2 = 0 }, read = { c1 = true } }
     app.library[key] = e
     local new, problem = app:mergeFetched(e, { description = "Still updated" }, {})
     check(e.chapters == list and #e.chapters == 2, "an empty chapter list from the source keeps the saved one")
     check(#new == 0 and type(problem) == "string", "and is reported as a problem")
     check(e.manga.description == "Still updated", "details are still taken")
-    local fresh = { source = "mangadex", manga = { id = "empty-new", title = "No chapters yet" } }
-    app.library["mangadex:empty-new"] = fresh
+    local fresh = { source = "stub", manga = { id = "empty-new", title = "No chapters yet" } }
+    app.library["stub:empty-new"] = fresh
     new, problem = app:mergeFetched(fresh, nil, {})
     check(problem == nil and type(fresh.chapters) == "table" and #fresh.chapters == 0,
         "a manga that never had chapters may have none")
     -- refreshManga passes the problem on; a library update counts it as failed.
-    local real_job, real_source = app.job, app.sources.mangadex
-    app.sources.mangadex = { id = "mangadex", name = "MangaDex", chapters = function() return {} end }
+    local real_job, real_source = app.job, app.sources.stub
+    app.sources.stub = { id = "stub", name = "Stub", chapters = function() return {} end }
     app.job = function(_, fn, on_done) on_done(fn({})); return {} end
     local got_err, got_entry
     app:refreshManga(e, function(err, current) got_err, got_entry = err, current end)
     check(type(got_err) == "string" and got_entry == e and #e.chapters == 2, "refreshing reports it and keeps the list")
-    app.job, app.sources.mangadex = real_job, real_source
-    app.library[key], app.library["mangadex:empty-new"] = nil, nil
+    app.job, app.sources.stub = real_job, real_source
+    app.library[key], app.library["stub:empty-new"] = nil, nil
 end
 -- Restoring a backup over a manga that is already here adds what the backup
 -- knows: page positions, tracker links, Mihon's scanlator filter.
 do
-    local key = "mangadex:restore-merge"
-    local cur = { source = "mangadex", favorite = true, manga = { id = "restore-merge", title = "Here already" },
+    local key = "stub:restore-merge"
+    local cur = { source = "stub", favorite = true, manga = { id = "restore-merge", title = "Here already" },
         chapters = { { id = "c1", number = 1 } }, read = { c1 = true }, last_page = { c2 = 9 }, trackers = {},
         date_added = 2000 }
     app.library[key] = cur
@@ -329,12 +296,12 @@ do
     app:open("backup", {})
     local scr = app:top()
     local added, updated = scr:merge({ categories = {}, library = {
-        [key] = { source = "mangadex", favorite = true, manga = { id = "restore-merge", title = "Here already" },
+        [key] = { source = "stub", favorite = true, manga = { id = "restore-merge", title = "Here already" },
             chapters = { { id = "c1", number = 1 } }, read = { c3 = true },
             last_page = { c2 = 4, c5 = 12 }, date_added = 1000, viewer = "webtoon",
             trackers = { anilist = { remote_id = 42, progress = 5 } },
             mihon = { source_id = "2499283573021220255", excluded_scanlators = { "Group" }, notes = "n" } },
-        ["mangadex:restore-new"] = { source = "mangadex", favorite = true, read = {},
+        ["stub:restore-new"] = { source = "stub", favorite = true, read = {},
             manga = { id = "restore-new", title = "New from backup" } } } })
     app:pop()
     check(added == 1 and updated == 1 and app.library[key] == cur, "restore merges into the existing manga")
@@ -343,17 +310,17 @@ do
     check(cur.trackers.anilist and cur.trackers.anilist.remote_id == 42, "tracker links from the backup")
     check(cur.mihon and cur.mihon.excluded_scanlators[1] == "Group" and cur.mihon.notes == "n", "Mihon's scanlator filter and notes")
     check(cur.date_added == 1000 and cur.viewer == "webtoon", "date added and reader mode")
-    check(app.dirty_keys and app.dirty_keys[key] and app.dirty_keys["mangadex:restore-new"] and not app.dirty_all,
+    check(app.dirty_keys and app.dirty_keys[key] and app.dirty_keys["stub:restore-new"] and not app.dirty_all,
         "only the restored manga are written")
     app:flush()
-    app.library[key], app.library["mangadex:restore-new"] = nil, nil
+    app.library[key], app.library["stub:restore-new"] = nil, nil
     app:save(); app:flush()
 end
 -- A finished chapter opens at its first page again; the page of a chapter
 -- left through "previous chapter" in the reader is saved.
 do
-    local key = "mangadex:page-memory"
-    local e = { source = "mangadex", favorite = true, manga = { id = "page-memory", title = "Pages" },
+    local key = "stub:page-memory"
+    local e = { source = "stub", favorite = true, manga = { id = "page-memory", title = "Pages" },
         chapters = { { id = "p1", number = 1 }, { id = "p2", number = 2 } }, read = {}, fetched = {},
         downloads = { p1 = { path = "/tmp/mangalibrary-ui-p1.cbz" }, p2 = { path = "/tmp/mangalibrary-ui-p2.cbz" } } }
     app.library[key] = e
@@ -392,8 +359,8 @@ do
     for i = #app.categories, 1, -1 do app.categories[i] = nil end
     for i, c in ipairs({ "Action", "Paused", "Shared" }) do app.categories[i] = c end
     local function fav(id, cats)
-        local e = { source = "mangadex", favorite = true, manga = { id = id, title = id }, categories = cats, read = {} }
-        app.library["mangadex:" .. id] = e
+        local e = { source = "stub", favorite = true, manga = { id = id, title = id }, categories = cats, read = {} }
+        app.library["stub:" .. id] = e
         return e
     end
     local a, b, c = fav("cat-a", { "Paused", "Shared" }), fav("cat-b", { "Shared" }), fav("cat-c", { "Shared" })
@@ -415,7 +382,7 @@ do
     scr:apply()
     check(table.concat(b.categories, ",") == "Action,Paused" and table.concat(a.categories, ",") == "Action,Paused",
         "ticking a mixed category adds it to all, unticking removes from all")
-    app.library["mangadex:cat-a"], app.library["mangadex:cat-b"], app.library["mangadex:cat-c"] = nil, nil, nil
+    app.library["stub:cat-a"], app.library["stub:cat-b"], app.library["stub:cat-c"] = nil, nil, nil
     for i = #app.categories, 1, -1 do app.categories[i] = nil end
     for i, name in ipairs(saved_cats) do app.categories[i] = name end
     app:save(); app:flush()
@@ -449,17 +416,17 @@ do
     local saved_lib = {}
     for k, e in pairs(app.library) do saved_lib[k] = e; app.library[k] = nil end
     local function fav(id, list)
-        local e = { source = "mangadex", favorite = true, manga = { id = id, title = id },
+        local e = { source = "stub", favorite = true, manga = { id = id, title = id },
             chapters = list, fetched = {}, read = {} }
         for _, c in ipairs(list) do e.fetched[c.id] = 0 end
-        app.library["mangadex:" .. id] = e
+        app.library["stub:" .. id] = e
         return e
     end
     fav("upd-ok", { { id = "c1", number = 1 } })
     fav("upd-bad", { { id = "c1", number = 1 } })
-    local real = { job = app.job, source = app.sources.mangadex, online = app.online, toast = app.toast,
+    local real = { job = app.job, source = app.sources.stub, online = app.online, toast = app.toast,
         tick = UIManager.nextTick, notify = app.notifyTop }
-    app.sources.mangadex = { id = "mangadex", name = "MangaDex", chapters = function(_, _, manga)
+    app.sources.stub = { id = "stub", name = "Stub", chapters = function(_, _, manga)
         if manga.id == "upd-bad" then error("HTTP 503 from example.org", 0) end
         return { { id = "c2", number = 2 }, { id = "c1", number = 1 } }
     end }
@@ -475,7 +442,7 @@ do
     app.toast = function(_, text) said = text end
     app:updateLibrary()
     UIManager.nextTick = real.tick
-    app.job, app.sources.mangadex, app.online, app.toast, app.notifyTop = real.job, real.source, real.online, real.toast, real.notify
+    app.job, app.sources.stub, app.online, app.toast, app.notifyTop = real.job, real.source, real.online, real.toast, real.notify
     check(type(said) == "string" and said:find("1 new chapter", 1, true) and said:find("1 failed", 1, true),
         "update summary names new chapters and failures: " .. tostring(said))
     for k in pairs(app.library) do app.library[k] = nil end
@@ -497,7 +464,7 @@ end
 -- Read online: temporary downloads don't count as downloaded, an explicit
 -- download keeps them, and expired ones are removed.
 do
-    local e = app:entry("mangadex", { id = "tmp1", title = "Temp" }, true)
+    local e = app:entry("stub", { id = "tmp1", title = "Temp" }, true)
     local dir = "/tmp/mangalibrary-ui-temp"
     os.execute("rm -rf " .. dir .. " && mkdir -p " .. dir)
     local function file(name) local p = dir .. "/" .. name; local f = io.open(p, "w"); f:write("x"); f:close(); return p end
@@ -515,7 +482,7 @@ do
     check(app:keepDownload(e, "b") and app:isKept(e, "b") and app:downloadedCount(e) == 2, "download button keeps it")
     -- The queue: an explicit download clears the temporary flag of a queued read.
     local q = app.queue
-    local src = { id = "mangadex" }
+    local src = { id = "stub" }
     local item = q:enqueue(src, e.manga, { id = "z", title = "Z" }, { temporary = true })
     check(item.temporary == true, "queued for reading online")
     local again = q:enqueue(src, e.manga, { id = "z", title = "Z" })
@@ -526,7 +493,7 @@ do
 end
 -- Translation groups (Mihon's excludedScanlators).
 do
-    local e = app:entry("mangadex", { id = "scan1", title = "Groups" }, true)
+    local e = app:entry("stub", { id = "scan1", title = "Groups" }, true)
     e.chapters = { { id = "1", number = 1, scanlator = "A" }, { id = "2", number = 1, scanlator = "B" },
         { id = "3", number = 2, scanlator = "A" }, { id = "4", number = 2, scanlator = "B" } }
     e.read = {}

@@ -25,7 +25,9 @@ function MangaScreen:onShown()
     -- Offline: show what is stored; only ask for Wi-Fi when there is nothing
     -- to show at all (a manga opened from Browse without a chapter list).
     local nothing = entry.chapters == nil and not (entry.downloads and next(entry.downloads))
-    if not self.loading and ((entry.chapters == nil or stale) and self.app:isOnline() or nothing) then
+    -- A source that is gone has nothing to fetch (see the Migrate banner).
+    if not self.loading and not self.app:sourceGone(entry)
+        and ((entry.chapters == nil or stale) and self.app:isOnline() or nothing) then
         self:fetch()
     end
     local cover = self.app:coverItem(entry)
@@ -33,8 +35,13 @@ function MangaScreen:onShown()
     self.app.covers:start({ cover })
 end
 
+function MangaScreen:migrate()
+    self.app:open("migrate", { entry = self.entry })
+end
+
 function MangaScreen:fetch()
     local app = self.app
+    if app:sourceGone(self.entry) then return app:message(app:goneMessage(self.entry.source)) end
     self.loading, self.error = true, nil
     self:refresh()
     app:online(function()
@@ -139,9 +146,11 @@ function MangaScreen:build()
                 { icon = "menu", cb = function() self:overflow() end },
             } }
     else
-        y = self:topBar{ title = app:sourceName(entry.source), back = function() app:pop() end,
+        local gone = app:sourceGone(entry)
+        y = self:topBar{ title = app:sourceName(entry.source, gone), back = function() app:pop() end,
             actions = {
-                { icon = "download", cb = function() self:downloadMenu() end },
+                gone and { icon = "swap", cb = function() self:migrate() end }
+                    or { icon = "download", cb = function() self:downloadMenu() end },
                 { icon = "filter", cb = function() app:open("options", { kind = "chapters", entry = entry }) end },
                 { icon = "menu", cb = function() self:overflow() end },
             } }
@@ -300,7 +309,8 @@ function MangaScreen:buildHeader(y)
         self:text(author, tx, ty, tw, { size = 13, color = Kit.DARK }); ty = ty + S(22)
     end
     local status = STATUS[manga.status or ""] or (manga.status and tostring(manga.status))
-    self:text((status and (status .. " • ") or "") .. app:sourceName(entry.source), tx, ty, tw, { size = 13, color = Kit.DARK })
+    local gone = app:sourceGone(entry)
+    self:text((status and (status .. " • ") or "") .. app:sourceName(entry.source, gone), tx, ty, tw, { size = 13, color = Kit.DARK })
     ty = ty + S(22)
     if entry.favorite then
         local unread, dl = app:unreadCount(entry), app:downloadedCount(entry)
@@ -324,6 +334,19 @@ function MangaScreen:buildHeader(y)
         self:hit(ax, by, aw, bh, a.cb)
     end
     by = by + bh + S(4)
+    if gone then
+        -- The source is gone: say so, and offer the way forward.
+        local gh = S(54)
+        local bw = S(104)
+        self:border(m.pad, by, m.w - 2 * m.pad, gh, 1, Kit.GRAY)
+        self:icon("info", m.pad + S(10), by + math.floor((gh - S(24)) / 2), S(24))
+        local gx = m.pad + S(44)
+        local gw = m.w - m.pad - gx - bw - S(16)
+        self:text(app.GONE_TEXT, gx, by + S(7), gw, { size = 14, bold = true })
+        self:text("What you read and downloaded is kept", gx, by + S(29), gw, { size = 12, color = Kit.DARK })
+        self:button("Migrate", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:migrate() end, "filled")
+        by = by + gh + S(8)
+    end
     -- Description, 3 lines; tap for the full text.
     local desc = manga.description
     if (not desc or desc == "") and self.loading then desc = "Loading…" end
@@ -642,7 +665,7 @@ function MangaScreen:overflow()
         { text = "Refresh chapters and details", callback = function() self:fetch() end },
         { text = "Edit categories", callback = function() app:open("categories", { assign = { entry } }) end },
         { text = "Tracking", callback = function() app:open("tracking", { entry = entry }) end },
-        { text = "Migrate to another source", callback = function() app:open("migrate", { entry = entry }) end },
+        { text = "Migrate to another source", callback = function() self:migrate() end },
         { text = "Mark all as read", callback = function()
             app:markRead(entry, ids(entry.chapters or {}), true); self:refresh() end },
         { text = "Delete all downloads", callback = function()

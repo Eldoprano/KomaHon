@@ -354,8 +354,9 @@ local KNOWN = {
 }
 Backup.KNOWN_SOURCES = KNOWN
 
--- Sources describe their Mihon counterpart in `source.mihon` (see
--- CONTRACT.md). The registry lives in package.loaded so it survives this
+-- The sources KomaHon once shipped as Lua code describe their Mihon
+-- counterpart in `source.mihon` (removedsources.lua, mihonmap.lua); the app
+-- registers them so their library entries still go in and out. The registry lives in package.loaded so it survives this
 -- file being loaded again and is inherited by forked sync jobs.
 local REGISTRY = package.loaded["mangalibrary.mihon_adapters"]
 if not REGISTRY then
@@ -533,6 +534,10 @@ end
 
 --- Convert a decoded backup to our library model.
 -- opts.resolve_source(mihon_source_id, source_name) -> our source id | nil
+--   It may return two more values, `holds` and `other`: then the source is
+--   only used for manga the library already has (holds(manga_id) is true),
+--   and `other` (or the fallbacks below) for the rest. App:mihonResolver
+--   does this for the sources KomaHon no longer has.
 -- opts.suwayomi_fallback = true maps unresolved sources to "suwayomi:<id>"
 -- opts.include_unresolved = true also returns converted entries for sources
 -- that could not be mapped (in result.unresolved, without library keys).
@@ -569,7 +574,12 @@ function Backup.toLibrary(backup, opts)
     for index, bm in ipairs(backup.backupManga or {}) do
         local mihon_id = bm.source or "0"
         local source_name = source_names[mihon_id]
-        local our = resolve(mihon_id, source_name)
+        local our, holds, other = resolve(mihon_id, source_name)
+        if our and holds then
+            local old = adapter(our)
+            local old_id = old and old.manga_id(bm.url or "", { memo = bm.memo, title = bm.title }) or bm.url
+            if not (old_id and holds(old_id)) then our = other end
+        end
         if not our and opts.suwayomi_fallback then our = "suwayomi:" .. mihon_id end
         -- opts.keep_unresolved (restore): a manga whose source this device
         -- lacks stays in the library as "mihon:<id>" with everything from

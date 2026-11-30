@@ -27,12 +27,13 @@ Sleep.NAME = HERE .. "assets/sleep_name.png"
 local ADULT_GENRES = { hentai = true, adult = true, smut = true, erotica = true, pornographic = true,
     ecchi = true, mature = true, ["18+"] = true, ["r-18"] = true, ["r18"] = true, nsfw = true }
 
--- An entry counts as NSFW when its source is flagged 18+ (extension, catalog
--- or Suwayomi `isNsfw`), the source marked the manga itself (MangaDex
--- erotica/pornographic content rating), or one of its genres is an adult one.
+-- An entry counts as NSFW when its source is flagged 18+ (by the Mihon
+-- extension, or it was one of the removed 18+ sources), the manga itself was
+-- marked (`manga.nsfw`), or one of its genres is an adult one.
 function Sleep.isNsfw(app, entry)
     if type(entry) ~= "table" then return false end
     local source = app.sources and app.sources[entry.source]
+    if not source and app.removedSources then source = app:removedSources().get(entry.source) end
     if source and source.nsfw == true then return true end
     local manga = entry.manga or {}
     if manga.nsfw == true then return true end

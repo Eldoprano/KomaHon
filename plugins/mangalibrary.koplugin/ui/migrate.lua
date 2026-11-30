@@ -1,6 +1,9 @@
 -- Migration (Mihon's Browse → Migrate): move a library manga to another
 -- source, carrying read state (matched by chapter number), categories,
 -- trackers and history.
+-- Opened with { entry = } (one manga: straight to the search), { source_id = }
+-- (the library manga of one source) or { gone = true } (every library manga
+-- whose source is no longer available, to go through them one by one).
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local S = Kit.S
@@ -20,14 +23,29 @@ end
 function Migrate:build()
     local app, m = self.app, self.m
     local list = {}
-    if self.source_id then
+    if self.gone then
+        list = app:goneEntries()
+    elseif self.source_id then
         for _, entry in ipairs(app:favorites()) do
             if entry.source == self.source_id then list[#list + 1] = entry end
         end
         table.sort(list, function(a, b) return (a.manga.title or "") < (b.manga.title or "") end)
     elseif self.entry then list = { self.entry } end
-    local y = self:topBar{ title = "Migrate", subtitle = self.source_id and app:sourceName(self.source_id) or nil,
-        back = function() app:pop() end }
+    local subtitle = self.source_id and app:sourceName(self.source_id) or nil
+    if self.gone then subtitle = #list .. " manga from sources no longer available" end
+    local y = self:topBar{ title = "Migrate", subtitle = subtitle, back = function() app:pop() end }
+    if self.gone then
+        if #list == 0 then
+            return self:centerMessage("Every manga in your library has a source.", y, m.h - y)
+        end
+        -- What to do, once, above the list.
+        local hh = S(46)
+        self:textbox("Tap a manga to search for it in your sources. If its source is missing, install the "
+            .. "Mihon extension first (Browse → Extensions).", m.pad, y + S(6), m.w - 2 * m.pad, hh,
+            { size = 12, color = Kit.DARK, line_height = 0.1 })
+        y = y + hh + S(6)
+        self:rect(0, y - 1, m.w, 1, Kit.LIGHT)
+    end
     local bottom = m.h - m.pager_h
     local row_h = S(64)
     local per = math.max(1, math.floor((bottom - y) / row_h))
@@ -38,7 +56,8 @@ function Migrate:build()
         local entry = list[i]
         local ry = y + (i - first) * row_h
         self:text(entry.manga.title or "", m.pad, ry + S(8), m.w - 2 * m.pad - S(40), { size = 15, bold = true })
-        self:text(app:readCount(entry) .. " read · " .. #(entry.chapters or {}) .. " chapters", m.pad, ry + S(34),
+        self:text((self.gone and (app:sourceName(entry.source, true) .. " · ") or "") .. app:readCount(entry)
+            .. " read · " .. #(entry.chapters or {}) .. " chapters", m.pad, ry + S(34),
             m.w - 2 * m.pad, { size = 12, color = Kit.DARK })
         self:icon("swap", m.w - m.pad - S(28), ry + S(18), S(28))
         self:rect(m.pad, ry + row_h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)

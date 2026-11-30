@@ -204,7 +204,7 @@ check(r2.info.recent_job_errors and r2.info.recent_job_errors[#r2.info.recent_jo
 check(r2.info.recent_messages and r2.info.recent_messages[#r2.info.recent_messages]:find("Could not load [mangadex manga 2]: HTTP 500", 1, true),
     "messages reported, titles replaced")
 check(r2.info.services and r2.info.services.syncyomi == true and table.concat(r2.info.services.trackers, ",") == "anilist,mal"
-    and r2.info.services.extension_servers == 2, "service flags")
+    and r2.info.services.suwayomi == "own", "service flags")
 check(type(r2.info.prefs) == "table" and type(r2.info.sources) == "table" and type(r2.info.screens) == "table", "state snapshot")
 no_secrets(json.encode(r2), "second report")
 check(not json.encode(r2):find("One Piece", 1, true), "no titles in the report")

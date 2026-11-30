@@ -121,7 +121,8 @@ end
 check(saw_opened, "status changes once the phone opened the page")
 check(saw_receiving, "download step shown with the size")
 check(s.closed and app:top() == bs and not s.standby_blocked and not s.job and not s.key, "phone screen closed, key dropped")
-local found = app.library["mihon:1234567890123:/title/from-phone"]
+-- A Mihon source becomes a source of the Suwayomi server (the default one here).
+local found = app.library["suwayomi:1234567890123:/title/from-phone"]
 check(found and found.favorite, "backup restored into the library")
 check(table.concat(bs.log, "\n"):find("Added 1 manga", 1, true), "restore report shown")
 local saved

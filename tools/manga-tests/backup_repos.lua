@@ -2,7 +2,8 @@
 -- server (ui/backup.lua offerRepos, suwayomi.lua repoBase/missingRepos/
 -- addMissingRepos). GraphQL is mocked: never a real server. Checks the
 -- exact repo list sent (existing kept in order + only missing, no duplicates
--- across URL forms), Skip, no server, network errors. Run via run.py.
+-- across URL forms), Skip, the KomaHon server (nothing offered), no server,
+-- network errors. Run via run.py.
 local root = assert(arg[1], "Pass repository root")
 local ffi = require("ffi")
 ffi.cdef[[int setenv(const char *name, const char *value, int overwrite);]]
@@ -244,9 +245,21 @@ app:pop()
 app.settings:delSetting("suwayomi")
 s = server({ stores = {} })
 bs = restore(write_backup(STORES))
-check(#s.calls == 0, "no Suwayomi server: no requests")
-check(bs.done and table.concat(bs.log, "\n"):find("Suwayomi server", 1, true), "no server: mentioned in the summary")
+-- No own server: the KomaHon server is in use, and nothing is added to it.
+check(app:suwayomiShared(), "the KomaHon server is in use")
+check(#s.calls == 0, "KomaHon server: no requests")
+check(bs.done and not bs.repo_prompt
+    and table.concat(bs.log, "\n"):find("The KomaHon server picks its extension repositories", 1, true),
+    "KomaHon server: repos are not offered, one plain line instead")
 app:pop()
+-- A build without a default server.
+ffi.C.setenv("MANGA_LIBRARY_SUWAYOMI_URL", "none", 1)
+check(app:suwayomiConfig() == nil, "no server at all")
+bs = restore(write_backup(STORES))
+check(#s.calls == 0, "no Suwayomi server: no requests")
+check(bs.done and table.concat(bs.log, "\n"):find("restore again after connecting one", 1, true), "no server: mentioned in the summary")
+app:pop()
+ffi.C.setenv("MANGA_LIBRARY_SUWAYOMI_URL", "https://komahon.example.org", 1)
 
 -- A backup without repos: no extra lines.
 app.settings:saveSetting("suwayomi", CFG)

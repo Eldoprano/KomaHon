@@ -80,7 +80,7 @@ for i, key in ipairs(ORDER) do
     end
     local read = {}
     for _, c in ipairs(chapters) do if c.number <= READ_UPTO[key] then read[c.id] = true end end
-    local entry = app:entry("mangadex", { id = m.id, title = m.title, cover_url = url, author = m.author,
+    local entry = app:entry(SRC, { id = m.id, title = m.title, cover_url = url, author = m.author,
         status = m.status, description = m.description, genres = m.genres })
     entry.chapters, entry.read, entry.favorite, entry.date_added = chapters, read, true, now - i * 1000
     entry.fetched = {}
@@ -115,7 +115,7 @@ local function reader_chapter()
         local path = p == READ_PAGE and real or blank
         list[p] = { path = path, name = string.format("%04d.%s", p, Download.image_type(path, 32 * 1024 * 1024)) }
     end
-    local final = Download.paths(root, "mangadex", entry.manga, chapter)
+    local final = Download.paths(root, SRC, entry.manga, chapter)
     os.execute("mkdir -p '" .. final:match("(.*)/") .. "'")
     Zip.write(final, list)
     entry.downloads = { [chapter.id] = { path = final } }
@@ -128,7 +128,7 @@ local function queue()
     local function item(id, key, n, fields)
         local e = entries[key]
         local c = e.chapters[#e.chapters - n]
-        local it = { id = id, kind = "chapter", source_id = "mangadex", manga = e.manga,
+        local it = { id = id, kind = "chapter", source_id = SRC, manga = e.manga,
             chapter = { id = c.id, title = c.title, number = c.number } }
         for k, v in pairs(fields) do it[k] = v end
         return it

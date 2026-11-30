@@ -29,7 +29,7 @@ for i, title in ipairs(titles) do
     for c = 1, (i * 3) % 30 do read["c" .. c] = true end
     for c = 1, #chapters do fetched["c" .. c] = 0 end
     if i <= 4 then fetched["c" .. #chapters] = now - i * 40000; fetched["c" .. (#chapters - 1)] = now - i * 40000 end
-    app.library["mangadex:m" .. i] = { source = "mangadex", favorite = true, date_added = now - i * 1000,
+    app.library[SRC .. ":m" .. i] = { source = SRC, favorite = true, date_added = now - i * 1000,
         manga = { id = "m" .. i, title = title, cover_url = "https://example.org/c" .. i .. ".jpg",
             author = "Author " .. i, status = i % 3 == 0 and "completed" or "ongoing",
             description = "A synthetic description for " .. title .. ". It is long enough to span a few lines on the e-reader so that the details header shows how text wraps and gets cut with an ellipsis after three lines of text.",
@@ -40,13 +40,13 @@ for i, title in ipairs(titles) do
         bookmarks = { c3 = true } }
 end
 app.queue.items = {
-    { id = "1", status = "downloading", kind = "chapter", done = 7, total = 21, source_id = "mangadex",
+    { id = "1", status = "downloading", kind = "chapter", done = 7, total = 21, source_id = SRC,
       manga = { id = "m1", title = titles[1] }, chapter = { id = "c41", title = "Chapter 41" } },
-    { id = "2", status = "queued", kind = "chapter", source_id = "mangadex", message = "Waiting",
+    { id = "2", status = "queued", kind = "chapter", source_id = SRC, message = "Waiting",
       manga = { id = "m1", title = titles[1] }, chapter = { id = "c42", title = "Chapter 42" } },
-    { id = "3", status = "failed", kind = "chapter", source_id = "mangadex", error = "HTTP 404 from example.org",
+    { id = "3", status = "failed", kind = "chapter", source_id = SRC, error = "HTTP 404 from example.org",
       manga = { id = "m2", title = titles[2] }, chapter = { id = "c9", title = "Chapter 9" } },
-    { id = "4", status = "done", kind = "chapter", source_id = "mangadex", path = "/mnt/onboard/Manga/x.cbz",
+    { id = "4", status = "done", kind = "chapter", source_id = SRC, path = "/mnt/onboard/Manga/x.cbz",
       manga = { id = "m2", title = titles[2] }, chapter = { id = "c8", title = "Chapter 8" } },
 }
 app.queue._save = function() end
@@ -71,10 +71,10 @@ step("07_browse_sources", function() app:showTab("browse", { tab = 1 }) end)
 step("08_browse_ext", function() local s = app:top(); s.tab = 2; s:refresh() end)
 step("09_browse_migrate", function() local s = app:top(); s.tab = 3; s:refresh() end)
 step("10_more", function() app:showTab("more") end)
-step("11_manga", function() app:showTab("library"); app:open("manga", { entry = app.library["mangadex:m1"] }) end)
+step("11_manga", function() app:showTab("library"); app:open("manga", { entry = app.library[SRC .. ":m1"] }) end)
 step("12_manga_p2", function() local s = app:top(); s:goPage(2) end)
 step("13_downloads", function() app:open("downloads") end)
 step("14_settings", function() app:open("options", { kind = "settings" }) end)
 step("15_library_display", function() app:open("options", { kind = "library_display" }) end)
 step("16_categories", function() app:open("categories") end)
-step("17_assign", function() app:open("categories", { assign = { app.library["mangadex:m2"] } }) end)
+step("17_assign", function() app:open("categories", { assign = { app.library[SRC .. ":m2"] } }) end)

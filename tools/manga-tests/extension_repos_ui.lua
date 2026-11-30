@@ -1,14 +1,21 @@
--- Browse → Extensions → Extension repos (ui/options.lua KINDS.repos,
--- extensions.lua suwayomiRepos/refreshSuwayomiRepos/addSuwayomiRepo,
--- ui/browse.lua repoRow): the Mihon repos of the Suwayomi server are listed
--- (read with GraphQL, mocked here: never a real server), labelled apart from
--- KomaHon's own servers; adding one adds it to the Suwayomi server; the
--- Browse row counts both; the 18+ switch is on that page. Run via run.py.
+-- Browse → Extensions and its "Extension repos" page (ui/browse.lua,
+-- ui/options.lua KINDS.repos and KINDS.suwayomi, extensions.lua), against a
+-- mocked GraphQL server (never a real one):
+--   * on the KomaHon server (the default, shared by everybody): repos are
+--     listed but cannot be added, extensions can be installed and updated
+--     but not removed, nothing carries a login, and a refusal (HTTP 403 with
+--     a reason) is shown as the server wrote it;
+--   * "Check for updates" lets the server update its extensions;
+--   * on the reader's own server: repos can be added, extensions removed,
+--     and "Use the KomaHon server" goes back to the default.
+-- Run via run.py.
 local root = assert(arg[1], "Pass repository root")
 local ffi = require("ffi")
 ffi.cdef[[int setenv(const char *name, const char *value, int overwrite);]]
 ffi.C.setenv("MANGA_LIBRARY_SYNC_JOBS", "1", 1)
 ffi.C.setenv("MANGA_LIBRARY_OFFLINE_OK", "1", 1)
+local SHARED = "https://komahon.example.org"
+ffi.C.setenv("MANGA_LIBRARY_SUWAYOMI_URL", SHARED, 1)
 
 local TMP = "/tmp/mangalibrary-ext-repos-ui-test"
 os.execute("rm -rf " .. TMP .. " && mkdir -p " .. TMP)
@@ -27,12 +34,13 @@ local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function() end } 
 local app = plugin.app
 app.covers.start = function() end
 app.queue._schedule = function() end
-app.extensions.checkUpdates = function() end
 local messages, toasts = {}, {}
 app.message = function(_, t) messages[#messages + 1] = tostring(t) end
 app.toast = function(_, t) toasts[#toasts + 1] = tostring(t) end
 local inputs = {}
 app.input = function(_, title, _, cb) inputs[#inputs + 1] = { title = title, cb = cb } end
+local confirms = {}
+app.confirm = function(_, text, _, ok_cb) confirms[#confirms + 1] = tostring(text); ok_cb() end
 
 local count = 0
 local function check(cond, msg) if not cond then error("FAIL: " .. msg, 2) end count = count + 1 end
@@ -62,42 +70,32 @@ local function ticks()
     for _ = 1, 3 do UIManager:_checkTasks() end
 end
 
--- ------------------------------------------------------- no Suwayomi server
-local function browse_row()
-    app:showTab("browse", { tab = 2 })
-    local b = app:top()
-    for _, r in ipairs(b:extensionRows()) do if r.title == "Extension repos" then return r, b end end
-end
-local row = browse_row()
-check(row and row.subtitle:find("No Suwayomi server for Mihon repos · 0 KomaHon servers", 1, true),
-    "Browse row without Suwayomi: " .. tostring(row and row.subtitle))
-app:open("options", { kind = "repos" })
-local s = app:top()
-check(find(s, "Mihon extension repos (on your Suwayomi server)") and find(s, "KomaHon extension servers"),
-    "both sections, labelled")
-check(find(s, "Connect a Suwayomi server"), "no server: offer to connect one")
-check(find(s, "None added (none is built in)"), "KomaHon servers: none, and none is built in")
-
--- 18+ switch on the page.
-app:setPref("show_nsfw", false)
-check(find(s, "Show 18+ sources"), "18+ switch on the repos page")
-tap(s, "Show 18+ sources")
-check(app:pref("show_nsfw") == true, "18+ switch turns show_nsfw on")
-tap(s, "Show 18+ sources")
-check(app:pref("show_nsfw") == false, "and off again")
-app:pop()
 
 -- ---------------------------------------------------------- mocked server
-local server = { stores = { "https://example.org/keiyoushi/index.pb", "https://example.org/yuzono/index.pb" },
-    names = { ["https://example.org/keiyoushi/index.pb"] = "Keiyoushi", ["https://example.org/yuzono/index.pb"] = "Yūzōnō" },
-    calls = {}, sent = {} }
+local KEI = "https://example.org/keiyoushi/index.pb"
+local function ext(pkg, name, installed, has_update)
+    return { pkgName = pkg, name = name, lang = "en", versionName = "1.4.1", versionCodeLong = 1, isInstalled = installed,
+        hasUpdate = has_update or false, isObsolete = false, contentWarning = "SAFE", iconUrl = "/i", storeIndexUrl = KEI }
+end
+local server
+local function reset_server(base)
+    server = { base = base, stores = { KEI, "https://example.org/yuzono/index.pb" },
+        names = { [KEI] = "Keiyoushi", ["https://example.org/yuzono/index.pb"] = "Yūzōnō" },
+        exts = { ext("ext.en.alpha", "Alpha", true, true), ext("ext.en.beta", "Beta", true), ext("ext.en.gamma", "Gamma", false) },
+        calls = {}, sent = {}, patches = {}, auth = {} }
+end
+local function ext_by(pkg) for _, e in ipairs(server.exts) do if e.pkgName == pkg then return e end end end
 local http = {}
 function http.request(_, req)
     local body = json.decode(req.body or "{}") or {}
     local q, v = body.query or "", body.variables or {}
     server.calls[#server.calls + 1] = q
-    check(req.url:find("^http://example%.org:4567/"), "only the configured test server: " .. tostring(req.url))
+    check(req.url:sub(1, #server.base + 1) == server.base .. "/", "only the server in use: " .. tostring(req.url))
+    server.auth[#server.auth + 1] = req.headers and (req.headers.Authorization or req.headers.authorization) or false
     if server.down then return { code = 503, headers = {}, body = "down" } end
+    if server.refuse and q:find(server.refuse, 1, true) then
+        return { code = 403, headers = {}, body = json.encode({ errors = { { message = server.refuse_text } } }) }
+    end
     local function ok(data) return { code = 200, headers = {}, body = json.encode({ data = data }) } end
     if q:find('__type(name:"Mutation")', 1, true) then
         return ok({ __type = { fields = { { name = "addExtensionStore" }, { name = "fetchMangaAndChapters" } } } })
@@ -112,21 +110,150 @@ function http.request(_, req)
         server.names[stored] = "Cursed"
         return ok({ addExtensionStore = { extensionStore = { indexUrl = stored, name = "Cursed" } } })
     elseif q:find("fetchExtensions", 1, true) then
-        return ok({ fetchExtensions = { extensions = { { pkgName = "eu.kanade.tachiyomi.extension.en.cursed",
-            name = "Cursed One", lang = "en", versionName = "1.4.1", versionCodeLong = 1, isInstalled = false,
-            hasUpdate = false, isObsolete = false, contentWarning = "SAFE", iconUrl = "/i",
-            storeIndexUrl = "https://example.org/cursed/index.pb" } } } })
+        return ok({ fetchExtensions = { extensions = server.exts } })
+    elseif q:find("updateExtension", 1, true) then
+        server.patches[#server.patches + 1] = { id = v.id, patch = v.p }
+        local e = assert(ext_by(v.id), "unknown extension " .. tostring(v.id))
+        if v.p.install then e.isInstalled = true end
+        if v.p.update then e.hasUpdate = false; e.versionName = "1.4.2" end
+        if v.p.uninstall then e.isInstalled = false end
+        return ok({ updateExtension = { extension = e } })
+    elseif q:find("{extensions{", 1, true) then
+        return ok({ extensions = { nodes = server.exts } })
     elseif q:find("sources{", 1, true) then
-        return ok({ sources = { nodes = {} } })
+        local nodes = {}
+        for i, e in ipairs(server.exts) do
+            if e.isInstalled then
+                nodes[#nodes + 1] = { id = tostring(1000 + i), name = e.name, lang = "en", displayName = e.name .. " (EN)",
+                    iconUrl = "/icon", supportsLatest = true, isConfigurable = false, contentWarning = "SAFE",
+                    extension = { pkgName = e.pkgName, name = e.name, versionName = e.versionName } }
+            end
+        end
+        return ok({ sources = { nodes = nodes } })
     end
     error("Unexpected GraphQL request: " .. q)
 end
 app.http_direct = http
-app.settings:saveSetting("suwayomi", { url = "http://example.org:4567" })
+local function asked(text)
+    local n = 0
+    for _, q in ipairs(server.calls) do if q:find(text, 1, true) then n = n + 1 end end
+    return n
+end
+local function browse()
+    app:showTab("browse", { tab = 2 })
+    return app:top()
+end
+local function ext_rows(b)
+    local by_title = {}
+    for _, r in ipairs(b:extensionRows()) do if r.title then by_title[r.title] = r end end
+    return by_title
+end
+
+-- ------------------------------------------------- the KomaHon server
+reset_server(SHARED)
+check(app.settings:readSetting("suwayomi") == nil and app:suwayomiShared()
+    and app:suwayomiConfig().url == SHARED, "no server set: the KomaHon server is used")
+-- Opening Browse reads the server's lists (already online, never asked before).
+local b = browse()
+check(asked("fetchExtensions") == 1 and asked("sources{") == 1, "lists read when Browse opens")
+check(asked("__type") == 0, "no introspection on the KomaHon server (its gate refuses it)")
+for _, a in ipairs(server.auth) do check(a == false, "no login is sent to the KomaHon server") end
+check(app.sources["suwayomi:1001"] and app.sources["suwayomi:1002"] and not app.sources["suwayomi:1003"],
+    "its installed sources are loaded")
+local rows = ext_rows(b)
+check(rows["Extension repos"].subtitle:find("^2 Mihon repos on the KomaHon server"),
+    "Browse row: " .. rows["Extension repos"].subtitle)
+check(rows.Alpha.button.label == "Update" and rows.Gamma.button.label == "Install", "update and install offered")
+check(rows.Beta.button == nil, "no Uninstall on the KomaHon server")
+check(rows["Connect a Suwayomi server"] == nil, "nothing to connect: a server is there")
+
+-- Install on demand goes through (the gate allows install and update).
+rows.Gamma.button.cb()
+check(#server.patches == 1 and server.patches[1].id == "ext.en.gamma" and server.patches[1].patch.install == true,
+    "install sent: updateExtension(install: true)")
+check(app.sources["suwayomi:1003"], "the new source is there")
+-- Uninstalling is not sent at all.
+local n_calls = #server.calls
+local uninstall_err
+app.extensions:uninstall(app.extensions:list()[1], function(err) uninstall_err = err end)
+check(#server.calls == n_calls and tostring(uninstall_err):find("KomaHon server", 1, true),
+    "uninstall refused here, nothing sent: " .. tostring(uninstall_err))
+
+-- Check for updates: the server updates its extensions.
+b = browse()
+toasts = {}
+b:refreshExtensions()
+check(#server.patches == 2 and server.patches[2].id == "ext.en.alpha" and server.patches[2].patch.update == true
+    and next(server.patches[2].patch, "update") == nil, "updateExtension(update: true) for the one with an update")
+check(toasts[#toasts] == "1 extension updated", "told how many were updated: " .. tostring(toasts[#toasts]))
+check(app.extensions:updateCount() == 0 and ext_rows(b).Alpha.button == nil, "no update pending afterwards")
+b:refreshExtensions()
+check(#server.patches == 2 and toasts[#toasts] == "All extensions are up to date", "nothing to update: said so")
+for _, p in ipairs(server.patches) do check(not p.patch.uninstall, "never an uninstall") end
+
+-- A refusal by the server's gate is shown as the server wrote it.
+server.exts[#server.exts + 1] = ext("ext.en.delta", "Delta", false)
+app.extensions:checkUpdates(nil, { force = true })
+server.refuse, server.refuse_text = "updateExtension", "Installing extensions is paused on this server"
+messages = {}
+ext_rows(browse()).Delta.button.cb()
+check(messages[#messages] and messages[#messages]:find("Installing extensions is paused on this server", 1, true)
+    and not messages[#messages]:find("rejected the login", 1, true), "403: the server's reason is shown: " .. tostring(messages[#messages]))
+server.refuse = nil
+
+-- The repos page: listed, not editable.
+app:open("options", { kind = "repos" })
+local s = app:top()
+ticks()
+check(find(s, "Mihon extension repos (on the KomaHon server)"), "section names the KomaHon server")
+check(find(s, "Keiyoushi") and find(s, "Yūzōnō"), "its repos are listed")
+check(find(s, "The KomaHon server picks its extension repositories"), "the plain line")
+check(not find(s, "Add Mihon repo") and not find(s, "KomaHon extension servers") and not find(s, "Add KomaHon server"),
+    "nothing to add, no Lua extension servers")
+tap(s, "Keiyoushi")
+check(messages[#messages]:find("picks its extension repositories", 1, true)
+    and not messages[#messages]:find("web interface", 1, true), "a repo's details do not offer removing it")
+-- Even asked directly, nothing is sent.
+n_calls = #server.calls
+local add_err
+app.extensions:addSuwayomiRepo("https://example.org/cursed/index.min.json", function(err) add_err = err end)
+check(#server.calls == n_calls and tostring(add_err):find("picks its extension repositories", 1, true),
+    "adding a repo is refused here, nothing sent")
+-- 18+ switch on the page.
+app:setPref("show_nsfw", false)
+check(find(s, "Show 18+ sources"), "18+ switch on the repos page")
+tap(s, "Show 18+ sources")
+check(app:pref("show_nsfw") == true, "18+ switch turns show_nsfw on")
+tap(s, "Show 18+ sources")
+check(app:pref("show_nsfw") == false, "and off again")
+app:pop()
+for _, q in ipairs(server.calls) do
+    check(not (q:find("setSettings", 1, true) or q:find("ExtensionStore(", 1, true) or q:find("restoreBackup", 1, true)
+        or q:find("updateSourcePreference", 1, true) or q:find("login(", 1, true)),
+        "nothing the KomaHon server refuses was asked: " .. q:sub(1, 60))
+end
+
+-- The Suwayomi page says which server is in use and takes an own one.
+app:open("options", { kind = "suwayomi" })
+s = app:top()
+check(find(s, "Using the KomaHon server") and find(s, "Use your own server") and not find(s, "Password"),
+    "Suwayomi page on the default server")
+inputs = {}
+tap(s, "Use your own server")
+inputs[1].cb("http://example.org:4567/")
+app:pop()
+
+-- ------------------------------------------------------ an own server
+local own = app.settings:readSetting("suwayomi")
+check(own and own.url == "http://example.org:4567" and not app:suwayomiShared(), "own server set and used")
+check(app.settings:readSetting("suwayomi_sources") == nil and next(app.sources) == nil
+    and #app.extensions:suwayomiExtensions() == 0, "what the other server listed is forgotten")
+own.username, own.password = "me", "secret-pass"
+app:setSuwayomiServer(own)
+reset_server("http://example.org:4567")
 
 -- Before the first read: guessed from the extensions' repo field.
-app.extensions:storeSuwayomiExtensions({ { pkgName = "a", name = "A", lang = "en", installed = true,
-    repo = "https://example.org/keiyoushi/index.pb" } })
+app.extensions:storeSuwayomiExtensions({ { pkgName = "a", name = "A", lang = "en", installed = true, repo = KEI } })
 local list, known = app.extensions:suwayomiRepos()
 check(#list == 1 and not known, "unknown list guessed from extensions")
 
@@ -135,26 +262,24 @@ s = app:top()
 check(s.mihon_state == "loading", "repo list read when the page opens (already online)")
 ticks()
 check(s.mihon_state == "done", "read done")
-check(find(s, "Keiyoushi") and find(s, "Yūzōnō") and find(s, "https://example.org/keiyoushi/index.pb"),
-    "Suwayomi repos listed with names and URLs")
-check(not find(s, "Connect a Suwayomi server"), "no connect offer when connected")
+check(find(s, "Mihon extension repos (on your Suwayomi server)"), "section names your server")
+check(find(s, "Keiyoushi") and find(s, "Yūzōnō") and find(s, KEI), "Suwayomi repos listed with names and URLs")
+check(not find(s, "picks its extension repositories"), "no KomaHon line on an own server")
+check(server.auth[#server.auth] and tostring(server.auth[#server.auth]):find("^Basic "), "the own server gets its login")
 check(#(app.settings:readSetting("suwayomi_repos") or {}) == 2, "list kept for offline use")
-local reads = 0
-for _, q in ipairs(server.calls) do if q:find("extensionStores{", 1, true) then reads = reads + 1 end end
+local reads = asked("extensionStores{")
 s:refresh(); s:refresh()
-local reads2 = 0
-for _, q in ipairs(server.calls) do if q:find("extensionStores{", 1, true) then reads2 = reads2 + 1 end end
-check(reads2 == reads, "redraws do not ask the server again")
+check(asked("extensionStores{") == reads, "redraws do not ask the server again")
 
 -- Add a Mihon repo: goes to the Suwayomi server.
+inputs, toasts = {}, {}
 tap(s, "Add Mihon repo")
 check(#inputs == 1 and inputs[1].title:find("Mihon", 1, true), "asks for the repo URL")
 inputs[1].cb("https://example.org/cursed/index.min.json")
 check(server.sent[1] == "https://example.org/cursed/index.min.json", "addExtensionStore sent to Suwayomi")
 check(find(s, "Cursed") and #(app.settings:readSetting("suwayomi_repos")) == 3, "new repo listed")
 check(toasts[#toasts] and toasts[#toasts]:find("Repo added", 1, true), "told it was added")
-local exts = app.extensions:suwayomiExtensions()
-check(#exts == 1 and exts[1].name == "Cursed One", "extensions reloaded from the server")
+check(#app.extensions:suwayomiExtensions() == 3, "extensions reloaded from the server")
 -- Same repo again (other URL form): nothing sent.
 tap(s, "Add Mihon repo")
 inputs[2].cb("https://example.org/cursed/repo.json")
@@ -163,6 +288,13 @@ check(#server.sent == 1 and toasts[#toasts]:find("already has", 1, true), "alrea
 tap(s, "Add Mihon repo")
 inputs[3].cb("http://example.org/x/index.min.json")
 check(#server.sent == 1 and messages[#messages]:find("https://", 1, true), "plain http refused")
+-- An own server behind a similar gate: its reason is shown.
+server.refuse, server.refuse_text = "addExtensionStore", "Repositories are managed by the administrator"
+tap(s, "Add Mihon repo")
+inputs[4].cb("https://example.org/other/index.min.json")
+check(messages[#messages]:find("Repositories are managed by the administrator", 1, true),
+    "403 on an own server: its reason is shown: " .. messages[#messages])
+server.refuse = nil
 -- Server down: reload shows the error, the list stays.
 server.down = true
 tap(s, "Reload from server")
@@ -170,18 +302,25 @@ check(s.mihon_state == "error" and find(s, "Could not load") and find(s, "Keiyou
 server.down = false
 app:pop()
 
--- Browse row counts both kinds.
-check(app.extensions:addRepo("https://example.org/komahon/"), "a KomaHon server")
-row = browse_row()
-check(row.subtitle:find("^3 Mihon repos · 1 KomaHon server"), "Browse row: " .. row.subtitle)
-app.extensions:setRepoEnabled("https://example.org/komahon/index.json", false)
-row = browse_row()
-check(row.subtitle:find("^3 Mihon repos · 0 KomaHon servers %(1 off%)"), "Browse row, server off: " .. row.subtitle)
+-- Extensions can be removed on an own server.
+rows = ext_rows(browse())
+check(rows["Extension repos"].subtitle:find("^3 Mihon repos on your Suwayomi server"), "Browse row: " .. rows["Extension repos"].subtitle)
+check(rows.Beta.button and rows.Beta.button.label == "Uninstall", "Uninstall offered on an own server")
+rows.Beta.button.cb()
+check(server.patches[#server.patches].id == "ext.en.beta" and server.patches[#server.patches].patch.uninstall == true,
+    "uninstall sent after the confirmation")
 
--- Disconnect forgets the list.
+-- Back to the KomaHon server.
 app:open("options", { kind = "suwayomi" })
-tap(app:top(), "Disconnect")
-check(app.settings:readSetting("suwayomi_repos") == nil, "disconnect drops the repo list")
+s = app:top()
+check(find(s, "Server URL") and find(s, "Password") and find(s, "Use the KomaHon server") and not find(s, "secret-pass"),
+    "Suwayomi page on an own server")
+tap(s, "Use the KomaHon server")
+check(app.settings:readSetting("suwayomi") == nil and app:suwayomiShared() and app:suwayomiConfig().url == SHARED,
+    "the own server's address and login are forgotten")
+check(app.settings:readSetting("suwayomi_repos") == nil and app.settings:readSetting("suwayomi_sources") == nil
+    and next(app.sources) == nil, "and so is what it listed")
+check(find(s, "Using the KomaHon server"), "the page shows the KomaHon server again")
 
 print("Extension repos page checks passed: " .. count)
 os.exit(0)

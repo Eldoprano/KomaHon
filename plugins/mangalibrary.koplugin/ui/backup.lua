@@ -56,6 +56,7 @@ function BackupScreen:build()
     if self.mode == "import_file" and not self.started then return self:buildImportFiles(y) end
     if self.pending then return self:buildConfirm(y) end
     if self.repo_prompt then return self:buildRepoPrompt(y) end
+    if self.ext_prompt then return self:buildExtensionPrompt(y) end
     if self.mode == "restore" and not self.busy and not self.done then
         local files = self:files()
         local phone = self:phoneAvailable()
@@ -107,6 +108,14 @@ function BackupScreen:merge(restored)
     local app = self.app
     local added, updated = 0, 0
     for key, incoming in pairs(restored.library or {}) do
+        -- Mihon sources the server does not run yet (offerExtensions).
+        local sid = type(incoming.source) == "string" and incoming.source:match("^suwayomi:(%-?%d+)$")
+        if sid and not app.sources[incoming.source] and incoming.favorite ~= false then
+            self.restored_sources = self.restored_sources or {}
+            local mihon = incoming.mihon or {}
+            self.restored_sources[sid] = self.restored_sources[sid]
+                or { id = sid, name = mihon.source_name, lang = mihon.lang or (incoming.manga or {}).lang }
+        end
         local current = app.library[key]
         -- Only the manga in the backup are written again.
         app.dirty_keys = app.dirty_keys or {}
@@ -200,7 +209,7 @@ function BackupScreen:restore(path)
             end
         end
         local result = Backup.toLibrary(backup, { resolve_source = resolve, keep_unresolved = true,
-            suwayomi_fallback = app.settings:readSetting("suwayomi") ~= nil })
+            suwayomi_fallback = app:suwayomiConfig() ~= nil })
         result.extension_stores = stores
         return result
     end, function(result)
@@ -241,8 +250,140 @@ local function repo_label(r)
 end
 
 function BackupScreen:finishRestore()
-    self.busy, self.done, self.status, self.repo_prompt = false, true, nil, nil
+    self.repo_prompt, self.status = nil, nil
+    -- Last step of a restore: the extensions its manga need.
+    self:offerExtensions(function()
+        self.busy, self.done, self.status = false, true, nil
+        if not self.closed then self:refresh() end
+    end)
+end
+
+-- Extensions the restored manga need ----------------------------------------
+-- The manga of a Mihon backup belong to Mihon extensions. Those the Suwayomi
+-- server does not run yet are offered once, by name: Install puts them on the
+-- server one after another (never several requests at once: the KomaHon
+-- server limits how fast it is asked); "Not now" leaves it to the install on
+-- demand when such a manga is opened (App:installSuwayomiSource). Only when
+-- already online: a restore from a file never brings Wi-Fi up.
+-- `next` runs when this step is over, whatever happened.
+function BackupScreen:offerExtensions(next)
+    local app = self.app
+    local wanted = {}
+    for sid, w in pairs(self.restored_sources or {}) do
+        -- Without the source's name there is nothing to look for.
+        if not app.sources["suwayomi:" .. sid] and type(w.name) == "string" and w.name ~= "" then
+            wanted[#wanted + 1] = w
+        end
+    end
+    self.restored_sources = nil
+    local cfg = app:suwayomiConfig()
+    if #wanted == 0 or not (cfg and cfg.url) then return next() end
+    if not app:isOnline() then
+        self:say("\nSome of these manga use extensions the Suwayomi server does not run yet. Each one is installed"
+            .. " when you open such a manga with Wi-Fi on.")
+        return next()
+    end
+    self.status = "Checking extensions…"
     if not self.closed then self:refresh() end
+    app:job(function(http)
+        local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
+        return Suwayomi.new(http, cfg):missingExtensions(wanted, http)
+    end, function(r)
+        self.status = nil
+        local unknown = r.unknown or {}
+        if #unknown > 0 then
+            local names = {}
+            for _, u in ipairs(unknown) do names[#names + 1] = "• " .. tostring(u.name or u.id) end
+            table.sort(names)
+            self:say("\nNo extension in the server's repos for:\n" .. table.concat(names, "\n"))
+        end
+        if not r.install or #r.install == 0 then return next() end
+        self.ext_prompt = { install = r.install, cfg = cfg, next = next }
+        if not self.closed then self:refresh() end
+    end, function(err)
+        self.status = nil
+        self:say("\nCould not check the extensions these manga need:\n" .. tostring(err))
+        next()
+    end, { timeout = 120 })
+end
+
+function BackupScreen.extensionQuestion(n)
+    if n == 1 then return "Your backup uses 1 extension that isn't installed yet. Install it now?" end
+    return "Your backup uses " .. n .. " extensions that aren't installed yet. Install them now?"
+end
+
+function BackupScreen:buildExtensionPrompt(y)
+    local m = self.m
+    local list = self.ext_prompt.install
+    local lines = {}
+    for _, e in ipairs(list) do lines[#lines + 1] = "• " .. tostring(e.name) end
+    local text = table.concat(self.log, "\n") .. "\n\n" .. BackupScreen.extensionQuestion(#list) .. "\n" .. table.concat(lines, "\n")
+    self:textbox(text, m.pad, y + m.pad, m.w - 2 * m.pad, m.h - y - 2 * m.pad - S(60), { size = 14 })
+    local bw = math.floor((m.w - 2 * m.edge - m.pad) / 2)
+    self:button("Not now", m.edge, m.h - S(64), bw, S(44), function() self:skipExtensions() end)
+    self:button("Install", m.w - m.edge - bw, m.h - S(64), bw, S(44), function() self:installExtensions() end, "filled")
+end
+
+function BackupScreen:skipExtensions()
+    local prompt = self.ext_prompt
+    if not prompt then return end
+    self.ext_prompt = nil
+    self:say("\nExtensions not installed. Each one is installed when you open a manga that needs it.")
+    prompt.next()
+end
+
+function BackupScreen:installExtensions()
+    local app = self.app
+    local prompt = self.ext_prompt
+    if not prompt then return end
+    self.ext_prompt = nil
+    local list, cfg = prompt.install, prompt.cfg
+    local installed, failed = 0, {}
+    local function finish()
+        -- The fresh lists, once, at the end.
+        self.status = "Loading sources…"
+        if not self.closed then self:refresh() end
+        app:job(function(http)
+            local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
+            local client = Suwayomi.new(http, cfg)
+            return { ext = client:extensions({ cached = true }, http), src = client:sources(nil, http) }
+        end, function(r)
+            app.extensions:storeSuwayomiExtensions(r.ext)
+            app.settings:saveSetting("suwayomi_sources", r.src)
+            app:saveSettings()
+            app:loadSources()
+            app.extensions:invalidate()
+            self.status = nil
+            self:say("\nInstalled " .. installed .. (installed == 1 and " extension." or " extensions."))
+            if #failed > 0 then self:say("Could not install:\n" .. table.concat(failed, "\n")) end
+            prompt.next()
+        end, function(err)
+            self.status = nil
+            self:say("\nInstalled " .. installed .. (installed == 1 and " extension" or " extensions")
+                .. ", but could not reload the sources:\n" .. tostring(err))
+            if #failed > 0 then self:say("Could not install:\n" .. table.concat(failed, "\n")) end
+            prompt.next()
+        end, { timeout = 120 })
+    end
+    -- One at a time: the next request starts when the last one is answered.
+    local function step(i)
+        local e = list[i]
+        if not e or self.closed then return finish() end
+        self.status = "Installing " .. i .. "/" .. #list .. ": " .. tostring(e.name)
+        if not self.closed then self:refresh() end
+        app:job(function(http)
+            local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
+            Suwayomi.new(http, cfg):installExtension(e.pkg, http)
+            return true
+        end, function()
+            installed = installed + 1
+            step(i + 1)
+        end, function(err)
+            failed[#failed + 1] = "• " .. tostring(e.name) .. ": " .. tostring(err)
+            step(i + 1)
+        end, { timeout = 300 })
+    end
+    step(1)
 end
 
 function BackupScreen:offerRepos(stores)
@@ -250,10 +391,16 @@ function BackupScreen:offerRepos(stores)
     local n = #stores
     if n == 0 then return self:finishRestore() end
     local plural = n == 1 and " extension repo" or " extension repos"
-    local cfg = app.settings:readSetting("suwayomi")
+    local cfg, shared = app:suwayomiConfig()
     if not (cfg and cfg.url) then
         self:say("\nThe backup lists " .. n .. plural .. ". They are used through a Suwayomi server" ..
-            " (Browse → Extensions → Suwayomi server); restore again after connecting one to add them.")
+            " (Settings → Suwayomi server); restore again after connecting one to add them.")
+        return self:finishRestore()
+    end
+    if shared then
+        -- The same server for everybody: nothing is added to it.
+        self:say("\nThe backup lists " .. n .. plural .. ". The KomaHon server picks its extension" ..
+            " repositories; with your own Suwayomi server (Settings → Suwayomi server) they can be added.")
         return self:finishRestore()
     end
     if not app:isOnline() then
@@ -424,7 +571,7 @@ function BackupScreen:importConfig(source)
     self:say(source.url and ("Downloading " .. CI.displayUrl(source.url) .. "…") or ("Reading " .. tostring(source.path)))
     local function run()
         local resolve = app:mihonResolver()
-        local suwayomi = app.settings:readSetting("suwayomi") ~= nil
+        local suwayomi = app:suwayomiConfig() ~= nil
         app:job(function(http)
             local Import = dofile(app.HERE .. "configimport.lua")
             return Import.prepare(http, source, { resolve_source = resolve, suwayomi_fallback = suwayomi })
@@ -457,18 +604,25 @@ function BackupScreen:applyImport()
     self.log = {}
     if ok then
         self:say("Imported.\n\n" .. table.concat(report, "\n"))
-        if app:syncConfigured() and pending.parsed.config and pending.parsed.config.syncyomi then
-            -- Fetch the library right away instead of sending the user to Sync now.
-            self:say("")
+        self.result = report
+        self.busy = true
+        -- A restored library first asks about the extensions it needs.
+        return self:offerExtensions(function()
+            self.busy, self.status = false, nil
+            if app:syncConfigured() and pending.parsed.config and pending.parsed.config.syncyomi then
+                -- Fetch the library right away instead of sending the user to Sync now.
+                self:say("")
+                self.done = true
+                return self:sync()
+            end
             self.done = true
-            self.result = report
-            return self:sync()
-        end
+            if not self.closed then self:refresh() end
+        end)
     else
         self:say("Import failed:\n" .. tostring(report))
     end
     self.done = true
-    self.result = ok and report or nil
+    self.result = nil
     if not self.closed then self:refresh() end
 end
 

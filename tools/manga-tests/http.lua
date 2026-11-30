@@ -112,12 +112,5 @@ check(not ok and #calls == 4 and err:find("after 4 attempts"),
 setup({ { code = 503 } })
 ok, err = pcall(client.post_json, client, "https://example.org", { value = true })
 check(not ok and #calls == 1, "Authenticated mutations are not automatically repeated")
-setup({ {}, {}, {} })
-delays = {}
-local scheduled_client = HTTP.new(function(fn) return fn() end)
-scheduled_client:get("https://weebcentral.com/search/data")
-scheduled_client:get("https://weebcentral.com/chapters/123")
-scheduled_client:get("https://example.org")
-check(#delays == 2 and delays[1] == 0 and delays[2] == 2, "WeebCentral rate limit, unrelated hosts unaffected")
 socket.gettime, socket.sleep = real_time, real_sleep
 print("HTTP tests passed: " .. count .. " checks (mocked requests, real URL parser and JSON library)")

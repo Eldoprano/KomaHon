@@ -10,16 +10,13 @@
     "mal": { "token": "PASTE-MAL-ACCESS-TOKEN", "refresh_token": "PASTE-MAL-REFRESH-TOKEN", "client_id": "YOUR-MAL-CLIENT-ID" },
     "bangumi": "PASTE-BANGUMI-PERSONAL-ACCESS-TOKEN"
   },
-  "extension_repos": [
-    "https://example.org/mangalibrary-repo/index.json"
-  ],
+  "_suwayomi": "Your own Suwayomi server. Delete this block to use the KomaHon server.",
   "suwayomi": {
     "url": "http://192.168.1.10:4567",
     "username": "",
     "password": "",
     "auth_mode": "basic"
   },
-  "enabled_sources": ["asurascans", "flamecomics"],
   "prefs": {
     "reader_mode": "rtl",
     "download_ahead": 2,

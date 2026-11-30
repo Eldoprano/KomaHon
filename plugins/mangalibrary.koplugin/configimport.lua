@@ -268,18 +268,10 @@ function CI.sanitize(doc)
         end
     end
 
-    if doc.extension_repos ~= nil then
-        if type(doc.extension_repos) ~= "table" then warn("extension_repos: expected a list")
-        else
-            local list, seen = {}, {}
-            for i, u in ipairs(doc.extension_repos) do
-                local url = url_value(u)
-                if not url then warn("extension_repos: entry " .. i .. " is not an http(s) URL")
-                elseif not seen[url] and #list < 50 then seen[url] = true; list[#list + 1] = url end
-            end
-            if #list > 0 then config.extension_repos = list end
-        end
-    end
+    -- Settings files from before sources became Mihon extensions on a
+    -- Suwayomi server: Lua extension servers and built-in sources are gone.
+    if doc.extension_repos ~= nil then warn("extension_repos: no longer used (sources come from the Suwayomi server)") end
+    if doc.enabled_sources ~= nil then warn("enabled_sources: no longer used (sources come from the Suwayomi server)") end
 
     if doc.suwayomi ~= nil then
         local s = doc.suwayomi
@@ -308,23 +300,6 @@ function CI.sanitize(doc)
                 config.suwayomi = cfg
             end
         end
-    end
-
-    if doc.enabled_sources ~= nil then
-        local src = doc.enabled_sources
-        local list = {}
-        if type(src) == "table" and src[1] == nil and next(src) then -- map form {id = true}
-            for _, k in ipairs(sorted_keys(src)) do if src[k] == true then list[#list + 1] = k end end
-        elseif type(src) == "table" then
-            for _, v in ipairs(src) do list[#list + 1] = v end
-        else warn("enabled_sources: expected a list of source ids") end
-        local ids = {}
-        for _, id in ipairs(list) do
-            if type(id) == "string" and #id <= 64 and id:match("^[a-z0-9_.%-]+$") then ids[#ids + 1] = id
-            else warn("enabled_sources: invalid id " .. tostring(id)) end
-            if #ids >= 500 then break end
-        end
-        if #ids > 0 then config.enabled_sources = ids end
     end
 
     if doc.prefs ~= nil then
@@ -644,36 +619,6 @@ function CI.prepare(http, source, opts)
 end
 
 -- ------------------------------------------------------------ summarizing
-local function catalog_index(app)
-    local by_id = {}
-    local ok, list = pcall(function() return app.extensions:catalog() end)
-    for _, item in ipairs(ok and list or {}) do by_id[item.id] = item end
-    return by_id
-end
-
---- Catalog source ids that applying `parsed` enables: listed in the config,
--- or used by restored manga, and not active yet.
-function CI.sourcesToEnable(app, parsed)
-    local catalog = catalog_index(app)
-    local enabled = app.settings:readSetting("enabled_catalog") or {}
-    local want, unknown, seen = {}, {}, {}
-    local function add(id, explicit)
-        if seen[id] then return end
-        seen[id] = true
-        if app.sources[id] or enabled[id] then return end
-        if catalog[id] then want[#want + 1] = id
-        elseif explicit then unknown[#unknown + 1] = id end
-    end
-    for _, id in ipairs(parsed.config and parsed.config.enabled_sources or {}) do add(id, true) end
-    local restored = parsed.restored and parsed.restored.library or {}
-    for _, key in ipairs(sorted_keys(restored)) do
-        local entry = restored[key]
-        if type(entry) == "table" and type(entry.source) == "string" then add(entry.source, false) end
-    end
-    table.sort(want)
-    return want, unknown, catalog
-end
-
 --- Human-readable list of what apply() changes. Never contains a secret.
 function CI.summary(app, parsed)
     local lines, warnings = {}, {}
@@ -700,15 +645,6 @@ function CI.summary(app, parsed)
                 lines[#lines + 1] = line
             end
         end
-    end
-    if c.extension_repos then
-        local have = {}
-        for _, u in ipairs(app.settings:readSetting("extension_repos") or {}) do have[u] = true end
-        local new = {}
-        for _, u in ipairs(c.extension_repos) do
-            if not have[u] then new[#new + 1] = host_of(u) or u end
-        end
-        if #new > 0 then lines[#lines + 1] = "Extension repositories: add " .. #new .. " (" .. table.concat(new, ", ") .. ")" end
     end
     if c.suwayomi then
         local line = "Suwayomi server: " .. CI.displayUrl(c.suwayomi.url)
@@ -738,13 +674,6 @@ function CI.summary(app, parsed)
             warnings[#warnings + 1] = unknown .. " manga come from sources not available here; they are kept for migration"
         end
     end
-    local enable, unknown_ids, catalog = CI.sourcesToEnable(app, parsed)
-    if #enable > 0 then
-        local names = {}
-        for i, id in ipairs(enable) do names[i] = catalog[id] and catalog[id].name or id end
-        lines[#lines + 1] = "Enable sources: " .. table.concat(names, ", ")
-    end
-    for _, id in ipairs(unknown_ids) do warnings[#warnings + 1] = "Unknown source id ignored: " .. id end
     return { lines = lines, warnings = warnings, changes = #lines }
 end
 
@@ -795,52 +724,25 @@ function CI.apply(app, parsed, opts)
         settings:saveSetting("trackers", creds)
         report[#report + 1] = "Logged in: " .. table.concat(names, ", ")
     end
-    if c.extension_repos then
-        local added = 0
-        for _, url in ipairs(c.extension_repos) do
-            if app.extensions and app.extensions.addRepo then
-                local before = #(settings:readSetting("extension_repos") or {})
-                if app.extensions:addRepo(url) and #(settings:readSetting("extension_repos") or {}) > before then
-                    added = added + 1
-                end
-            else
-                local repos = settings:readSetting("extension_repos") or {}
-                local have = false
-                for _, u in ipairs(repos) do if u == url then have = true end end
-                if not have then repos[#repos + 1] = url; added = added + 1 end
-                settings:saveSetting("extension_repos", repos)
-            end
-        end
-        report[#report + 1] = "Extension repositories added: " .. added
-    end
     if c.suwayomi then
         local cur = settings:readSetting("suwayomi") or {}
         if cur.url ~= c.suwayomi.url then
             settings:delSetting("suwayomi_sources"); settings:delSetting("suwayomi_extensions")
+            settings:delSetting("suwayomi_repos")
             package.loaded["mangalibrary.suwayomi_extensions_all"] = nil
         end
         settings:saveSetting("suwayomi", c.suwayomi)
         reload = true
-        report[#report + 1] = "Suwayomi server set (Browse → Extensions → Suwayomi server → Test connection loads its sources)"
+        report[#report + 1] = "Suwayomi server set (Settings → Suwayomi server → Test connection loads its sources)"
     end
     if c.prefs then
         for k, v in pairs(c.prefs) do app.prefs[k] = v end
         settings:saveSetting("prefs", app.prefs)
         report[#report + 1] = "Settings changed: " .. #sorted_keys(c.prefs)
     end
-    -- Sources first is not needed: restored entries keep their source ids.
-    local enable, _, catalog = CI.sourcesToEnable(app, parsed)
     if parsed.restored and opts.merge then
         local added, updated = opts.merge(parsed.restored)
         report[#report + 1] = string.format("Library: added %d manga, merged %d existing", added or 0, updated or 0)
-    end
-    if #enable > 0 then
-        local enabled = settings:readSetting("enabled_catalog") or {}
-        local names = {}
-        for i, id in ipairs(enable) do enabled[id] = true; names[i] = catalog[id] and catalog[id].name or id end
-        settings:saveSetting("enabled_catalog", enabled)
-        reload = true
-        report[#report + 1] = "Enabled sources: " .. table.concat(names, ", ")
     end
     if reload and app.loadSources then app:loadSources() end
     if app.extensions and app.extensions.invalidate then app.extensions:invalidate() end
@@ -867,18 +769,11 @@ function CI.exportTable(app)
         end
     end
     if next(trackers) then doc.trackers = trackers end
-    local repos = {}
-    for _, u in ipairs(s:readSetting("extension_repos") or {}) do if type(u) == "string" then repos[#repos + 1] = u end end
-    if #repos > 0 then doc.extension_repos = repos end
     local suwa = s:readSetting("suwayomi")
     if type(suwa) == "table" and suwa.url then
         doc.suwayomi = { url = suwa.url, username = suwa.username, password = suwa.password, auth_mode = suwa.auth_mode,
             avif_proxy = suwa.avif_proxy }
     end
-    local enabled = {}
-    for id, on in pairs(s:readSetting("enabled_catalog") or {}) do if on then enabled[#enabled + 1] = id end end
-    table.sort(enabled)
-    if #enabled > 0 then doc.enabled_sources = enabled end
     local prefs = {}
     for k, v in pairs(app.prefs or {}) do
         if CI.PREFS[k] and CI.PREFS[k](v) then prefs[k] = v end
@@ -888,7 +783,7 @@ function CI.exportTable(app)
 end
 
 local KEY_ORDER = { "mangalibrary_config", "exported_at", "_warning", "syncyomi", "url", "api_key", "trackers",
-    "token", "refresh_token", "expires", "username", "user_id", "extension_repos", "suwayomi", "enabled_sources", "prefs" }
+    "token", "refresh_token", "expires", "username", "user_id", "suwayomi", "prefs" }
 
 function CI.export(app)
     return json.encode(CI.exportTable(app), { indent = true, keyorder = KEY_ORDER })

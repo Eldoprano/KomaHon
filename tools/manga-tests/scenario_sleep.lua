@@ -14,7 +14,7 @@ app.queue._schedule = function() end
 local chapters = {}
 for c = 1, 30 do chapters[c] = { id = "c" .. c, number = c, title = "Chapter " .. c } end
 local function manga(id, title, genres)
-    local e = app:entry("mangadex", { id = id, title = title, author = "Author", status = "ongoing",
+    local e = app:entry(SRC, { id = id, title = title, author = "Author", status = "ongoing",
         cover_url = "https://example.org/" .. id .. ".jpg", genres = genres,
         description = "A synthetic description so the manga page looks like one." }, true)
     e.chapters, e.read = chapters, { c1 = true, c2 = true }

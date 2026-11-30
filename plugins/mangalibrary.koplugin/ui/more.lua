@@ -18,7 +18,12 @@ function More:build()
     for _, job in ipairs(app.queue:list()) do
         if job.status == "queued" or job.status == "downloading" or job.status == "building" then pending = pending + 1 end
     end
+    local gone = app:goneCount()
     local rows = {
+        -- Manga of sources that no longer exist: the way forward, while there are any.
+        gone > 0 and { icon = "swap", title = "Migrate " .. gone .. " manga from removed sources",
+          subtitle = "Their sources are no longer available", cb = function() app:open("migrate", { gone = true }) end }
+          or false,
         { icon = "download", title = "Downloaded only", subtitle = "Filters all manga in your library",
           check = app:pref("downloaded_only"), cb = function() app:setPref("downloaded_only", not app:pref("downloaded_only")) end },
         { icon = "incognito", title = "Incognito mode", subtitle = "Pauses reading history",
@@ -43,7 +48,8 @@ function More:build()
     local row_h = S(56)
     local ry = y + S(4)
     for _, row in ipairs(rows) do
-        if row.divider then
+        if not row then -- left out
+        elseif row.divider then
             self:rect(0, ry + S(4), m.w, 1, Kit.LIGHT); ry = ry + S(9)
         elseif ry + row_h <= nav_y then
             self:icon(row.icon, m.pad * 1.5, ry + math.floor((row_h - S(26)) / 2), S(26))

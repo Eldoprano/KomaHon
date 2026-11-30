@@ -1,5 +1,5 @@
 local app = PLUGIN.app
-local e = app:entry("mangadex", { id = "t1", title = "Frieren: Beyond Journey's End" })
+local e = app:entry(SRC, { id = "t1", title = "Frieren: Beyond Journey's End" })
 e.chapters = { { id = "1", number = 1 } }
 app:setFavorite(e, true)
 app.settings:saveSetting("trackers", { anilist = { token = "x", expires = os.time() + 9999, username = "demo" } })

@@ -254,6 +254,8 @@ function LR.privacy(app)
     end
     host(read("syncyomi").url, "[syncyomi-server]")
     host(read("suwayomi").url, "[suwayomi-server]")
+    -- Lua extension servers of older versions: the setting may still be
+    -- there, and old log lines name the hosts.
     for _, u in ipairs(settings and settings:readSetting("extension_repos") or {}) do
         local h = host_of(u)
         -- Well-known public hosts stay readable.
@@ -423,9 +425,10 @@ function LR.info(app)
     table.sort(trackers)
     info.services = {
         syncyomi = has("syncyomi") and (s:readSetting("syncyomi").api_key ~= nil) or false,
-        suwayomi = has("suwayomi"),
+        -- "own": the reader's server; "komahon": the default KomaHon server.
+        suwayomi = has("suwayomi") and "own"
+            or (dofile(HERE .. "suwayomi.lua").defaultUrl() and "komahon" or false),
         trackers = trackers,
-        extension_servers = #(s and s:readSetting("extension_repos") or {}),
         last_sync = s and s:readSetting("last_sync") and os.date("!%Y-%m-%dT%H:%M:%SZ", s:readSetting("last_sync")) or nil,
         syncing = app.syncing and true or false,
     }

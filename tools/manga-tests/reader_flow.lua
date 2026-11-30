@@ -79,6 +79,7 @@ local function make_cbz(path)
     end
     Zip.write(path, entries)
 end
+-- A manga of a source that no longer exists: its downloads still open.
 local entry = app:entry("mangadex", { id = "flow", title = "Flow Manga" }, true)
 local ch1 = { id = "c1", number = 1, title = "Chapter 1" }
 local ch2 = { id = "c2", number = 2, title = "Chapter 2" }
@@ -88,6 +89,7 @@ entry.downloads = { c1 = { path = TMP .. "/books/c1.cbz", title = "Chapter 1", n
 make_cbz(entry.downloads.c1.path)
 make_cbz(entry.downloads.c2.path)
 app:setFavorite(entry, true)
+assert(app:sourceGone(entry), "the test manga belongs to a removed source")
 
 -- ------------------------------------------------- popup unit behaviour
 local Popup = dofile(HERE .. "ui/progresspopup.lua")

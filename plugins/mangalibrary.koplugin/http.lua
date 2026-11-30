@@ -198,15 +198,7 @@ end
 function Client:_request(url, headers, body, path, max_bytes, on_retry, opts)
     local parsed = urlutil.parse(url)
     local host = parsed and parsed.host and parsed.host:lower()
-    local wait_until
-    if host == "weebcentral.com" then
-        -- Preserve the upstream extension's one request per two seconds limit.
-        -- Reserve in the parent; sleep in its cancellable child, never the UI.
-        wait_until = math.max(socket.gettime(), self.next_request[host] or 0)
-        self.next_request[host] = wait_until + 2
-    end
     local fn = function()
-        if wait_until then socket.sleep(math.max(0, wait_until - socket.gettime())) end
         -- A worker can spend a minute inside one request. Keep retries finite,
         -- in the worker rather than the UI, and remove every incomplete part.
         for attempt = 1, self.MAX_ATTEMPTS do

@@ -78,9 +78,11 @@ check(c.trackers.anilist.token == AL_TOKEN and c.trackers.anilist.expires == 410
 check(c.trackers.mal and c.trackers.mal.client_id == "abc123", "myanimelist alias -> mal")
 check(c.trackers.mangaupdates.token == MU_TOKEN, "bare token string")
 check(c.trackers.kitsu == nil and c.trackers.komga == nil, "short token and unknown tracker rejected")
-check(#c.extension_repos == 1, "repos: invalid and duplicate dropped")
+check(c.extension_repos == nil and contains(parsed.warnings, "extension_repos: no longer used"),
+    "Lua extension servers of older settings files are ignored, with a note")
 check(c.suwayomi.url == "http://192.168.1.10:4567" and c.suwayomi.password == SUWA_PASS, "suwayomi")
-check(#c.enabled_sources == 2 and c.enabled_sources[1] == "flamecomics", "enabled_sources ids validated")
+check(c.enabled_sources == nil and contains(parsed.warnings, "enabled_sources: no longer used"),
+    "built-in sources of older settings files are ignored, with a note")
 check(c.prefs.reader_mode == "rtl" and c.prefs.download_ahead == 3 and c.prefs.library_filter.unread, "prefs kept")
 check(c.prefs.show_nsfw == nil and c.prefs.last_library_update == nil and c.prefs.evil == nil, "bad/unknown prefs dropped")
 check(contains(parsed.warnings, "unknown_top") and contains(parsed.warnings, "komga")
@@ -266,7 +268,6 @@ local app = plugin.app
 app.covers.start = function() end
 app.queue._schedule = function() end
 app.settings:saveSetting("sync_state", { device_id = "dev-1", etag = "old", cursor = 5 })
-check(not app.sources.flamecomics, "Flame Comics not enabled before import")
 
 -- Options page builds with the new rows.
 app:open("options", { kind = "data" })
@@ -297,9 +298,11 @@ check(contains(summary.lines, "^SyncYomi: https://sync.example.org %(API key •
 check(contains(summary.lines, "^AniList: logged in as phone%-reader"), "summary AniList")
 check(contains(summary.lines, "^MyAnimeList: logged in"), "summary MAL")
 check(contains(summary.lines, "Library: 2 manga %(2 new%), 2 categories, 1 chapters read"), "summary library: " .. stext)
-check(contains(summary.lines, "Enable sources: Flame Comics"), "summary sources")
-check(contains(summary.warnings, "sources not available"), "unknown source noted")
-check(app.settings:readSetting("syncyomi") == nil and not app.library["flamecomics:123"], "nothing applied before confirm")
+-- With a Suwayomi server (here the default one) no source is "unknown":
+-- its Mihon extension is installed on the server when the manga is opened.
+check(not contains(summary.warnings, "sources not available"), "no source is reported as missing")
+local FLAME = "suwayomi:8531542650987673943"
+check(app.settings:readSetting("syncyomi") == nil and not app.library[FLAME .. ":/series/123"], "nothing applied before confirm")
 local real_sync, synced_after_import = app.syncNow, false
 app.syncNow = function(_, cb) synced_after_import = true; if cb then cb(nil, { added = 1 }) end end
 screen:applyImport()
@@ -315,14 +318,15 @@ local tr = app.settings:readSetting("trackers")
 check(tr.anilist.token == AL_TOKEN and tr.mal.token == MAL_TOKEN and tr.mangaupdates.token == MU_TOKEN, "trackers applied")
 local Trackers = dofile(HERE .. "trackers/init.lua")
 check(Trackers.get("anilist").isLoggedIn(tr.anilist) and Trackers.get("mal").isLoggedIn(tr.mal), "trackers logged in")
-check((app.settings:readSetting("enabled_catalog") or {}).flamecomics and app.sources.flamecomics, "Flame Comics enabled and loaded")
-local e = app.library["flamecomics:123"]
+-- Every manga of a Mihon backup becomes a manga of that Mihon extension on
+-- the Suwayomi server (here the default one), with Mihon's own urls as ids.
+local e = app.library[FLAME .. ":/series/123"]
 do
-    -- The manga from a source this device does not have is kept, as the summary says.
-    local kept = app.library["mihon:1234567890123:/unknown/1"]
-    check(kept and kept.favorite and kept.manga.title == "Elsewhere", "manga from an unknown source is kept for migration")
+    -- The manga of a Mihon source the server does not run yet is kept as well.
+    local kept = app.library["suwayomi:1234567890123:/unknown/1"]
+    check(kept and kept.favorite and kept.manga.title == "Elsewhere", "manga of a source the server lacks is kept")
 end
-check(e and e.favorite and e.read["123/aaa111"] and e.categories and e.categories[1] == "Reading",
+check(e and e.favorite and e.read["/series/123/aaa111"] and e.categories and e.categories[1] == "Reading",
     "library restored via merge: " .. (e and json.encode({ read = e.read, categories = e.categories }) or "missing"))
 check(contains(app.categories, "Reading") and contains(app.categories, "Later"), "categories restored")
 check(screen.done, "done after apply")
@@ -336,14 +340,14 @@ check(screen2.pending, "JSON link import pending: " .. table.concat(screen2.log,
 local s2 = CI.summaryText(screen2.pending.summary)
 no_secrets(s2, "JSON summary")
 check(s2:find("Suwayomi server: http://192.168.1.10:4567 (login ••••)", 1, true), "summary suwayomi")
-check(s2:find("Extension repositories: add 1 (repo.example.org)", 1, true), "summary repos")
+check(s2:find("extension_repos: no longer used", 1, true), "old Lua extension servers noted")
 check(s2:find("Settings: 3", 1, true), "summary prefs: " .. s2)
-check(s2:find("Unknown source id ignored: no-such-source", 1, true), "unknown source id noted")
 screen2:applyImport()
 no_secrets(table.concat(screen2.log, "\n"), "JSON apply report")
 check(app:pref("reader_mode") == "rtl" and app:pref("download_ahead") == 3, "prefs applied")
 check(app.settings:readSetting("suwayomi").password == SUWA_PASS, "suwayomi applied")
-check(contains(app.settings:readSetting("extension_repos") or {}, "repo.example.org"), "repo added")
+check(app.settings:readSetting("extension_repos") == nil, "no Lua extension server is stored")
+check(app:suwayomiConfig().url == "http://192.168.1.10:4567" and not app:suwayomiShared(), "the imported server is used, not the KomaHon one")
 check(app.settings:readSetting("trackers").anilist.username == "reader", "tracker replaced by the newer import")
 app:pop()
 
@@ -366,8 +370,8 @@ check(exported:find(API_KEY, 1, true), "export contains the API key (by design)"
 local back = CI.parse(exported)
 check(back.kind == "config" and #back.warnings == 0, "export re-imports cleanly: " .. table.concat(back.warnings, "; "))
 check(back.config.syncyomi.api_key == API_KEY and back.config.trackers.mal.refresh_token == MAL_REFRESH
-    and back.config.suwayomi.password == SUWA_PASS and back.config.prefs.reader_mode == "rtl"
-    and contains(back.config.enabled_sources, "flamecomics"), "export content")
+    and back.config.suwayomi.password == SUWA_PASS and back.config.prefs.reader_mode == "rtl",
+    "export content")
 local ex = app:open("backup", { mode = "export_config" })
 check(ex.done and ex.path and io.open(ex.path, "rb"), "export file written")
 no_secrets(table.concat(ex.log, "\n"), "export message")
@@ -379,7 +383,7 @@ progress("PASS export")
 -- Template in tools/ is valid input (placeholders, so values may be rejected but the format is ours).
 local template = CI.readFile(root .. "/tools/config-template.json")
 local tp = CI.parse(template)
-check(tp.kind == "config", "config-template.json parses")
+check(tp.kind == "config" and not contains(tp.warnings, "no longer used"), "config-template.json parses, without settings of older versions")
 progress("PASS config-template.json")
 
 

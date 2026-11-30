@@ -42,7 +42,7 @@ end
 
 -- MangaDex sends browser-like User-Agents (http.lua's default) to a bot
 -- challenge page instead of the image, so its covers need an honest client
--- name (the same one sources/lib/mangadex_base.lua uses). Covers saved by
+-- name. Covers saved by
 -- Mihon or a Suwayomi server are the original uploads, often several MB:
 -- ask for MangaDex's 512 px thumbnail of it first.
 Cache.MANGADEX_UA = "KOReader-MangaLibrary/0.2"
