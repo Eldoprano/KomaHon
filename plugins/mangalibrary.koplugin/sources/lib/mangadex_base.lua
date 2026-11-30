@@ -290,6 +290,8 @@ function Base.new(o)
         local pages = {}
         for _, file in ipairs(files) do
             pages[#pages + 1] = { url = data.baseUrl:gsub("/$", "") .. "/" .. kind .. "/" .. encode(c.hash) .. "/" .. encode(file),
+                -- The server part changes with every request; the file does not.
+                key = kind .. "/" .. c.hash .. "/" .. file,
                 headers = { ["User-Agent"] = UA } }
         end
         -- These URLs expire after 15 minutes. Call pages() again on every resume.

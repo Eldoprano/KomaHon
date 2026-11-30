@@ -41,7 +41,7 @@ source:latest(http, page)               --> same  (only if supports_latest)
 source:search(http, query, page, filters) --> same; query "" may behave like popular
 source:details(http, manga)             --> Details (optional but strongly wanted)
 source:chapters(http, manga)            --> { Chapter... }  newest first or any order
-source:pages(http, chapter)             --> { { url=, headers= }... }
+source:pages(http, chapter)             --> { { url=, headers=, key= }... }
 ```
 
 * `Item` = `{ id = "stable-id" (string), title =, url =, cover_url =, cover_headers = {} }`
@@ -53,6 +53,9 @@ source:pages(http, chapter)             --> { { url=, headers= }... }
 * `Chapter` = `{ id = "stable-id" (string), title =, url =, number = float|nil,
   date_upload = unix seconds|nil, scanlator = string|nil }`
 * Page images must be JPEG/PNG/GIF/WebP. Headers such as Referer go in `headers`.
+* `key` (optional): a name for the page that stays the same when its `url`
+  changes between calls (temporary image servers, signed links). A resumed
+  download keeps the pages it already has by `key`, else by `url`.
 * `id` values are persisted: never derive them from list position.
 * Never fetch or execute remote Lua code from a source.
 * `filters` (optional): `{ { key="sort", name="Sort", type="select", options={{"Popular","popular"},...}, default=1 },

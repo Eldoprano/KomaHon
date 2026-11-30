@@ -142,7 +142,12 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         signal(progress_cb, done_count, #pages, "Checking page " .. i)
         local path = working .. "/" .. string.format("%04d", i)
         local checkpoint = read_small(path .. ".ok")
-        local identity = hash(page.url) .. hash(page.url:reverse())
+        -- What the saved page is checked against. A source whose image
+        -- addresses change between requests (MangaDex hands out a new
+        -- server each time) names the page with `key`; otherwise every
+        -- resume would download all pages again.
+        local stable = type(page.key) == "string" and page.key ~= "" and ("key:" .. page.key) or page.url
+        local identity = hash(stable) .. hash(stable:reverse())
         local saved_id, saved_size, saved_crc = (checkpoint or ""):match("^(%x+)\n(%d+)\n(%d+)\n$")
         local size, crc, extension
         local valid = false
