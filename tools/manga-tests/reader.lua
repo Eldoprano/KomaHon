@@ -8,12 +8,9 @@ local lfs = require("libs/libkoreader-lfs")
 local dir = os.tmpname() .. "-mangalibrary-reader"
 assert(lfs.mkdir(dir))
 local image = root .. "/resources/koreader.png"
-local volume = { path = dofile(root .. "/tools/manga-tests/legacy_volume.lua")(root, dir .. "/Volume 01 - Chapters 1-2.cbz",
-    { { "Chapter 1", 1 }, { "Chapter 2", 2 } }, image) }
-assert(Reader.memberPage(volume.path, "Chapter 1") == 1)
-assert(Reader.memberPage(volume.path, "Chapter 2") == 2)
-assert(Reader.memberPage(volume.path, "Chapter 3") == nil)
-assert(Reader.memberPage(volume.path) == nil)
+local chapter_path = dir .. "/Chapter 1.cbz"
+dofile(root .. "/plugins/mangalibrary.koplugin/zip.lua").write(chapter_path,
+    { { name = "0001.png", path = image }, { name = "0002.png", path = image } })
 
 local mode, jumped, previous, next_page, opened_menu, zoom_toggles, zones
 local block_searches, zoom_center = 0, nil
@@ -94,12 +91,12 @@ assert(zones[1].screen_zone.ratio_x == 0 and zones[2].screen_zone.ratio_x == 0.6
 
 local fake_reader = { instance = ui }
 function fake_reader:showReader(path, _, _, _, callback)
-    assert(path == volume.path)
+    assert(path == chapter_path)
     callback(ui)
 end
 package.loaded["apps/reader/readerui"] = fake_reader
-assert(Reader.open(volume.path, "Chapter 2"))
+assert(Reader.open(chapter_path, 2))
 assert(jumped == 2)
 local bad, reason = Reader.open(dir .. "/missing.cbz")
 assert(not bad and reason:match("CBZ"))
-print("Reader smoke passed: existing volume chapter seek, page fit, Kobo tap/zoom zones, CBZ launch")
+print("Reader smoke passed: start page, page fit, Kobo tap/zoom zones, CBZ launch")

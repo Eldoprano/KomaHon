@@ -113,26 +113,10 @@ function Queue.new(options)
     -- A process cannot survive KOReader restart in a controlled way. Its page
     -- checkpoints can, so interrupted work is queued for a fresh attempt.
     local changed = false
-    -- Volume jobs (merging chapters for Kobo's own reader) no longer exist;
-    -- drop any left in a saved queue. Their chapter downloads stay.
-    for index = #self.items, 1, -1 do
-        if self.items[index].kind == "volume" then
-            table.remove(self.items, index)
-            changed = true
-        end
-    end
     for _, item in ipairs(self.items) do
         if item.status == "downloading" then
             item.status, item.message = "queued", "Resuming after restart"
             changed = true
-        elseif item.status == "done" and item.chapter then
-            local entry = self.library[item.source_id .. ":" .. tostring(item.manga.id)]
-            local record = entry and entry.downloads and entry.downloads[tostring(item.chapter.id)]
-            if record and record.volume_member and record.path and item.path ~= record.path
-                and lfs.attributes(record.path, "mode") == "file" then
-                item.path, item.message = record.path, "In volume"
-                changed = true
-            end
         end
     end
     if changed then self:_save() end

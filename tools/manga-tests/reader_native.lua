@@ -10,9 +10,10 @@ local lfs = require("libs/libkoreader-lfs")
 local source = root .. "/resources/koreader.png"
 local dir = os.tmpname() .. "-mangalibrary-reader-native"
 assert(lfs.mkdir(dir))
-local path = dofile(root .. "/tools/manga-tests/legacy_volume.lua")(root, dir .. "/Volume 01 - Chapters 1-2.cbz",
-    { { "Chapter 1", 1 }, { "Chapter 2", 2 } }, source)
-assert(Reader.open(path, "Chapter 2"))
+local path = dir .. "/Chapter 1.cbz"
+dofile(root .. "/plugins/mangalibrary.koplugin/zip.lua").write(path,
+    { { name = "0001.png", path = source }, { name = "0002.png", path = source }, { name = "0003.png", path = source } })
+assert(Reader.open(path, 2))
 local ready = false
 UIManager:scheduleIn(2, function()
     local ui = require("apps/reader/readerui").instance
@@ -22,7 +23,7 @@ UIManager:scheduleIn(2, function()
         "Manga reading profile was not applied")
     assert(require("device").input.disable_double_tap == false,
         "Device double-tap recognition was not enabled")
-    assert(ui.paging.current_page == 2, "Volume did not start at selected chapter")
+    assert(ui.paging.current_page == 2, "Chapter did not start at the given page")
     assert(ui._zones.mangalibrary_previous_page and ui._zones.mangalibrary_zoom_toggle,
         "Manga touch zones were not installed")
     ready = true
@@ -32,4 +33,4 @@ end)
 UIManager:scheduleIn(8, function() error("Native CBZ reader timed out") end)
 UIManager:run()
 assert(ready)
-print("Native CBZ reader passed: real MuPDF volume open, chapter seek, page fit and touch zones")
+print("Native CBZ reader passed: real MuPDF chapter open, start page, page fit and touch zones")

@@ -3,73 +3,6 @@
 local lfs = require("libs/libkoreader-lfs")
 local Reader = {}
 
-local function u16(s, p)
-    local a, b = s:byte(p, p + 1)
-    assert(b, "Truncated CBZ directory")
-    return a + b * 256
-end
-
-local function u32(s, p)
-    return u16(s, p) + u16(s, p + 2) * 65536
-end
-
--- The volume builder stores pages as "001 - Chapter name/0001.jpg" in central
--- directory order. Read only the bounded ZIP directory, never page images.
-function Reader.memberPage(path, member)
-    if not member or member == "" then return nil end
-    member = tostring(member):gsub("[%z\1-\31/\\]", "_")
-        :gsub("%s+", " "):gsub("^ +", ""):gsub(" +$", "")
-    if member == "" then member = "Chapter" end
-    member = member:sub(1, 72)
-    local file = assert(io.open(path, "rb"))
-    local ok, result = pcall(function()
-        local size = assert(file:seek("end"))
-        local tail_size = math.min(size, 65557)
-        assert(file:seek("set", size - tail_size))
-        local tail = assert(file:read(tail_size))
-        local end_record
-        for p = #tail - 21, 1, -1 do
-            if tail:sub(p, p + 3) == "PK\005\006"
-                and p + 21 + u16(tail, p + 20) == #tail then
-                end_record = p
-                break
-            end
-        end
-        assert(end_record, "CBZ directory is missing")
-        local count = u16(tail, end_record + 10)
-        local directory_size = u32(tail, end_record + 12)
-        local directory_offset = u32(tail, end_record + 16)
-        assert(count < 65535 and directory_size <= 4 * 1024 * 1024
-            and directory_offset + directory_size <= size - tail_size + end_record - 1,
-            "CBZ directory is unsupported")
-        assert(file:seek("set", directory_offset))
-        local directory = assert(file:read(directory_size))
-        assert(#directory == directory_size, "Truncated CBZ directory")
-        local cursor, page = 1, 0
-        for _ = 1, count do
-            assert(directory:sub(cursor, cursor + 3) == "PK\001\002",
-                "Damaged CBZ directory")
-            local name_length = u16(directory, cursor + 28)
-            local extra_length = u16(directory, cursor + 30)
-            local comment_length = u16(directory, cursor + 32)
-            local next_cursor = cursor + 46 + name_length + extra_length + comment_length
-            assert(next_cursor - 1 <= #directory, "Truncated CBZ entry")
-            local name = directory:sub(cursor + 46, cursor + 45 + name_length)
-            if name:lower():match("%.jpe?g$") or name:lower():match("%.png$")
-                or name:lower():match("%.gif$") or name:lower():match("%.webp$") then
-                page = page + 1
-                local chapter = name:match("^%d+ %- ([^/]+)/")
-                if chapter == member then return page end
-            end
-            cursor = next_cursor
-        end
-        return nil
-    end)
-    file:close()
-    if not ok then return nil, result end
-    return result
-end
-
 -- Double tap: twice the width of the screen around the tap, and back.
 -- KOReader's own toggle first looks for the text block under the finger
 -- (a 300 dpi rendering of the page and a layout analysis, about 3 s on a
@@ -307,14 +240,10 @@ function Reader.configure(ui, page, opts)
     return true
 end
 
-function Reader.open(path, member)
+function Reader.open(path, page)
     if type(path) ~= "string" or not path:lower():match("%.cbz$")
         or lfs.attributes(path, "mode") ~= "file" then
         return false, "A downloaded CBZ file is required."
-    end
-    local page, err = Reader.memberPage(path, member)
-    if member and not page then
-        return false, err or ("Chapter not found in volume: " .. member)
     end
     local ReaderUI = require("apps/reader/readerui")
     -- Seamless: no "Opening file '…'" popup; full refresh once configured.

@@ -99,8 +99,8 @@ function MangaScreen:chapters()
         -- Never fetched (offline, or an older library): list what is on disk.
         source = {}
         for id, record in pairs(entry.downloads) do
-            source[#source + 1] = { id = id, number = tonumber(record.number) or tonumber(record.volume_member and record.volume_member:match("(%d+)")),
-                title = record.title or record.volume_member or (record.path or ""):match("([^/]+)%.%w+$") or tostring(id) }
+            source[#source + 1] = { id = id, number = tonumber(record.number),
+                title = record.title or (record.path or ""):match("([^/]+)%.%w+$") or tostring(id) }
         end
     end
     local list = app:visibleChapters(entry, app.sortChapters(source or {}, app:pref("chapter_sort_desc")))
