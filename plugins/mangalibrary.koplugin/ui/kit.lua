@@ -27,11 +27,17 @@ if not shared then
 end
 local Kit = {}
 Kit.BLACK, Kit.WHITE = Blitbuffer.COLOR_BLACK, Blitbuffer.COLOR_WHITE
+-- Lines and fills.
 Kit.GRAY = Blitbuffer.COLOR_GRAY
 Kit.LIGHT = Blitbuffer.COLOR_LIGHT_GRAY
-Kit.DARK = Blitbuffer.COLOR_DARK_GRAY
 Kit.FAINT = Blitbuffer.gray(0.08)
-Kit.MID = Blitbuffer.gray(0.55)
+-- Text: black, then DARK (secondary lines, descriptions), then MID (read
+-- chapters). Lighter gray text washes out on e-ink: never above 0x55.
+Kit.DARK = Blitbuffer.COLOR_GRAY_3
+Kit.MID = Blitbuffer.COLOR_GRAY_5
+-- Smallest text size (Font:getFace points, scaled by the screen's width):
+-- 14 is about 6 pt on a 6-7" panel, at 212 or 300 dpi alike.
+Kit.MIN_FONT = 14
 
 function Kit.S(px) return Screen:scaleBySize(px) end
 local S = Kit.S
@@ -53,6 +59,7 @@ end
 
 local face_cache = {}
 function Kit.face(size, bold)
+    size = math.max(tonumber(size) or 16, Kit.MIN_FONT)
     local key = size .. (bold and "b" or "")
     if not face_cache[key] then
         face_cache[key] = Font:getFace(bold and "NotoSans-Bold.ttf" or "cfont", size)

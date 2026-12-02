@@ -268,7 +268,22 @@ end
 app.settings:saveSetting("log_url", saved_url)
 row = send_row()
 check(row and row.cb and row.subtitle:find("Crash log", 1, true), "Settings has a Send logs row")
+-- "Sending logs…" is on screen while the upload runs, and gone with the answer.
+local function sending_shown()
+    for _, w in ipairs(UIManager._window_stack) do
+        if w.widget.text and tostring(w.widget.text):find("^Sending logs…") then return true end
+    end
+    return false
+end
+local job = app.job
+local seen_while_sending
+app.job = function(a, fn, on_done, on_error, opts)
+    seen_while_sending = sending_shown()
+    return job(a, fn, on_done, on_error, opts)
+end
 row.cb()
+check(seen_while_sending == true, "Sending logs… shown while the upload runs")
+check(not sending_shown(), "and closed when the code came")
 check(shown[1]:find("crash.log", 1, true) and shown[1]:find("deleted after 30 days", 1, true), "confirmation explains what is sent")
 check(shown[2] and shown[2]:find("Code: KH-ABCD", 1, true), "code shown: " .. tostring(shown[2]))
 check(app:lastLogCode():find("^KH%-ABCD"), "last code remembered")
@@ -279,6 +294,8 @@ shown = {}
 row.cb()
 check(shown[2] and shown[2]:find("Could not send the logs", 1, true) and shown[2]:find("storage is full", 1, true),
     "failure message")
+check(seen_while_sending == true and not sending_shown(), "Sending logs… closed on a failure too")
+app.job = job
 progress("PASS settings flow")
 
 os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua"); os.remove(DataStorage:getSettingsDir() .. "/mangalibrary.lua.old")

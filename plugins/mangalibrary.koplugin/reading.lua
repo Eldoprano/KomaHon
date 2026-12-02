@@ -128,6 +128,34 @@ end
 -- The KomaHon chapter open in this reader: reading state and library entry.
 Reading.current = current
 
+-- How a manga opens: its own fit and rotation (set from the reader menu),
+-- else the defaults under Settings → Reader.
+function Reading.fit(app, entry)
+    local fit = entry and entry.reader_fit
+    if fit ~= "page" and fit ~= "width" then fit = app:pref("reader_fit") end
+    return fit == "width" and "width" or "page"
+end
+
+function Reading.rotated(app, entry)
+    local rotate = entry and entry.reader_rotate
+    if rotate == nil then rotate = app:pref("reader_rotate") end
+    return rotate == true
+end
+
+-- Turn the screen to landscape (rotated) or portrait when it is not
+-- already; the landscape side is the one the reader menu's Rotate picks.
+-- (KOReader's file browser turns back to its own rotation afterwards.)
+function Reading.applyRotation(app, ui, entry)
+    local Screen = require("device").screen
+    local mode = Screen:getRotationMode()
+    local landscape = mode % 2 == 1
+    if Reading.rotated(app, entry) == landscape then return false end
+    local new = landscape and (mode - 1) or (mode + 1)
+    local ok, err = pcall(function() ui:handleEvent(Event:new("SetRotationMode", new)) end)
+    if not ok then logger.warn("mangalibrary: rotation", err) end
+    return ok
+end
+
 function Reading.applyMode(app, ui, entry)
     local mode = (entry and entry.viewer) or app:pref("reader_mode")
     local ok, err = pcall(function()
@@ -138,7 +166,7 @@ function Reading.applyMode(app, ui, entry)
             if mode == "webtoon" then ui.zooming:onSetZoomMode("pagewidth") end
         else
             if ui.view and ui.view.page_scroll then ui:handleEvent(Event:new("SetScrollMode", false)) end
-            ui.zooming:onSetZoomMode(app:pref("reader_fit") == "width" and "pagewidth" or "page")
+            ui.zooming:onSetZoomMode(Reading.fit(app, entry) == "width" and "pagewidth" or "page")
         end
         if ui.view then ui.view.inverse_reading_order = (mode == "rtl") end
     end)
@@ -149,15 +177,16 @@ end
 -- Runs after the document opened (fresh ReaderUI).
 function Reading.configure(app, ui, page)
     local _, entry = current(app, ui)
+    Reading.applyRotation(app, ui, entry)
     local mode = Reading.applyMode(app, ui, entry)
-    Reader.configure(ui, page, Reading.readerOpts(app, mode, ui))
+    Reader.configure(ui, page, Reading.readerOpts(app, mode, ui, entry))
     Reading.hook(app, ui)
 end
 
-function Reading.readerOpts(app, mode, ui)
+function Reading.readerOpts(app, mode, ui, entry)
     return { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom") ~= false,
         scroll = mode == "webtoon" or mode == "vertical",
-        fit = (mode == "webtoon" or app:pref("reader_fit") == "width") and "pagewidth" or "page",
+        fit = (mode == "webtoon" or Reading.fit(app, entry) == "width") and "pagewidth" or "page",
         on_menu = ui and function() Reading.showMenu(app, ui) end or nil }
 end
 
@@ -166,7 +195,7 @@ local MODE_LABELS = { ltr = "Left to right", rtl = "Right to left", vertical = "
 -- Reapply the reader configuration after a mode or fit change.
 local function reconfigure(app, ui, entry)
     local mode = Reading.applyMode(app, ui, entry)
-    Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui))
+    Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui, entry))
 end
 
 -- KOReader's page browser, for one chapter (one CBZ, no table of contents):
@@ -284,7 +313,7 @@ function Reading.showMenu(app, ui)
         total = okc and total or 1,
         bookmarked = entry.bookmarks and entry.bookmarks[reading.chapter_id] and true or false,
         mode_label = MODE_LABELS[mode] or "Mode",
-        fit_label = app:pref("reader_fit") == "width" and "Fit width" or "Fit page",
+        fit_label = Reading.fit(app, entry) == "width" and "Fit width" or "Fit page",
         on_back = function() Reading.backToManga(app, ui) end,
         on_prev = function() Reading.gotoChapter(app, ui, -1) end,
         on_next = function() Reading.gotoChapter(app, ui, 1) end,
@@ -302,12 +331,18 @@ function Reading.showMenu(app, ui)
             end
             app:menu("Reading mode for this manga", items)
         end,
+        -- Fit and rotation stay with this manga (the defaults are in Settings).
         on_fit = function()
-            app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width")
+            entry.reader_fit = Reading.fit(app, entry) == "width" and "page" or "width"
+            app:save(entry)
             reconfigure(app, ui, entry)
         end,
         on_pages = function() Reading.showPages(app, ui) end,
-        on_rotate = function() ReaderMenu.rotate() end,
+        on_rotate = function()
+            entry.reader_rotate = not Reading.rotated(app, entry)
+            app:save(entry)
+            Reading.applyRotation(app, ui, entry)
+        end,
         on_more = function() ui.menu:onShowMenu() end,
     }
 end
@@ -443,7 +478,7 @@ function Reading.menuItems(app, ui)
                 entry.viewer = mode; app:save(entry)
                 Reading.applyMode(app, ui, entry)
                 local Reader2 = dofile(HERE .. "reader.lua")
-                Reader2.configure(ui, nil, Reading.readerOpts(app, mode, ui))
+                Reader2.configure(ui, nil, Reading.readerOpts(app, mode, ui, entry))
             end }
     end
     return {
@@ -485,14 +520,18 @@ function Reading.onReaderReady(app, ui)
     UIManager:scheduleIn(Reading.PRELOAD_DELAY, function()
         if app.reading ~= reading then return end
         local chapter = app:chapterById(entry, reading.chapter_id)
-        if not chapter then return end
+        if not chapter then
+            logger.info("mangalibrary: preload: nothing queued, the open chapter is not in the chapter list")
+            return
+        end
         local ok, err = pcall(app.preloadNext, app, entry, chapter, okc and total or nil)
         if not ok then logger.warn("mangalibrary: preload", err) end
     end)
     -- After a seamless switchDocument the after_open callback does not run.
     if not ui._mangalibrary_hooked then
+        Reading.applyRotation(app, ui, entry)
         local mode = Reading.applyMode(app, ui, entry)
-        Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui))
+        Reader.configure(ui, nil, Reading.readerOpts(app, mode, ui, entry))
         Reading.hook(app, ui)
     end
 end
@@ -509,10 +548,11 @@ function Reading.onCloseDocument(app, ui)
         end)
     end
     if reading.page then app:recordHistory(entry, reading.chapter_id, reading.page) end
-    -- Leaving the manga: its unfinished preloads are dropped, unless the
-    -- reader is on the way to its next chapter.
+    -- Leaving the manga: its unfinished preloads are dropped (but for the
+    -- chapter after this one), unless the reader is on the way to its next
+    -- chapter.
     if not (app.pending_next and app.pending_next.key == reading.key) then
-        pcall(app.cancelPreloads, app, entry)
+        pcall(app.cancelPreloads, app, entry, reading.chapter_id)
     end
     -- Return to the manga UI (adopted files only when the UI is the home screen).
     if not reading.adopted or app:pref("start_in_manga") then app.return_pending = true end

@@ -83,11 +83,59 @@ function Reader.guardRendering(document)
     end
 end
 
+-- KOReader's own reader chrome has no place here: the reader menu (centre
+-- tap) has the page slider and the chapter bookmark. Hidden in this reader
+-- only, KOReader's settings for other books stay as they are:
+--  * the status bar at the bottom (ReaderFooter), and tapping there no
+--    longer brings it back;
+--  * the dog-ear of KOReader's page bookmarks (top right);
+--  * the page-flipping icon (top left).
+-- The taps on those corners turn pages instead (see the zones below).
+Reader.CHROME_ZONES = { "readerfooter_tap", "tap_top_left_corner", "tap_top_right_corner" }
+function Reader.hideChrome(ui)
+    local view = ui.view
+    if not view then return end
+    local dogear = view.dogear
+    if dogear and not dogear._mangalibrary_hidden then
+        dogear._mangalibrary_hidden = true
+        dogear.onSetDogearVisibility = function(this) this.view.dogear_visible = false end
+    end
+    view.dogear_visible = false
+    local flipping = view.flipping
+    if flipping and not flipping._mangalibrary_hidden then
+        flipping._mangalibrary_hidden = true
+        flipping.paintTo = function() end
+    end
+    local footer = view.footer
+    if not (footer and footer.mode_list and footer.applyFooterMode) then return end
+    if not footer._mangalibrary_hidden then
+        footer._mangalibrary_hidden = true
+        local apply = footer.applyFooterMode
+        -- Always off, but footer.mode keeps KOReader's choice: its menu
+        -- saves footer.mode as the setting for every book.
+        footer.applyFooterMode = function(this, mode)
+            local keep = mode or this.mode
+            apply(this, this.mode_list.off)
+            this.mode = keep
+        end
+        footer.onToggleFooterMode = function() return true end
+        footer.TapFooter = function() return false end
+    end
+    if view.footer_visible then
+        footer:applyFooterMode()
+        footer.visibility_change = nil
+        -- The page gets the footer's height back.
+        ui:handleEvent(require("ui/event"):new("ReaderFooterVisibilityChange"))
+        require("ui/uimanager"):setDirty(view.dialog, "ui")
+    end
+end
+
 function Reader.configure(ui, page, opts)
     assert(ui and ui.zooming and ui.paging and ui.menu,
         "KOReader reader is not ready")
     opts = opts or {}
     Reader.guardRendering(ui.document)
+    Reader.hideChrome(ui)
     local UIManager = require("ui/uimanager")
     local Event = require("ui/event")
     local time = require("ui/time")
@@ -104,26 +152,25 @@ function Reader.configure(ui, page, opts)
     if opts.rtl then back_dir, fwd_dir = 1, -1 end
     if not require("device"):isTouchDevice() then return true end
 
+    local tap_overrides = { "tap_forward", "tap_backward", "readermenu_tap", "readermenu_ext_tap" }
+    for _, id in ipairs(Reader.CHROME_ZONES) do tap_overrides[#tap_overrides + 1] = id end
     local zones = {
         {
             id = "mangalibrary_previous_page", ges = "tap",
             screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 0.32, ratio_h = 1 },
-            overrides = { "tap_forward", "tap_backward", "readermenu_tap",
-                "readermenu_ext_tap" },
+            overrides = tap_overrides,
             handler = function() return ui.paging:onGotoViewRel(back_dir) end,
         },
         {
             id = "mangalibrary_next_page", ges = "tap",
             screen_zone = { ratio_x = 0.68, ratio_y = 0, ratio_w = 0.32, ratio_h = 1 },
-            overrides = { "tap_forward", "tap_backward", "readermenu_tap",
-                "readermenu_ext_tap" },
+            overrides = tap_overrides,
             handler = function() return ui.paging:onGotoViewRel(fwd_dir) end,
         },
         {
             id = "mangalibrary_reader_menu", ges = "tap",
             screen_zone = { ratio_x = 0.32, ratio_y = 0, ratio_w = 0.36, ratio_h = 1 },
-            overrides = { "tap_forward", "tap_backward", "readermenu_tap",
-                "readermenu_ext_tap" },
+            overrides = tap_overrides,
             handler = function(gesture)
                 if opts.on_menu then opts.on_menu(gesture); return true end
                 return ui.menu:onTapShowMenu(gesture)
@@ -146,7 +193,7 @@ function Reader.configure(ui, page, opts)
     -- refreshes (like Nickel), then redraw it cleanly when the finger lifts.
     -- A page fitted to the width and taller than the screen (a rotated
     -- screen) moves the same way when dragged up or down; sideways swipes
-    -- still turn the page, and taps still step through it.
+    -- turn the page, and taps step down through it, then to the next.
     local drag = {}
     local function movable()
         local view = ui.view
@@ -214,6 +261,31 @@ function Reader.configure(ui, page, opts)
             return ui.paging:onPanRelease(nil, ges)
         end,
     }
+    -- A sideways swipe on a page fitted to the width turns the page at
+    -- once, even with more of it below (a tap still steps down the page
+    -- first). The direction is KOReader's: left goes forward, right to
+    -- left reading turns that around.
+    local function turn_page(ges)
+        local paging = ui.paging
+        if paging.bookmark_flipping_mode or paging.page_flipping_mode or paging._pan_has_scrolled
+            or G_reader_settings:isTrue("page_turns_disable_swipe") then
+            return nil
+        end
+        local direction = require("ui/bidi").flipDirectionIfMirroredUILayout(ges.direction)
+        local diff
+        if direction == "west" then diff = 1 elseif direction == "east" then diff = -1 else return nil end
+        if ui.view.inverse_reading_order then diff = -diff end
+        local target = paging.current_page + diff
+        if target > (paging.number_of_pages or 0) then
+            -- Past the last page: the end of the chapter, as a tap there.
+            ui:handleEvent(Event:new("EndOfBook"))
+        elseif target < 1 then
+            paging:onGotoViewRel(diff) -- the top of the first page
+        else
+            paging:onGotoPage(target)
+        end
+        return true
+    end
     -- A quick drag ends as a swipe: keep where the finger left the page
     -- instead of jumping a whole screen.
     zones[#zones + 1] = {
@@ -222,9 +294,10 @@ function Reader.configure(ui, page, opts)
         overrides = { "paging_swipe" },
         handler = function(ges)
             if finish_drag() then return true end
+            local how = movable()
+            if how == "vertical" and not vertical(ges.direction) and turn_page(ges) then return true end
             -- A quick flick up or down that never became a drag: move the
             -- page by the flick's length (at the page's edge: as before).
-            local how = movable()
             if how and vertical(ges.direction) and tonumber(ges.distance) then
                 local view = ui.view
                 local dy = ges.direction == "north" and ges.distance or -ges.distance

@@ -20,7 +20,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `libraryfile.lua` | Stable, readable chapter CBZ paths (`LibraryFile.plan`, used by `download.lua`). |
 | `covercache.lua` | Async cover downloads into `cache/mangalibrary-covers`. Covers of a server's manga come from the source's own site when the server tells where they are (the KomaHon gate's `/komahon/v1/covers`), from the server otherwise. |
 | `directhosts.lua` | Sites that refuse downloads straight from this reader (pages in `download.lua`, covers in `covercache.lua`): after two failures in a row they are left alone for a few hours and the server is used at once. Kept in `cache/mangalibrary-direct-hosts`, because downloads run in separate processes. |
-| `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom, dragging a zoomed or width-fitted page). |
+| `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom, dragging a zoomed or width-fitted page, KOReader's status bar, dog-ear and flipping icon hidden). Fit and rotation: a manga's own `entry.reader_fit`/`reader_rotate`, else the `reader_fit`/`reader_rotate` prefs (`Reading.fit`, `Reading.rotated`). |
 | `suwayomi.lua` | Suwayomi-Server GraphQL client and source adapter: every source is a Mihon extension on a Suwayomi server. `Suwayomi.config(settings)` says which server: the reader's own, else the KomaHon server from `buildconfig.lua` (`cfg.shared = true`). |
 | `extensions.lua` | Extension manager: keeps the server's source, extension and repo lists in the settings (Browse works offline), makes the source adapters, installs and updates extensions on the server. |
 | `removedsources.lua`, `mihonmap.lua` | The Lua sources KomaHon used to ship (MangaDex, WeebCentral, 34 catalog sources) are gone. Their names and Mihon id mapping stay, so library manga from them are kept, shown as "Source not available", migrated, and still go through backups and sync unchanged. |
@@ -236,8 +236,10 @@ library is kept small:
   once more after a failure). `Memory.log(where)` writes the memory line.
 
 **Preloading** (`App:preloadNext`): queue items with `preload = true`,
-started from `Reading.onReaderReady`, dropped by `App:cancelPreloads` when
-the reader closes the manga. Their download records carry `preloaded` and
+started from `Reading.onReaderReady` (when a chapter opens), dropped by
+`App:cancelPreloads` when the reader closes the manga, except the chapter
+right after the one read. Each run logs at INFO what it queued or why it
+queued nothing (`mangalibrary: preload after …`). Their download records carry `preloaded` and
 `expires` (`App:pruneTemporary` removes them).
 
 **Kit UI is immediate mode.** A screen's `build()` appends draw ops and hit
