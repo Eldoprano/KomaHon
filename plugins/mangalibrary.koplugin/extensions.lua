@@ -183,6 +183,66 @@ function Extensions:addSuwayomiRepo(url, cb)
     end, { timeout = 120 })
 end
 
+-- Which extension provides a source -------------------------------------------
+
+-- A name as comparable text: no "Tachiyomi:" prefix, no "(en)" suffix, only
+-- letters and digits, lower case.
+function Extensions.norm(s)
+    s = tostring(s or ""):lower():gsub("^%s*tachiyomi:%s*", ""):gsub("%s*%b()", "")
+    return (s:gsub("[^%w]", ""))
+end
+
+--- The extension of the server (not installed yet) that provides a source
+-- known by info = { id = Mihon's source id (digits) or nil, name =, lang = }.
+-- The name (of the source or of the extension) has to match; of several
+-- (one per language) the one whose language gives exactly this source id
+-- wins (Mihon's id is a hash of name, language and version), then the
+-- source's language, then "all". Returns the row of list(), or nil.
+function Extensions:providerFor(info)
+    local want = Extensions.norm(info and info.name)
+    if want == "" then return nil end
+    local lang = info.lang
+    local best, best_rank
+    for _, row in ipairs(self:list()) do
+        if not row.installed then
+            local have = Extensions.norm(row.name)
+            local rank = (have == want) and 20
+                or (#want >= 4 and #have >= 4 and (have:find(want, 1, true) or want:find(have, 1, true))) and 30 or nil
+            if rank then
+                local id_match = false
+                if info.id and row.lang and row.lang ~= "all" then
+                    local ok, Backup = pcall(dofile, HERE .. "backup.lua")
+                    local made, id = false, nil
+                    if ok then made, id = pcall(Backup.sourceId, tostring(info.name), row.lang, 1) end
+                    id_match = made and id == tostring(info.id)
+                end
+                if id_match then rank = rank - 10
+                elseif lang and lang ~= "" and row.lang ~= lang and row.lang ~= "all" then rank = nil
+                else rank = rank + ((row.lang == lang) and 0 or (row.lang == "all") and 1 or 2) end
+                if rank and (not best_rank or rank < best_rank) then best, best_rank = row, rank end
+            end
+        end
+    end
+    return best
+end
+
+--- The installed source (id in `sources`, app.sources) that now provides a
+-- gone Mihon source: "suwayomi:<mihon id>", else one of the same name and
+-- language. Returns its id or nil.
+function Extensions:findSource(sources, mihon_id, info)
+    local direct = "suwayomi:" .. tostring(mihon_id)
+    if sources[direct] then return direct end
+    local want = Extensions.norm(info and info.name)
+    if want == "" then return nil end
+    for id, source in pairs(sources) do
+        if not source.alias_of and Extensions.norm(source.name) == want
+            and (not info.lang or info.lang == "" or source.lang == info.lang or source.lang == "all") then
+            return id
+        end
+    end
+    return nil
+end
+
 --- Number of installed extensions with an update (cached until the next
 -- refresh, install or source reload). Cheap enough for every repaint.
 function Extensions:updateCount()

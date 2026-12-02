@@ -12,6 +12,23 @@ local Migrate = Kit.Screen:extend{ name = "mangalibrary_migrate", swipe_back = t
 
 function Migrate:setup() self.page = 1 end
 
+-- "Get source": install the server's extension for a gone source, then
+-- either the manga work again (back to this list) or it is picked anew.
+function Migrate:getSource(entry)
+    local app = self.app
+    local function finish(after)
+        self.status = nil
+        if not self.closed then after() end
+    end
+    -- (Offline, KOReader asks for Wi-Fi first: nothing to show yet.)
+    if app:isOnline() then
+        self.status = "Installing…"
+        self:refresh()
+    end
+    app:offerGetSource(entry, function() finish(function() self:refresh() end) end,
+        function() finish(function() self:search(entry) end) end, function() finish(function() self:refresh() end) end)
+end
+
 function Migrate:onShown()
     -- Single manga: go straight to the search for a target.
     if self.entry and not self.searched then
@@ -33,21 +50,27 @@ function Migrate:build()
     elseif self.entry then list = { self.entry } end
     local subtitle = self.source_id and app:sourceName(self.source_id) or nil
     if self.gone then subtitle = #list .. " manga from sources no longer available" end
-    local y = self:topBar{ title = "Migrate", subtitle = subtitle, back = function() app:pop() end }
+    local y = self:topBar{ title = "Migrate", subtitle = self.status or subtitle, back = function() app:pop() end }
     if self.gone then
         if #list == 0 then
             return self:centerMessage("Every manga in your library has a source.", y, m.h - y)
         end
         -- What to do, once, above the list.
-        local hh = S(46)
+        local hh = S(62)
         self:textbox("Tap a manga to search for it in your sources. If its source is missing, install the "
-            .. "Mihon extension first (Browse → Extensions).", m.pad, y + S(6), m.w - 2 * m.pad, hh,
+            .. "Mihon extension first (Browse → Extensions), or tap Get source where the server has it.", m.pad, y + S(6), m.w - 2 * m.pad, hh,
             { size = 12, color = Kit.DARK, line_height = 0.1 })
         y = y + hh + S(6)
         self:rect(0, y - 1, m.w, 1, Kit.LIGHT)
     end
     local bottom = m.h - m.pager_h
     local row_h = S(64)
+    -- Per source, once for the whole list.
+    local cache = {}
+    local function providers(source_id, entry)
+        if cache[source_id] == nil then cache[source_id] = app:sourceProvider(source_id, entry) or false end
+        return cache[source_id] or nil
+    end
     local per = math.max(1, math.floor((bottom - y) / row_h))
     self.total_pages = math.max(1, math.ceil(#list / per))
     self.page = math.max(1, math.min(self.page, self.total_pages))
@@ -55,14 +78,22 @@ function Migrate:build()
     for i = first, math.min(#list, first + per - 1) do
         local entry = list[i]
         local ry = y + (i - first) * row_h
-        self:text(entry.manga.title or "", m.pad, ry + S(8), m.w - 2 * m.pad - S(40), { size = 15, bold = true })
+        -- A source the server has an extension for: one tap gets it.
+        local provider = self.gone and providers(entry.source, entry)
+        local bw = provider and S(104) or 0
+        local right = provider and (bw + m.pad) or S(40)
+        self:text(entry.manga.title or "", m.pad, ry + S(8), m.w - 2 * m.pad - right, { size = 15, bold = true })
         local copies = twins[entry] and (" · " .. (#twins[entry] + 1) .. " copies in library") or ""
         self:text((self.gone and (app:sourceName(entry.source, true) .. " · ") or "") .. app:readCount(entry)
             .. " read · " .. #(entry.chapters or {}) .. " chapters" .. copies, m.pad, ry + S(34),
-            m.w - 2 * m.pad, { size = 12, color = Kit.DARK })
-        self:icon("swap", m.w - m.pad - S(28), ry + S(18), S(28))
+            m.w - 2 * m.pad - (provider and right or 0), { size = 12, color = Kit.DARK })
+        if provider then
+            self:button("Get source", m.w - m.pad - bw, ry + S(10), bw, row_h - S(20), function() self:getSource(entry) end, "filled")
+        else
+            self:icon("swap", m.w - m.pad - S(28), ry + S(18), S(28))
+        end
         self:rect(m.pad, ry + row_h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)
-        self:hit(0, ry, m.w, row_h, function() self:search(entry) end)
+        self:hit(0, ry, m.w - (provider and right or 0), row_h, function() self:search(entry) end)
     end
     self:pager(self.page, self.total_pages, bottom, function(p)
         if p >= 1 and p <= self.total_pages then self.page = p; self:refresh() end

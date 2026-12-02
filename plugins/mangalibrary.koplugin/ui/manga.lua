@@ -39,9 +39,23 @@ function MangaScreen:migrate()
     self.app:open("migrate", { entry = self.entry })
 end
 
+-- "Get source": install the server's extension for the gone source.
+function MangaScreen:getSource()
+    local app = self.app
+    app:offerGetSource(self.entry, function()
+        if self.closed then return end
+        self.kept_gen = nil
+        self:refresh()
+        self:fetch()
+    end, function() if not self.closed then self:migrate() end end)
+end
+
 function MangaScreen:fetch()
     local app = self.app
-    if app:sourceGone(self.entry) then return app:message(app:goneMessage(self.entry.source)) end
+    if app:sourceGone(self.entry) then
+        return app:goneNotice(self.entry, function() if not self.closed then self:fetch() end end,
+            function() if not self.closed then self:migrate() end end)
+    end
     self.loading, self.error = true, nil
     self:refresh()
     app:online(function()
@@ -343,8 +357,15 @@ function MangaScreen:buildHeader(y)
         local gx = m.pad + S(44)
         local gw = m.w - m.pad - gx - bw - S(16)
         self:text(app.GONE_TEXT, gx, by + S(7), gw, { size = 14, bold = true })
-        self:text("What you read and downloaded is kept", gx, by + S(29), gw, { size = 12, color = Kit.DARK })
-        self:button("Migrate", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:migrate() end, "filled")
+        local ext = app:sourceProvider(entry.source, entry)
+        self:text(ext and ("The server has " .. ext.name) or "What you read and downloaded is kept",
+            gx, by + S(29), gw, { size = 12, color = Kit.DARK })
+        -- The server has the extension: one tap gets it (Migrate stays in the menu).
+        if ext then
+            self:button("Get source", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:getSource() end, "filled")
+        else
+            self:button("Migrate", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:migrate() end, "filled")
+        end
         by = by + gh + S(8)
     end
     -- Description, 3 lines; tap for the full text.

@@ -87,7 +87,7 @@ check(#hints == 1 and hints[1].row.nsfw_hint == 3 and hints[1].row.title == "3 m
     "one hint row counting the 3 hidden English 18+ extensions")
 -- Near the top (first page), right below the Extension repos row: the
 -- available list can be hundreds of rows long.
-check(hints[1].index == 2 and rows[1].title == "Extension repos", "hint row right below Extension repos")
+check(hints[1].index == 3 and rows[1].icon == "search" and rows[2].title == "Extension repos", "hint row right below Extension repos (search box first)")
 for _ = 1, 200 do EXTS[#EXTS + 1] = ext("Filler" .. _, "en", false) end
 b:refresh()
 check(b.page == 1 and strings(b):find("3 more hidden (18+)", 1, true), "hint on the first page of a long list")

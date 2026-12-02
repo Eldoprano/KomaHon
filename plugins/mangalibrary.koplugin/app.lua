@@ -632,6 +632,23 @@ function App:loadSources()
     self.gone_count = nil
     self:removedSources()
     self.extensions:registerSources()
+    self:applyAliases()
+end
+
+-- Source aliases: a manga kept under "mihon:<id>" (a restore or a sync whose
+-- extension was missing) works again once the extension is on the server:
+-- the old id is made another name of the installed source ("suwayomi:<id>")
+-- instead of moving the manga. Saved as setting source_aliases.
+function App:applyAliases()
+    local aliases = self.settings:readSetting("source_aliases")
+    if type(aliases) ~= "table" then return end
+    for old, new in pairs(aliases) do
+        local target = self.sources[new]
+        if target and not self.sources[old] then
+            self.sources[old] = setmetatable({ id = old, alias_of = new }, { __index = target })
+        end
+    end
+    self.gone_count = nil
 end
 
 -- Sources KomaHon used to ship as Lua code (removedsources.lua). Their
@@ -731,6 +748,98 @@ function App:goneMessage(id)
         .. "⋮ → Migrate to another source."
 end
 
+--- What is known of a gone source: { id = Mihon's source id (digits) or nil,
+-- name, lang }. `entry` is a library manga of it (a backup or sync keeps the
+-- source's name there).
+function App:goneSourceInfo(source_id, entry)
+    local removed = self:removedSources().get(source_id)
+    local rm = removed and removed.mihon or {}
+    local mihon = entry and entry.mihon or {}
+    local id = type(source_id) == "string" and source_id:match("^mihon:(%-?%d+)$")
+        or (mihon.source_id ~= nil and tostring(mihon.source_id):match("^%-?%d+$") and tostring(mihon.source_id))
+        or (rm.id ~= nil and tostring(rm.id):match("^%-?%d+$") and tostring(rm.id)) or nil
+    local name = mihon.source_name or rm.name or (removed and removed.name)
+    local lang = mihon.lang or (removed and removed.lang) or (entry and entry.manga and entry.manga.lang)
+    return { id = id, name = name, lang = lang }
+end
+
+--- The extension of the Suwayomi server (a row of app.extensions:list(), not
+-- installed yet) that provides a gone source, or nil.
+function App:sourceProvider(source_id, entry)
+    if not self:sourceGone(source_id) then return nil end
+    local cfg = self:suwayomiConfig()
+    if not (cfg and cfg.url) then return nil end
+    if not entry then
+        for _, e in pairs(self.library) do
+            if e.source == source_id then entry = e; break end
+        end
+    end
+    local ok, ext = pcall(self.extensions.providerFor, self.extensions, self:goneSourceInfo(source_id, entry))
+    return ok and ext or nil
+end
+
+--- "Get source": install the extension that provides a gone source, on the
+-- server (Wi-Fi is brought up when needed). cb(err, kind, ext): kind "alias"
+-- when the manga work again as they are, "migrate" when the extension is
+-- installed but its manga must be picked again with Migrate (the source
+-- KomaHon once had built in numbered them differently).
+function App:getSource(source_id, entry, cb)
+    local ext = self:sourceProvider(source_id, entry)
+    if not ext then return cb("No extension for this source on the server") end
+    if self.getting_source then return cb("An extension is being installed already") end
+    local info = self:goneSourceInfo(source_id, entry)
+    self:online(function()
+        self.getting_source = true
+        self:toast("Installing " .. ext.name .. "…")
+        self.extensions:install(ext, function(err)
+            self.getting_source = nil
+            if err then return cb(err, nil, ext) end
+            local mid = type(source_id) == "string" and source_id:match("^mihon:(%-?%d+)$")
+            local target
+            if mid then target = self.extensions:findSource(self.sources, mid, info) end
+            if target then
+                local aliases = self.settings:readSetting("source_aliases") or {}
+                aliases[source_id] = target
+                self.settings:saveSetting("source_aliases", aliases)
+                self:saveSettings()
+                self:applyAliases()
+                self.ui_gen = (self.ui_gen or 0) + 1
+                return cb(nil, "alias", ext)
+            end
+            cb(nil, "migrate", ext)
+        end)
+    end)
+end
+
+--- Say a source is gone; when the server has an extension for it, offer to
+-- get it. on_alias() runs when the manga work again, on_migrate() when they
+-- have to be picked again in the new source.
+function App:goneNotice(entry, on_alias, on_migrate, prefix)
+    local text = (prefix or "") .. self:goneMessage(entry.source)
+    local ext = self:sourceProvider(entry.source, entry)
+    if not ext then return self:message(text) end
+    self:confirm(text .. "\n\nThe server has an extension for it: " .. ext.name .. ".", "Get source", function()
+        self:offerGetSource(entry, on_alias, on_migrate)
+    end)
+end
+
+function App:offerGetSource(entry, on_alias, on_migrate, on_fail)
+    self:getSource(entry.source, entry, function(err, kind, ext)
+        if err then
+            self:message("Could not get the source:\n" .. tostring(err))
+            if on_fail then on_fail() end
+            return
+        end
+        if kind == "alias" then
+            self:toast("Source installed: " .. tostring(ext.name))
+            if on_alias then on_alias() end
+        else
+            self:message("Installed " .. tostring(ext.name) .. ".\nPick this manga in it with Migrate to carry over what you read.")
+            if on_migrate then on_migrate() end
+        end
+    end)
+end
+
 -- Suwayomi server ----------------------------------------------------------
 -- The server in use: the reader's own (settings key `suwayomi`), else the
 -- KomaHon server from the build config. Returns cfg (nil: none), shared.
@@ -779,7 +888,9 @@ end
 
 function App:sourceList()
     local list = {}
-    for _, source in pairs(self.sources) do list[#list + 1] = source end
+    for _, source in pairs(self.sources) do
+        if not source.alias_of then list[#list + 1] = source end
+    end
     table.sort(list, function(a, b)
         if (a.lang or "") ~= (b.lang or "") then return (a.lang or "") < (b.lang or "") end
         return a.name:lower() < b.name:lower()
@@ -1495,7 +1606,7 @@ function App:mihonResolver()
     end
     local by_name = {}
     for id, source in pairs(self.sources) do
-        by_name[(source.name or ""):lower():gsub("%s*%(.-%)", "")] = id
+        if not source.alias_of then by_name[(source.name or ""):lower():gsub("%s*%(.-%)", "")] = id end
     end
     -- Returns our source id; for a removed source also holds(manga_id) and
     -- the source to use for manga the library does not hold (may be nil).
@@ -2342,7 +2453,7 @@ function App:openChapter(entry, chapter)
     -- Not downloaded: download now (priority) and open when finished.
     local source = self.sources[entry.source]
     if not source and self:sourceGone(entry.source) then
-        return self:message("This chapter is not downloaded.\n\n" .. self:goneMessage(entry.source))
+        return self:goneNotice(entry, nil, nil, "This chapter is not downloaded.\n\n")
     end
     if not source then return self:message("Source not installed: " .. tostring(entry.source)) end
     -- Read online: a temporary download that opens once its first pages are in.

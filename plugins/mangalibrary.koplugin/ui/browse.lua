@@ -217,7 +217,7 @@ function Browse:sourceRows()
         local cfg, shared = app:suwayomiConfig()
         if cfg then
             rows[#rows + 1] = { title = "Load sources", icon = "refresh",
-                subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (needs Wi-Fi)",
+                subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (turns Wi-Fi on if needed)",
                 cb = function() self:loadExtensions() end }
             rows[#rows + 1] = { title = "More sources", icon = "extension", subtitle = "Install Mihon extensions in the Extensions tab",
                 cb = function() self.tab, self.page = 2, 1; self:refresh() end }
@@ -281,11 +281,19 @@ function Browse:extensionRows()
     local show_nsfw = app:pref("show_nsfw")
     local cfg, shared = app:suwayomiConfig()
     local hidden = 0
+    -- Search box: by name, case-insensitive. A search looks through every
+    -- language (the language filter only shortens the plain list).
+    local query = (self.ext_query or ""):lower()
+    local searching = query ~= ""
+    local matches = 0
     for _, ext in ipairs(list) do
-        if ext.has_update then updates[#updates + 1] = ext
-        elseif ext.installed then installed[#installed + 1] = ext
-        elseif self:langEnabled(ext.lang) then
-            if show_nsfw or not ext.nsfw then available[#available + 1] = ext else hidden = hidden + 1 end
+        if searching and not tostring(ext.name or ""):lower():find(query, 1, true) then
+            -- not what was searched for
+        elseif ext.has_update then updates[#updates + 1] = ext; matches = matches + 1
+        elseif ext.installed then installed[#installed + 1] = ext; matches = matches + 1
+        elseif searching or self:langEnabled(ext.lang) then
+            matches = matches + 1
+            if show_nsfw or not ext.nsfw then available[#available + 1] = ext else hidden = hidden + 1; matches = matches - 1 end
         end
     end
     local function ext_row(ext)
@@ -312,6 +320,7 @@ function Browse:extensionRows()
         self.empty_text = "No extensions."
         return rows
     end
+    if #list > 0 then rows[#rows + 1] = self:extSearchRow(searching and matches or nil) end
     rows[#rows + 1] = self:repoRow()
     -- Right below it, on the first page: the available list can be
     -- hundreds of rows long, a hint at its end is never seen.
@@ -319,7 +328,7 @@ function Browse:extensionRows()
     if #list == 0 then
         -- Nothing read from the server yet (first start, or it was offline).
         rows[#rows + 1] = { title = "Load the extension list", icon = "refresh",
-            subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (needs Wi-Fi)",
+            subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (turns Wi-Fi on if needed)",
             cb = function() self:loadExtensions() end }
     end
     if #updates > 0 then
@@ -344,7 +353,36 @@ function Browse:extensionRows()
         rows[#rows + 1] = ext_row(e)
     end
     self.empty_text = "No extensions."
+    if searching and matches <= 0 then
+        rows[#rows + 1] = { title = 'Nothing named "' .. self.ext_query .. '"', icon = "info",
+            subtitle = "Tap the search box to try another name" }
+    end
     return rows
+end
+
+-- The search box above the extension list: tap to type a name, Clear to
+-- leave the search.
+function Browse:extSearchRow(count)
+    local q = self.ext_query or ""
+    local row = { icon = "search" }
+    if q == "" then
+        row.title, row.subtitle = "Search extensions", "By name"
+    else
+        row.title = '"' .. q .. '"'
+        row.subtitle = (count or 0) .. (count == 1 and " extension" or " extensions")
+        row.button = { label = "Clear", style = "text", cb = function() self:searchExtensions("") end }
+    end
+    row.cb = function()
+        self.app:input("Search extensions", q, function(text) self:searchExtensions(text) end, { hint = "Extension name" })
+    end
+    return row
+end
+
+function Browse:searchExtensions(text)
+    text = tostring(text or ""):match("^%s*(.-)%s*$")
+    self.ext_query = text ~= "" and text or nil
+    self.page = 1
+    self:refresh()
 end
 
 -- "Extension repos" row: the Mihon repos of the Suwayomi server (the options
@@ -386,20 +424,28 @@ function Browse:loadExtensions()
     end)
 end
 
+-- Installing, updating and removing need the server: with Wi-Fi off KOReader
+-- is asked to connect (its own network list) and the work goes on after.
 function Browse:install(ext)
-    self.status = "Installing " .. ext.name .. "…"
-    self:refresh()
-    self.app.extensions:install(ext, function(err)
-        self.status = nil
-        if err then self.app:message("Could not install " .. ext.name .. ":\n" .. tostring(err)) end
+    local app = self.app
+    app:online(function()
+        self.status = (ext.installed and "Updating " or "Installing ") .. ext.name .. "…"
         if not self.closed then self:refresh() end
+        app.extensions:install(ext, function(err)
+            self.status = nil
+            if err then app:message("Could not " .. (ext.installed and "update " or "install ") .. ext.name .. ":\n" .. tostring(err)) end
+            if not self.closed then self:refresh() end
+        end)
     end)
 end
 function Browse:uninstall(ext)
-    self.app:confirm("Uninstall " .. ext.name .. "?\nLibrary entries from it stay, but cannot update.", "Uninstall", function()
-        self.app.extensions:uninstall(ext, function(err)
-            if err then self.app:message(tostring(err)) end
-            if not self.closed then self:refresh() end
+    local app = self.app
+    app:confirm("Uninstall " .. ext.name .. "?\nLibrary entries from it stay, but cannot update.", "Uninstall", function()
+        app:online(function()
+            app.extensions:uninstall(ext, function(err)
+                if err then app:message(tostring(err)) end
+                if not self.closed then self:refresh() end
+            end)
         end)
     end)
 end
@@ -450,6 +496,12 @@ function Browse:extensionMenu()
 end
 
 -- Migrate ----------------------------------------------------------------------
+function Browse:firstEntry(source_id)
+    for _, entry in pairs(self.app.library) do
+        if entry.favorite and entry.source == source_id then return entry end
+    end
+end
+
 function Browse:migrateRows()
     local app = self.app
     local counts = {}
@@ -473,9 +525,18 @@ function Browse:migrateRows()
         return a < b
     end)
     for _, id in ipairs(ids) do
-        rows[#rows + 1] = { title = names[id], right = tostring(counts[id]),
+        local ext = not app.sources[id] and app:sourceProvider(id) or nil
+        local row = { title = names[id], right = tostring(counts[id]),
             subtitle = app.sources[id] and "Installed" or (app:sourceGone(id) and app.GONE_TEXT or "Not installed"),
             cb = function() app:open("migrate", { source_id = id }) end }
+        if ext then
+            row.subtitle = app.GONE_TEXT .. " · the server has " .. ext.name
+            row.button = { label = "Get source", style = "filled", cb = function()
+                app:offerGetSource(self:firstEntry(id), function() if not self.closed then self:refresh() end end,
+                    function() if not self.closed then self:refresh() end end)
+            end }
+        end
+        rows[#rows + 1] = row
     end
     self.empty_text = "Add manga to your library first."
     return rows
