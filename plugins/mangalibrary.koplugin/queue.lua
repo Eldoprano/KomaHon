@@ -1,5 +1,7 @@
--- Persistent, single-worker manga download queue. The fork runs network and
--- archive I/O; only the parent process changes LuaSettings and the library.
+-- Persistent manga download queue: one worker fork per chapter, one at a
+-- time unless options.parallel() allows up to Queue.MAX_PARALLEL. The forks
+-- run network and archive I/O; only the parent process changes LuaSettings
+-- and the library.
 local ffiutil = require("ffi/util")
 local UIManager = require("ui/uimanager")
 local lfs = require("libs/libkoreader-lfs")
@@ -19,6 +21,14 @@ Queue.SPAWN_RETRY_SECONDS = 30
 Queue.PRELOAD_MIN_MB = 48       -- available memory below which preloads wait
 Queue.PRELOAD_SECONDS = 7 * 24 * 3600      -- a preloaded chapter nobody read
 Queue.PRELOAD_READ_SECONDS = 24 * 3600     -- ... and one that was read
+Queue.MAX_PARALLEL = 3
+Queue.KEEP_ENDED_SECONDS = 24 * 3600      -- finished and cancelled rows leave the list after a day
+
+-- A row reached its end (done, failed, cancelled): when, for pruneEnded.
+local function ended(item, status)
+    item.status = status
+    item.ended = os.time()
+end
 
 local function compact(value)
     return tostring(value or ""):gsub("[%z\r\n]", " "):sub(1, 500)
@@ -111,17 +121,22 @@ function Queue.new(options)
         storage_full = options.settings:readSetting("download_paused") and
             options.settings:readSetting("download_paused_reason") == "storage" or nil,
         sequence = options.settings:readSetting("download_queue_sequence") or 0,
-        worker = nil, tick_scheduled = false, started = false,
+        worker = nil, workers = {}, tick_scheduled = false, started = false,
+        parallel = options.parallel,
     }, Queue)
     -- A process cannot survive KOReader restart in a controlled way. Its page
     -- checkpoints can, so interrupted work is queued for a fresh attempt.
     local changed = false
     for _, item in ipairs(self.items) do
-        if item.status == "downloading" then
+        if item.status == "downloading" or item.status == "building" then
             item.status, item.message = "queued", "Resuming after restart"
+            changed = true
+        elseif (item.status == "done" or item.status == "cancelled" or item.status == "failed") and not item.ended then
+            item.ended = os.time() -- rows from before the stamp: a day from now
             changed = true
         end
     end
+    if self:pruneEnded() > 0 then changed = true end
     if changed then self:_save() end
     return self
 end
@@ -137,6 +152,82 @@ function Queue:_save()
 end
 
 function Queue:list() return self.items end
+
+-- The running workers. `self.worker` is the first of them (nil: none), so
+-- code that only asks "is anything downloading" reads that.
+function Queue:_workerList()
+    local list = self.workers
+    if not list then list = {}; self.workers = list end
+    if not self.worker then
+        for i = #list, 1, -1 do list[i] = nil end
+        return list
+    end
+    for _, w in ipairs(list) do
+        if w == self.worker then return list end
+    end
+    table.insert(list, 1, self.worker)
+    return list
+end
+function Queue:_dropWorker(worker)
+    local list = self:_workerList()
+    for i = #list, 1, -1 do
+        if list[i] == worker then table.remove(list, i) end
+    end
+    self.worker = list[1]
+end
+function Queue:_workerFor(item)
+    for _, w in ipairs(self:_workerList()) do
+        if w.item == item then return w end
+    end
+end
+local function terminate(worker)
+    if worker and not worker.terminated then
+        ffiutil.terminateSubProcess(worker.pid)
+        worker.terminated = true
+    end
+end
+function Queue:running() return #self:_workerList() end
+
+-- How many chapters download at once (1 to MAX_PARALLEL).
+function Queue:parallelLimit()
+    local n = self.parallel and tonumber(self.parallel()) or 1
+    return math.max(1, math.min(Queue.MAX_PARALLEL, math.floor(n or 1)))
+end
+
+-- Rows that ended (done, cancelled) more than KEEP_ENDED_SECONDS ago leave
+-- the list; their files and the library are untouched. A failed chapter
+-- stays for a retry, except one that was only read online or preloaded.
+-- Returns how many left (the caller saves).
+function Queue:pruneEnded(now)
+    now = now or os.time()
+    local removed = 0
+    for index = #self.items, 1, -1 do
+        local item = self.items[index]
+        local old = item.ended and now - item.ended >= Queue.KEEP_ENDED_SECONDS
+        if old and (item.status == "done" or item.status == "cancelled"
+            or (item.status == "failed" and (item.temporary or item.preload))) then
+            table.remove(self.items, index)
+            removed = removed + 1
+        end
+    end
+    return removed
+end
+
+-- Chapters opened to read online (temporary) that never finished are left
+-- from an earlier session: nobody waits for them any more. Returns how many
+-- left the queue.
+function Queue:dropStaleTemporary()
+    local removed = 0
+    for index = #self.items, 1, -1 do
+        local item = self.items[index]
+        if item.temporary and item.status ~= "done" and not self:_workerFor(item) then
+            table.remove(self.items, index)
+            removed = removed + 1
+        end
+    end
+    if removed > 0 then self:_save() end
+    return removed
+end
 
 -- Clear terminal non-error queue history only. Published CBZ files and the
 -- saved manga library are untouched; failed jobs remain visible for retry.
@@ -161,7 +252,7 @@ function Queue:hasPending()
 end
 
 function Queue:activeCount()
-    return self.worker and 1 or 0
+    return self:running()
 end
 
 -- opts.temporary: "read online" download, removed again after
@@ -187,6 +278,7 @@ function Queue:enqueue(source, manga, chapter, opts)
                 self:retry(item.id)
             elseif item.status == "done" and (not item.path or lfs.attributes(item.path, "mode") ~= "file") then
                 item.status, item.path, item.message = "queued", nil, "Archive missing; downloading again"
+                item.ended = nil
                 self:_save()
                 self:_schedule()
             end
@@ -242,6 +334,7 @@ function Queue:retry(id)
     for _, item in ipairs(self.items) do
         if item.id == tostring(id) and (item.status == "failed" or item.status == "cancelled") then
             item.status, item.error, item.message = "queued", nil, "Waiting to resume"
+            item.ended = nil
             self:_save()
             self:_schedule()
             return true
@@ -253,11 +346,9 @@ end
 function Queue:cancel(id)
     for _, item in ipairs(self.items) do
         if item.id == tostring(id) and (item.status == "queued" or item.status == "downloading") then
-            item.status, item.message = "cancelled", "Cancelled; completed pages kept for retry"
-            if self.worker and self.worker.item == item then
-                ffiutil.terminateSubProcess(self.worker.pid)
-                self.worker.terminated = true
-            end
+            ended(item, "cancelled")
+            item.message = "Cancelled; completed pages kept for retry"
+            terminate(self:_workerFor(item))
             self:_save()
             self:_schedule()
             return true
@@ -277,10 +368,10 @@ function Queue:cancelPreloads(source_id, manga_id, keep)
             and tostring(item.manga.id) == tostring(manga_id)
             and (item.status == "queued" or item.status == "downloading")
             and not (keep and keep[tostring(item.chapter.id)]) then
-            if self.worker and self.worker.item == item then
+            local worker = self:_workerFor(item)
+            if worker then
                 item.status = "cancelled"
-                ffiutil.terminateSubProcess(self.worker.pid)
-                self.worker.terminated = true
+                terminate(worker)
             end
             table.remove(self.items, index)
             removed = removed + 1
@@ -300,13 +391,12 @@ function Queue:pause()
     self.storage_full = nil
     self.settings:saveSetting("download_paused", true)
     self.settings:saveSetting("download_paused_reason", "user")
-    if self.worker then
-        local item = self.worker.item
+    for _, worker in ipairs(self:_workerList()) do
+        local item = worker.item
         if item.status == "downloading" or item.status == "building" then
             item.status, item.message = "queued", "Paused"
         end
-        ffiutil.terminateSubProcess(self.worker.pid)
-        self.worker.terminated = true
+        terminate(worker)
     end
     self:_save()
     self:_schedule()
@@ -318,6 +408,12 @@ function Queue:_storageFull(item, free)
     if item then
         item.status, item.error = "queued", nil
         item.message = "Paused: storage is full"
+    end
+    for _, worker in ipairs(self:_workerList()) do
+        if worker.item ~= item and (worker.item.status == "downloading" or worker.item.status == "building") then
+            worker.item.status, worker.item.message = "queued", "Paused: storage is full"
+            terminate(worker)
+        end
     end
     self.storage_full = true
     self.paused = true
@@ -371,14 +467,12 @@ function Queue:cancelAll()
     local n = 0
     for _, item in ipairs(self.items) do
         if item.status == "queued" or item.status == "downloading" then
-            item.status, item.message = "cancelled", "Cancelled"
+            ended(item, "cancelled")
+            item.message = "Cancelled"
             n = n + 1
         end
     end
-    if self.worker then
-        ffiutil.terminateSubProcess(self.worker.pid)
-        self.worker.terminated = true
-    end
+    for _, worker in ipairs(self:_workerList()) do terminate(worker) end
     self:_save()
     self:_schedule()
     return n
@@ -402,21 +496,22 @@ end
 -- verified page files next time; no child is deliberately left downloading.
 function Queue:stop()
     self.started = false
-    if self.worker then
-        local item = self.worker.item
+    local list = self:_workerList()
+    for _, worker in ipairs(list) do
+        local item = worker.item
         if item.status == "downloading" then
             item.status, item.message = "queued", "Paused for KOReader exit; will resume"
             self:_save()
         end
-        ffiutil.terminateSubProcess(self.worker.pid)
-        self.worker.terminated = true
-        self:_schedule() -- collect child if UIManager remains alive briefly
+        terminate(worker)
     end
+    if #list > 0 then self:_schedule() end -- collect children if UIManager remains alive briefly
 end
 
 function Queue:_schedule()
-    if (not self.started and not self.worker) or self.tick_scheduled then return end
-    local pending = self.worker ~= nil
+    local running = self:running() > 0
+    if (not self.started and not running) or self.tick_scheduled then return end
+    local pending = running
     if not pending then
         for _, item in ipairs(self.items) do
             if item.status == "queued" then pending = true; break end
@@ -424,14 +519,16 @@ function Queue:_schedule()
     end
     if not pending then return end -- no idle timer / wakeups
     self.tick_scheduled = true
-    UIManager:scheduleIn(self.worker and Queue.POLL_SECONDS or 0, function()
+    UIManager:scheduleIn(running and Queue.POLL_SECONDS or 0, function()
         self.tick_scheduled = false
-        if self.worker then self:_poll() else self:_next() end
+        if self:running() > 0 then self:_poll() else self:_next() end
     end)
 end
 
 function Queue:_next()
-    if self.worker or self.paused then return end
+    if self.paused then return end
+    local limit = self:parallelLimit()
+    if self:running() >= limit then return end
     if self.spawn_wait_until and os.time() < self.spawn_wait_until then return end
     self.spawn_wait_until = nil
     -- Offline: wait (the app restarts the queue when Wi-Fi connects).
@@ -445,12 +542,16 @@ function Queue:_next()
     local low = Memory.low(Queue.PRELOAD_MIN_MB)
     local held = false
     for _, item in ipairs(self.items) do
+        -- A second or third worker (each a copy of the whole process) only
+        -- while memory is not short.
+        if self:running() >= limit or (self:running() > 0 and low) then break end
         if item.status == "queued" and item.preload and not item.temporary and low then
             held = true
         elseif item.status == "queued" then
             local source = self.sources[item.source_id]
             if not source or type(source.pages) ~= "function" then
-                item.status, item.error = "failed", "Source adapter is unavailable"
+                ended(item, "failed")
+                item.error = "Source adapter is unavailable"
                 item.message = item.error
                 self:_save()
             else
@@ -461,8 +562,7 @@ function Queue:_next()
                     self:_storageFull(item, free)
                     return
                 end
-                self:_spawn(item, source)
-                return
+                if not self:_spawn(item, source) then return end
             end
         end
     end
@@ -509,28 +609,46 @@ function Queue:_spawn(item, source)
             self.spawn_wait_until = os.time() + Queue.SPAWN_RETRY_SECONDS
             self:_save()
             UIManager:scheduleIn(Queue.SPAWN_RETRY_SECONDS, function() self:_schedule() end)
-            return
+            return false
         end
         item.spawn_failures = nil
-        item.status, item.error = "failed", "Could not start download worker: " .. compact(err)
+        ended(item, "failed")
+        item.error = "Could not start download worker: " .. compact(err)
         item.message = item.error
         self:_save()
         self:_schedule()
-        return
+        return false
     end
     item.spawn_failures = nil
     item.status, item.done, item.total = "downloading", 0, 0
     item.message, item.error = "Starting", nil
-    self.worker = { item = item, pid = pid, progress = progress_path,
+    local worker = { item = item, pid = pid, progress = progress_path,
         result = result_path, started = os.time(), last_progress = nil }
+    local list = self:_workerList()
+    list[#list + 1] = worker
+    self.worker = list[1]
     UIManager:preventStandby()
     self:_save()
     self:_schedule()
+    return true
 end
 
 function Queue:_poll()
-    local worker = self.worker
-    if not worker then return self:_schedule() end
+    local list = self:_workerList()
+    if #list == 0 then return self:_schedule() end
+    local copy = {}
+    for i, w in ipairs(list) do copy[i] = w end
+    for _, worker in ipairs(copy) do
+        if self:_pollWorker(worker) == "storage" then break end
+    end
+    -- Free slots: the next chapters start.
+    if self.started and self:running() < self:parallelLimit() then self:_next() end
+    self:_schedule()
+end
+
+-- One worker: progress, time limit, result. Returns "storage" when the
+-- storage filled up (the queue paused).
+function Queue:_pollWorker(worker)
     local item = worker.item
     local progress = read_file(worker.progress)
     if progress and progress ~= worker.last_progress and item.status == "downloading" then
@@ -546,15 +664,13 @@ function Queue:_poll()
         end
     end
     if os.time() - worker.started > Queue.MAX_SECONDS and not worker.terminated then
-        ffiutil.terminateSubProcess(worker.pid)
-        worker.terminated = true
-        item.status, item.error = "failed", "Download reached its 32-minute time limit"
+        terminate(worker)
+        ended(item, "failed")
+        item.error = "Download reached its 32-minute time limit"
         item.message = item.error
         self:_save()
     end
-    if not ffiutil.isSubProcessDone(worker.pid) then
-        return self:_schedule()
-    end
+    if not ffiutil.isSubProcessDone(worker.pid) then return end
     local result = read_file(worker.result)
     local full_free
     if item.status == "downloading" then
@@ -577,11 +693,13 @@ function Queue:_poll()
                 }
                 self.library[key] = entry
                 if self.on_entry then self.on_entry(entry) end
-                item.status, item.path = "done", path
+                ended(item, "done")
+                item.path = path
                 item.message = preloaded and "Preloaded; removed a day after it was read"
                     or item.temporary and "Read online; removed after a day" or "Downloaded"
             else
-                item.status, item.error = "failed", "Archive was not found after download"
+                ended(item, "failed")
+                item.error = "Archive was not found after download"
                 item.message = item.error
             end
         else
@@ -592,7 +710,8 @@ function Queue:_poll()
                 full_free = free or -1
                 require("logger").warn("mangalibrary: storage full:", compact(why))
             else
-                item.status, item.error = "failed", compact(why)
+                ended(item, "failed")
+                item.error = compact(why)
                 item.message = item.error
             end
         end
@@ -601,14 +720,13 @@ function Queue:_poll()
     os.remove(worker.progress .. ".part")
     os.remove(worker.result)
     os.remove(worker.result .. ".part")
-    self.worker = nil
+    self:_dropWorker(worker)
     UIManager:allowStandby()
     if full_free then
         self:_storageFull(item, full_free >= 0 and full_free or nil)
-    else
-        self:_save()
+        return "storage"
     end
-    self:_schedule()
+    self:_save()
 end
 
 return Queue

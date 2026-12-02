@@ -13,14 +13,20 @@ local ACTIVE = { queued = true, downloading = true, building = true }
 function Downloads:build()
     local app, m = self.app, self.m
     local queue = app.queue
+    -- Rows a day after they ended leave the list (queue.lua pruneEnded).
+    if queue:pruneEnded() > 0 then queue:_save() end
     local items = queue:list()
     local active, finished = {}, {}
     for _, job in ipairs(items) do
-        if ACTIVE[job.status] then active[#active + 1] = job else finished[#finished + 1] = job end
+        -- Chapters opened to read online are a cache the reader did not queue.
+        if job.temporary then
+            -- not listed
+        elseif ACTIVE[job.status] then active[#active + 1] = job else finished[#finished + 1] = job end
     end
     local paused = queue:isPaused()
     local y = self:topBar{ title = "Download queue",
-        subtitle = (#active > 0 and (#active .. " remaining") or "Nothing downloading") .. (paused and " · paused" or ""),
+        subtitle = (#active > 0 and (#active .. " remaining" .. (app:pref("finish_downloads_before_sleep") and " · closing the cover waits" or ""))
+            or "Nothing downloading") .. (paused and " · paused" or ""),
         back = function() app:pop() end,
         actions = {
             { icon = paused and "play" or "pause", cb = function()

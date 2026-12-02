@@ -14,10 +14,7 @@ function More:build()
     self:text("KomaHon", 0, S(66), m.w, { size = 16, bold = true, align = "center" })
     y = logo_h
     self:rect(0, y, m.w, 1, Kit.LIGHT)
-    local pending = 0
-    for _, job in ipairs(app.queue:list()) do
-        if job.status == "queued" or job.status == "downloading" or job.status == "building" then pending = pending + 1 end
-    end
+    local pending = app:queueLeft()
     local gone = app:goneCount()
     local rows = {
         -- Manga of sources that no longer exist: the way forward, while there are any.
@@ -26,7 +23,7 @@ function More:build()
           or false,
         { icon = "download", title = "Downloaded only", subtitle = "Filters all manga in your library",
           check = app:pref("downloaded_only"), cb = function() app:setPref("downloaded_only", not app:pref("downloaded_only")) end },
-        { icon = "incognito", title = "Incognito mode", subtitle = "Pauses reading history",
+        { icon = "incognito", title = "Incognito mode", subtitle = "No history, no search terms, logo as sleep screen",
           check = app:pref("incognito"), cb = function() app:setPref("incognito", not app:pref("incognito")) end },
         { divider = true },
         { icon = "queued", title = "Download queue", subtitle = pending > 0 and (pending .. " remaining") or nil,

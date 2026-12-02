@@ -62,6 +62,8 @@ local DEFAULT_PREFS = {
     open_next_at_end = "transition", -- transition (tap to continue) | always
     sleep_screen = "page",          -- page | logo | name | text (sleepscreen.lua)
     finish_downloads_before_sleep = true, -- a cover close waits for the queue (keepawake.lua)
+    parallel_downloads = 1,         -- chapters downloaded at once (1-3, Queue.MAX_PARALLEL)
+    show_in_kobo_library = false,   -- Kobo: downloads in "Manga" (Nickel lists them) or ".Manga" (hidden)
     wifi_after_sleep = true,        -- Wi-Fi back on after sleep when it was on (App:onDeviceResume)
 }
 
@@ -134,6 +136,7 @@ function App:init()
         settings = self.settings, library = self.library, sources = self.sources,
         root = function() return self:downloadDir() end,
         on_change = function(items) self:onQueueChange(items) end,
+        parallel = function() return self:pref("parallel_downloads") end,
     }
     self.queue.download.direct_hosts = self.direct_hosts
     -- The queue checkpoints on every downloaded page; route that through the
@@ -148,7 +151,14 @@ function App:init()
     self.queue.is_online = function() return self:isOnline() end
     self.queue.on_storage_full = function(free) self:onStorageFull(free) end
     KeepAwake.install(self)
+    -- Chapters opened to read online in an earlier session that never
+    -- finished: nobody waits for them now.
+    self.queue:dropStaleTemporary()
+    -- Downloads that moved between "Manga" and ".Manga" (setting "Show
+    -- downloads in the Kobo library") before the queue writes anything.
+    pcall(self.applyDownloadFolder, self)
     pcall(self.pruneStorage, self) -- after the queue: its manga are kept
+    pcall(self.mergeDuplicates, self)
     self.queue:start()
 end
 
@@ -168,13 +178,14 @@ function App:wantNetworkForQueue()
     self:online(function() self.queue:start() end)
 end
 
--- Queue work the reader asked for (preloads are a convenience and do not
--- count): chapters waiting or downloading. Returns their number.
+-- Queue work the reader asked for (preloads and chapters read online are a
+-- convenience and a cache, and do not count): chapters waiting or
+-- downloading. Returns their number.
 local ACTIVE = { queued = true, downloading = true, building = true }
 function App:queueLeft()
     local n = 0
     for _, item in ipairs(self.queue and self.queue.items or {}) do
-        if ACTIVE[item.status] and not item.preload then n = n + 1 end
+        if ACTIVE[item.status] and not item.preload and not item.temporary then n = n + 1 end
     end
     return n
 end
@@ -194,7 +205,11 @@ function App:queueStatus()
     if q:isPaused() then
         return q.storage_full and ("Paused: storage full · " .. left .. " left") or ("Downloads paused · " .. left .. " left")
     end
-    if q.worker then return "Downloading · " .. left .. " left" end
+    if q.worker then
+        local KeepAwake = package.loaded["mangalibrary.keepawake"]
+        local waiting = KeepAwake and KeepAwake.wait ~= nil
+        return "Downloading · " .. left .. " left" .. (waiting and " · sleeps when done" or "")
+    end
     if q.waiting_network or not self:isOnline() then return "Waiting for Wi-Fi · " .. left .. " left" end
     return left .. " waiting to download"
 end
@@ -221,7 +236,13 @@ function App:autoStartQueue(why)
     end
     local retried = 0
     for _, item in ipairs(q.items) do
-        if item.status == "failed" and not item.preload and (item.auto_retries or 0) < App.AUTO_RETRIES then
+        -- Only downloads the reader asked for, of chapters still unread: a
+        -- chapter opened to read online or preloaded once is not fetched
+        -- again later by itself.
+        local entry = item.manga and item.source_id and self.library[App.key(item.source_id, item.manga.id)]
+        local read = entry and entry.read and item.chapter and entry.read[tostring(item.chapter.id)]
+        if item.status == "failed" and not item.preload and not item.temporary and not read
+            and (item.auto_retries or 0) < App.AUTO_RETRIES then
             local err = tostring(item.error or "")
             for _, pattern in ipairs(App.TRANSIENT_FAILURES) do
                 if err:find(pattern, 1, true) then
@@ -705,17 +726,103 @@ function App:_flushSlice()
     end
 end
 
+-- Kobo: Nickel lists every folder of the storage in its library, so the
+-- manga folders ("Manga" on the device, "Manga" on the SD card) are shown
+-- there as books. A folder whose name starts with a dot is skipped by Nickel.
+-- The setting "Show downloads in the Kobo library" picks the name.
+local KOBO_FOLDER = "^(/mnt/onboard)/%.?Manga$"
+local KOBO_SD_FOLDER = "^(/mnt/sd)/%.?Manga$"
+
+--- The download folder as the setting "Show downloads in the Kobo library"
+-- wants it: "<root>/Manga" or "<root>/.Manga" (other folders stay as they are).
+function App.koboFolder(path, show)
+    if type(path) ~= "string" then return path end
+    local root = path:match(KOBO_FOLDER) or path:match(KOBO_SD_FOLDER)
+    if not root then return path end
+    return root .. (show and "/Manga" or "/.Manga")
+end
+
 function App:downloadDir()
     local configured = self.settings:readSetting("download_dir")
-    if configured then return configured end
-    if Device:isKobo() then return "/mnt/onboard/Manga" end
-    if Device:isKindle() then return "/mnt/us/manga" end
-    if Device:isPocketBook() then return "/mnt/ext1/Manga" end
-    if Device:isAndroid() then
+    local path
+    if configured then path = configured
+    elseif Device:isKobo() then path = "/mnt/onboard/Manga"
+    elseif Device:isKindle() then return "/mnt/us/manga"
+    elseif Device:isPocketBook() then return "/mnt/ext1/Manga"
+    elseif Device:isAndroid() then
         local ok, android = pcall(require, "android")
         if ok and android.getExternalStoragePath then return android.getExternalStoragePath() .. "/Manga" end
     end
-    return DataStorage:getFullDataDir() .. "/manga"
+    if path and Device:isKobo() then return App.koboFolder(path, self:pref("show_in_kobo_library") == true) end
+    return path or (DataStorage:getFullDataDir() .. "/manga")
+end
+
+local function swap_prefix(path, from, to)
+    if type(path) == "string" and path:sub(1, #from + 1) == from .. "/" then return to .. path:sub(#from + 1) end
+end
+
+--- The same download file under the other spelling of its Kobo folder
+-- ("Manga" or ".Manga"), or nil.
+function App.otherKoboPath(path)
+    if type(path) ~= "string" then return nil end
+    for _, root in ipairs({ "/mnt/onboard", "/mnt/sd" }) do
+        local shown, hidden = root .. "/Manga", root .. "/.Manga"
+        local p = swap_prefix(path, shown, hidden) or swap_prefix(path, hidden, shown)
+        if p then return p end
+    end
+end
+
+--- Move the downloads between "Manga" and ".Manga" when the setting changed
+-- (a rename in the same folder, so no copy and no extra space is needed),
+-- then point every stored path (library, queue) at the new place. Nothing
+-- happens while chapters download. Returns ok, error_text.
+function App:applyDownloadFolder()
+    if not Device:isKobo() then return true end
+    local configured = self.settings:readSetting("download_dir") or "/mnt/onboard/Manga"
+    local root = configured:match(KOBO_FOLDER) or configured:match(KOBO_SD_FOLDER)
+    if not root then return true end -- another folder: nothing to move
+    local show = self:pref("show_in_kobo_library") == true
+    local target = root .. (show and "/Manga" or "/.Manga")
+    local from = root .. (show and "/.Manga" or "/Manga")
+    local mode = lfs.attributes(from, "mode")
+    if mode == "directory" then
+        if self.queue and self.queue:running() > 0 then return false, "Downloads are running" end
+        local parent = target:match("^(.*)/[^/]+$")
+        if lfs.attributes(target, "mode") == "directory" then
+            -- Both exist (an earlier move stopped half way): move what is not there yet.
+            local failed = 0
+            for name in lfs.dir(from) do
+                if name ~= "." and name ~= ".." then
+                    if lfs.attributes(target .. "/" .. name, "mode") then failed = failed + 1
+                    elseif not os.rename(from .. "/" .. name, target .. "/" .. name) then failed = failed + 1 end
+                end
+            end
+            if failed > 0 then return false, failed .. " items could not be moved" end
+            os.remove(from)
+        else
+            if not lfs.attributes(parent, "mode") then return false, "Folder missing" end
+            local ok, err = os.rename(from, target)
+            if not ok then return false, tostring(err) end
+        end
+        logger.info("mangalibrary: downloads moved from", from, "to", target)
+    end
+    -- Stored paths: whatever still names the old spelling.
+    local changed = 0
+    for _, entry in pairs(self.library) do
+        local touched = false
+        for _, record in pairs(entry.downloads or {}) do
+            local p = type(record) == "table" and swap_prefix(record.path, from, target)
+            if p then record.path = p; touched = true end
+        end
+        if touched then self:save(entry); changed = changed + 1 end
+    end
+    local queue_changed = false
+    for _, item in ipairs(self.queue and self.queue.items or {}) do
+        local p = swap_prefix(item.path, from, target)
+        if p then item.path = p; queue_changed = true end
+    end
+    if queue_changed then self.queue:_save() end
+    return true
 end
 
 -- Sources ------------------------------------------------------------------
@@ -802,7 +909,7 @@ end
 
 local function count_keys(t)
     local n = 0
-    for _ in pairs(t or {}) do n = n + 1 end
+    for _, v in pairs(t or {}) do if v then n = n + 1 end end
     return n
 end
 
@@ -855,6 +962,221 @@ function App:goneCount()
     if self.gone_count and self.gone_gen == self.lib_gen then return self.gone_count end
     self.gone_count, self.gone_gen = #self:goneEntries(), self.lib_gen
     return self.gone_count
+end
+
+-- Manga kept twice ---------------------------------------------------------------
+-- The library can hold one manga twice: under a source KomaHon once had
+-- built in and under the extension that replaced it (the same Mihon source
+-- and url), as two id spellings of a removed source ("<slug>" and
+-- "/manga/<slug>", from a restore or a sync), or under a removed source and
+-- an installed one it was later added from again. Each such copy showed up
+-- in the library with its own read marks and downloads.
+
+--- Title as comparable text (letters and digits, lower case).
+function App.titleKey(title)
+    return (tostring(title or ""):lower():gsub("[^%w]", ""))
+end
+
+--- "<Mihon source id>|<url>": the manga as Mihon (backups, sync) knows it,
+-- or nil.
+function App:mihonKey(entry)
+    local source = type(entry.source) == "string" and entry.source or ""
+    local manga = entry.manga or {}
+    local sid = source:match("^suwayomi:(%-?%d+)$")
+    if sid then return sid .. "|" .. tostring(manga.id) end
+    local mihon = type(entry.mihon) == "table" and entry.mihon or nil
+    sid = source:match("^mihon:(%-?%d+)$") or (mihon and mihon.source_id ~= nil and tostring(mihon.source_id))
+    local url = mihon and mihon.url
+    if sid and sid:match("^%-?%d+$") and type(url) == "string" and url ~= "" then return sid .. "|" .. url end
+    return nil
+end
+
+local function chapter_numbers(entry)
+    local numbers = {}
+    for _, c in ipairs(entry.chapters or {}) do numbers[tostring(c.id)] = tonumber(c.number) end
+    for cid, record in pairs(entry.downloads or {}) do
+        if type(record) == "table" and tonumber(record.number) then
+            numbers[tostring(cid)] = numbers[tostring(cid)] or tonumber(record.number)
+        end
+    end
+    return numbers
+end
+
+--- Move what was read in `from` (read marks, pages, bookmarks, downloads,
+-- history, categories, trackers) to `into`, chapter by chapter: by id, else
+-- by chapter number. `from` leaves the library; its data stays in its file.
+-- Returns false (nothing done) when `into` has no chapter list to map onto.
+function App:mergeEntryInto(into, from)
+    local have, by_number = {}, {}
+    for _, c in ipairs(into.chapters or {}) do
+        local cid = tostring(c.id)
+        have[cid] = true
+        local n = tonumber(c.number)
+        if n and not by_number[n] then by_number[n] = cid end
+    end
+    if next(have) == nil and next(from.read or {}) ~= nil then return false end
+    local numbers = chapter_numbers(from)
+    local function new_id(cid)
+        cid = tostring(cid)
+        if have[cid] then return cid end
+        local n = numbers[cid]
+        return n and by_number[n] or nil
+    end
+    for _, field in ipairs({ "read", "bookmarks" }) do
+        if type(from[field]) == "table" then
+            into[field] = into[field] or {}
+            for cid, value in pairs(from[field]) do
+                local nid = value and new_id(cid)
+                if nid then into[field][nid] = true end
+            end
+        end
+    end
+    if type(from.last_page) == "table" then
+        into.last_page = into.last_page or {}
+        for cid, page in pairs(from.last_page) do
+            local nid = new_id(cid)
+            if nid and not (into.read and into.read[nid])
+                and (tonumber(page) or 0) > (tonumber(into.last_page[nid]) or 0) then
+                into.last_page[nid] = page
+            end
+        end
+    end
+    into.downloads = into.downloads or {}
+    for cid, record in pairs(from.downloads or {}) do
+        local nid = new_id(cid)
+        if nid and into.downloads[nid] == nil and type(record) == "table" then
+            into.downloads[nid] = record
+            from.downloads[cid] = nil
+        end
+    end
+    if from.history and (not into.history or (from.history.time or 0) > (into.history.time or 0)) then
+        local nid = new_id(from.history.chapter_id)
+        if nid then into.history = { chapter_id = nid, time = from.history.time, page = from.history.page } end
+    end
+    local cats = {}
+    for _, c in ipairs(into.categories or {}) do cats[c] = true end
+    for _, c in ipairs(from.categories or {}) do
+        if not cats[c] then
+            into.categories = into.categories or {}
+            into.categories[#into.categories + 1] = c
+            cats[c] = true
+        end
+    end
+    if type(from.trackers) == "table" then
+        into.trackers = into.trackers or {}
+        for name, link in pairs(from.trackers) do
+            if into.trackers[name] == nil then into.trackers[name] = link end
+        end
+    end
+    for _, field in ipairs({ "viewer", "reader_fit", "reader_rotate" }) do
+        if into[field] == nil then into[field] = from[field] end
+    end
+    if from.date_added and (not into.date_added or from.date_added < into.date_added) then
+        into.date_added = from.date_added
+    end
+    from.favorite = false
+    App.moved_entries[self:entryKey(from)] = self:entryKey(into)
+    if self._count_cache then self._count_cache[into] = nil end
+    self:save(from)
+    self:save(into)
+    return true
+end
+
+--- Find library manga kept twice and keep one: the copy whose source works,
+-- else the one with more read. Same manga means the same Mihon source and
+-- url, two spellings of one removed source's manga, or (only when exactly
+-- one of the copies has a source that works) the same title. Copies the
+-- reader kept on purpose (Migrate → Copy) are left alone. Returns the
+-- number of copies merged.
+function App:mergeDuplicates()
+    local list = {}
+    for key, entry in pairs(self.library) do
+        if entry.favorite and type(entry.manga) == "table" and not entry.keep_separate then
+            list[#list + 1] = { key = key, entry = entry }
+        end
+    end
+    table.sort(list, function(a, b) return a.key < b.key end)
+    local parent = {}
+    for i = 1, #list do parent[i] = i end
+    local function find(i)
+        while parent[i] ~= i do parent[i] = parent[parent[i]]; i = parent[i] end
+        return i
+    end
+    local function union(a, b)
+        a, b = find(a), find(b)
+        if a ~= b then parent[b] = a end
+    end
+    local seen = {}
+    local function join(i, id)
+        if not id then return end
+        if seen[id] then union(seen[id], i) else seen[id] = i end
+    end
+    for i, row in ipairs(list) do
+        local entry = row.entry
+        join(i, self:mihonKey(entry) and ("m\0" .. self:mihonKey(entry)))
+        if self:sourceGone(entry.source) then join(i, "g\0" .. entry.source .. "\0" .. self:goneMangaId(entry)) end
+    end
+    -- Same title: one copy that works, the others from missing sources.
+    local by_title = {}
+    for i, row in ipairs(list) do
+        local t = App.titleKey(row.entry.manga.title)
+        if #t >= 4 then
+            by_title[t] = by_title[t] or {}
+            table.insert(by_title[t], i)
+        end
+    end
+    for _, idx in pairs(by_title) do
+        if #idx > 1 then
+            local roots, working = {}, {}
+            for _, i in ipairs(idx) do
+                local r = find(i)
+                roots[r] = true
+                if self.sources[list[i].entry.source] then working[r] = true end
+            end
+            local nroots, nworking = 0, 0
+            for r in pairs(roots) do
+                nroots = nroots + 1
+                if working[r] then nworking = nworking + 1 end
+            end
+            if nroots > 1 and nworking == 1 then
+                local first
+                for r in pairs(roots) do
+                    if first then union(first, r) else first = r end
+                end
+            end
+        end
+    end
+    local groups = {}
+    for i in ipairs(list) do
+        local r = find(i)
+        groups[r] = groups[r] or {}
+        table.insert(groups[r], list[i])
+    end
+    local merged = 0
+    for _, group in pairs(groups) do
+        if #group > 1 then
+            table.sort(group, function(a, b)
+                local aw, bw = self.sources[a.entry.source] ~= nil, self.sources[b.entry.source] ~= nil
+                if aw ~= bw then return aw end
+                local ar, br = count_keys(a.entry.read), count_keys(b.entry.read)
+                if ar ~= br then return ar > br end
+                local ac = self:sourceGone(a.entry.source) and self:goneMangaId(a.entry) == tostring(a.entry.manga.id)
+                local bc = self:sourceGone(b.entry.source) and self:goneMangaId(b.entry) == tostring(b.entry.manga.id)
+                if ac ~= bc then return ac end
+                return a.key < b.key
+            end)
+            local keeper = group[1]
+            for i = 2, #group do
+                local other = group[i]
+                if self:mergeEntryInto(keeper.entry, other.entry) then
+                    merged = merged + 1
+                    logger.info("mangalibrary: one manga was in the library twice; kept", keeper.key, "and merged", other.key)
+                end
+            end
+        end
+    end
+    if merged > 0 then self.gone_count = nil end
+    return merged
 end
 
 App.GONE_TEXT = "Source not available"
@@ -957,6 +1279,74 @@ end
 function App:sourceProvider(source_id, entry)
     local fix = self:sourceFix(source_id, entry)
     return fix and fix.ext or nil
+end
+
+--- Extensions of the server that bring back sources of library manga (the
+-- ones "Install source" would install), without duplicates: a list of rows of
+-- app.extensions:list(). Empty without a server or a full extension list.
+function App:missingExtensions()
+    local list, seen, checked = {}, {}, {}
+    if not (self.extensions and self.extensions:hasFullList()) then return list end
+    for _, entry in pairs(self.library) do
+        local id = entry.favorite and entry.source
+        if type(id) == "string" and not self.sources[id] and not checked[id] then
+            checked[id] = true
+            local ok, fix = pcall(self.sourceFix, self, id, entry)
+            if ok and fix and fix.kind == "install" and fix.ext and not seen[fix.ext.id] then
+                seen[fix.ext.id] = true
+                list[#list + 1] = fix.ext
+            end
+        end
+    end
+    table.sort(list, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    return list
+end
+
+--- Install every extension of missingExtensions() on the server, one after
+-- the other. progress(done, total, name) before each; cb(err, installed,
+-- failed) at the end (failed: { "name: why" }). Manga of the sources work
+-- again as soon as the sources are loaded.
+function App:installMissingSources(progress, cb)
+    if self.getting_source then return cb("An extension is being installed already") end
+    local todo = self:missingExtensions()
+    if #todo == 0 then return cb(nil, 0, {}) end
+    self.getting_source = true
+    local failed, installed = {}, 0
+    local function step(i)
+        if i > #todo then
+            self.getting_source = nil
+            self.extensions:invalidate()
+            self.ui_gen = (self.ui_gen or 0) + 1
+            pcall(self.applyMissingAliases, self)
+            return cb(nil, installed, failed)
+        end
+        if progress then progress(i, #todo, todo[i].name) end
+        self.extensions:install(todo[i], function(err)
+            if err then failed[#failed + 1] = tostring(todo[i].name) .. ": " .. tostring(err):sub(1, 80)
+            else installed = installed + 1 end
+            step(i + 1)
+        end)
+    end
+    step(1)
+end
+
+-- Manga of a missing source whose extension is installed now: the source's
+-- old id becomes another name of the installed source (like "Install source").
+function App:applyMissingAliases()
+    local aliases = self.settings:readSetting("source_aliases") or {}
+    local changed = false
+    for _, entry in pairs(self.library) do
+        local id = entry.favorite and entry.source
+        if type(id) == "string" and not self.sources[id] and not aliases[id] then
+            local fix = self:sourceFix(id, entry)
+            if fix and fix.kind == "ready" and fix.target then aliases[id] = fix.target; changed = true end
+        end
+    end
+    if changed then
+        self.settings:saveSetting("source_aliases", aliases)
+        self:saveSettings()
+        self:applyAliases()
+    end
 end
 
 --- "Install source": bring a missing source back, on the server (Wi-Fi is
@@ -1255,13 +1645,39 @@ function App:sourceName(id, plain, entry)
             end
         end
         -- Else the server's extension list knows it by the id.
+        if not name then
+            local known = self.settings:readSetting("source_names")
+            name = type(known) == "table" and known[id] or nil
+        end
         local found = not name and self.extensions and self.extensions:nameForId(digits)
         if found then name = found.name end
-        name = name or ("Unknown source …" .. digits:sub(-4))
+        -- Nothing knows it: the end of the source's number tells them apart.
+        name = name or ("Source " .. digits:sub(-4))
     end
     name = name or tostring(id)
     if plain then return name end
     return name .. (self:sourceGone(id) and " (not available)" or " (not installed)")
+end
+
+--- Remember the names of library sources that are not installed, as the
+-- server's extension list gives them (setting source_names), so they show
+-- without the list too. Run after the list was read.
+function App:rememberSourceNames()
+    local known = self.settings:readSetting("source_names")
+    known = type(known) == "table" and known or {}
+    local changed = false
+    for _, entry in pairs(self.library) do
+        local id = entry.source
+        if type(id) == "string" and not self.sources[id] and not known[id] then
+            local digits = id:match("^%a+:(%-?%d+)$")
+            local found = digits and self.extensions:nameForId(digits)
+            if found and found.name then known[id] = found.name; changed = true end
+        end
+    end
+    if changed then
+        self.settings:saveSetting("source_names", known)
+        self:saveSettings()
+    end
 end
 
 -- Library ------------------------------------------------------------------
@@ -1323,7 +1739,17 @@ end
 
 function App:isDownloaded(entry, chapter_id)
     local record = entry.downloads and entry.downloads[tostring(chapter_id)]
-    return record and record.path and lfs.attributes(record.path, "mode") == "file" and record or nil
+    if not (record and record.path) then return nil end
+    if lfs.attributes(record.path, "mode") == "file" then return record end
+    -- Stored under the other spelling of the Kobo folder ("Manga", ".Manga"):
+    -- the file is found there and the path corrected.
+    local other = App.otherKoboPath(record.path)
+    if other and lfs.attributes(other, "mode") == "file" then
+        record.path = other
+        self:save(entry)
+        return record
+    end
+    return nil
 end
 -- Unread and read chapters of a manga. Counted once and kept until its
 -- chapter list, read marks or scanlator filter change: the library asks for
@@ -1632,6 +2058,29 @@ function App.sortChapters(chapters, desc)
         for _, row in ipairs(rows) do out[#out + 1] = row.c end
     end
     return out
+end
+
+--- Which of the new chapters `fresh` the automatic download queues: the
+-- unread ones after the last chapter read (by number), oldest first.
+-- A series read to its end gets nothing for a chapter list that was
+-- re-read with other ids, and an older chapter that turns up is not fetched.
+function App.newToDownload(entry, fresh)
+    local read, numbers = entry.read or {}, {}
+    for _, chapter in ipairs(entry.chapters or {}) do numbers[tostring(chapter.id)] = tonumber(chapter.number) end
+    local last
+    for id, done in pairs(read) do
+        local n = done and numbers[tostring(id)]
+        if n and (not last or n > last) then last = n end
+    end
+    local list = {}
+    for _, chapter in ipairs(App.sortChapters(fresh, false)) do
+        local n = tonumber(chapter.number)
+        local downloaded = (entry.downloads or {})[tostring(chapter.id)]
+        if not read[tostring(chapter.id)] and not downloaded and not (last and n and n <= last) then
+            list[#list + 1] = chapter
+        end
+    end
+    return list
 end
 
 function App:markRead(entry, ids, value, opts)
@@ -2839,7 +3288,7 @@ function App:updateLibrary(category, on_progress)
                 new_total = new_total + #fresh
                 if auto and #fresh > 0 then
                     local limit = self:pref("auto_download_limit")
-                    local list = App.sortChapters(fresh, false)
+                    local list = App.newToDownload(current, fresh)
                     for i = 1, math.min(#list, limit) do
                         self:enqueue(self.sources[current.source], current.manga, list[i])
                     end

@@ -1,4 +1,5 @@
 -- KomaHon's sleep and power-off screen (setting "Sleep screen"):
+-- In incognito mode "page" and "page_always" show the logo.
 --   page  in the reader, the page on screen stays with the sleep message
 --         (KOReader's "Leave screen as-is"); on a manga page, that manga's
 --         cover; on any other KomaHon screen (menus, lists), the logo
@@ -65,6 +66,8 @@ function Sleep.mode(app)
     if not active then return nil end
     local mode = app:pref("sleep_screen") or "page"
     if mode ~= "page" and mode ~= "page_always" then return mode end
+    -- Incognito mode: never a book page or cover on the sleep screen.
+    if app:pref("incognito") then return "logo" end
     if mode == "page" and Sleep.isNsfw(app, entry) then return "logo" end
     if where == "reader" then return "page" end
     if where == "manga" then

@@ -101,7 +101,7 @@ check(found and found.name == "MangaDex" and found.lang == "es", "a numeric sour
 check(Ext:nameForId(WEEB_ID).name == "Weeb Central", "single-language extension too")
 check(Ext:nameForId("7537715367149829912") == nil, "an id no extension gives: unknown")
 check(app:sourceName("suwayomi:" .. DEX_ES) == "MangaDex (not installed)", "sourceName uses it")
-check(app:sourceName("suwayomi:7537715367149829912", true) == "Unknown source …9912", "no raw id on screen")
+check(app:sourceName("suwayomi:7537715367149829912", true) == "Source 9912", "no raw id on screen")
 
 -- ===================================================== a Suwayomi source not installed
 local function add(source, id, title, chapters, extra)
@@ -221,7 +221,7 @@ local unknown = add("suwayomi:7537715367149829912", "/x", "Nameless", { { id = "
 confirms = {}
 app:openChapter(unknown, unknown.chapters[1])
 c = confirms[#confirms]
-check(c and c.text:find("Source not available: Unknown source", 1, true) and c.ok == "Migrate",
+check(c and c.text:find("Source not available: Source 9912", 1, true) and c.ok == "Migrate",
     "unknown numeric id: a name and Migrate (nothing to install), not the raw id")
 confirms = {}
 app:downloadChapters(unknown, unknown.chapters)
