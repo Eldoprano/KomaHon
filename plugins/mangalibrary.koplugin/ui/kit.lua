@@ -337,10 +337,23 @@ function Kit.Screen:topBar(opts)
     local actions_w = #actions * (m.icon + m.pad * 1.6)
     local tw = m.w - x - actions_w - m.pad
     local color = opts.selection and Kit.WHITE or Kit.BLACK
+    -- Root screens opened with `queue_status_line` (the library, App:showTab)
+    -- show the download queue under their title while it has work; a tap
+    -- opens the queue.
+    local status_cb
+    if not opts.subtitle and not opts.selection and not opts.back and self.queue_status_line
+        and self.app and self.app.queueStatus then
+        local ok, text = pcall(self.app.queueStatus, self.app)
+        if ok and text then
+            opts.subtitle = text
+            status_cb = function() self.app:open("downloads") end
+        end
+    end
     if opts.subtitle then
         local dy = math.floor((h - S(50)) / 2)
         self:text(opts.title, x, dy + S(6), tw, { size = 19, bold = true, color = color })
         self:text(opts.subtitle, x, dy + S(29), tw, { size = 12, color = opts.selection and Kit.WHITE or Kit.DARK })
+        if status_cb then self:hit(x, 0, tw, h, status_cb) end
     else
         self:text(opts.title, x, 0, tw, { size = 20, bold = true, h = h, color = color })
     end

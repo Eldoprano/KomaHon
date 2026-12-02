@@ -29,6 +29,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `configimport.lua`, `tokenfile.lua` | Settings import from a link/file, token files. A settings file at the top of the Kobo is offered when KomaHon opens; its `backup` names a Mihon backup restored with it. |
 | `logreport.lua` | *Send logs*: crash.log tail, secret redaction (reuses `configimport.lua`'s export), device facts, upload; the server (komahon-backend) returns a `KH-XXXX` code. `revision.txt` is filled by `git archive` (export-subst) and `tools/package_manga.py`. |
 | `sleepscreen.lua` | The "Sleep screen" setting: wraps KOReader's `Screensaver:setup` while KomaHon is in use (page, logo, name, text; NSFW manga never stay on screen). Images in `assets/`, built by `tools/make_sleep_assets.py`. |
+| `keepawake.lua` | The "Finish downloads before sleeping" setting: wraps KOReader's sleep cover handlers so a cover close waits (online, queue busy, at most 30 min); the power button, the Sleep gesture and auto-suspend are not touched. |
 | `buildconfig.lua` | Build settings: the servers KomaHon uses out of the box (`suwayomi_url`, the KomaHon server; `log_url`; `login_url`). These public names are in git on purpose. For a build with other servers, put your values in the untracked `buildconfig.local.lua`, which wins. |
 | `trackers/` | AniList, MAL, Kitsu, MangaUpdates, Shikimori, Bangumi; `trackers/init.lua` is the registry. `trackers/relay.lua` is the phone login (QR code) client for komahon-backend's login relay (`login_url` in `buildconfig.local.lua`); see TRACKING.md. |
 

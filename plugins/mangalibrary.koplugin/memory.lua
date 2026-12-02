@@ -178,16 +178,29 @@ end
 
 Memory.isMemoryError = fork_failed_for_memory
 
--- A line every few minutes while `active()` says the plugin is in use.
+-- A line every few minutes while `active()` says the plugin is in use. The
+-- timer stops when it is not (an idle KOReader schedules nothing of ours, so
+-- it can stay in standby); Memory.wakePeriodic() starts it again.
 function Memory.startPeriodic(active)
-    if Memory.periodic then return end
+    if Memory.periodic then return Memory.wakePeriodic() end
     local UIManager = require("ui/uimanager")
+    Memory.periodic_active = active
     Memory.periodic = function()
-        local ok, on = pcall(active)
-        if ok and on then Memory.log("periodic") end
+        Memory.periodic_scheduled = false
+        local ok, on = pcall(Memory.periodic_active)
+        if not (ok and on) then return end
+        Memory.log("periodic")
+        Memory.periodic_scheduled = true
         UIManager:scheduleIn(Memory.PERIODIC_SECONDS, Memory.periodic)
     end
-    UIManager:scheduleIn(Memory.PERIODIC_SECONDS, Memory.periodic)
+    Memory.wakePeriodic()
+end
+
+-- The plugin is in use again (a screen shown, a chapter or a download started).
+function Memory.wakePeriodic()
+    if not Memory.periodic or Memory.periodic_scheduled then return end
+    Memory.periodic_scheduled = true
+    require("ui/uimanager"):scheduleIn(Memory.PERIODIC_SECONDS, Memory.periodic)
 end
 
 return Memory

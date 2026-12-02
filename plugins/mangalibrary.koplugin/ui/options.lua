@@ -394,6 +394,10 @@ KINDS.download_options = function(self, app)
             set = function(v) app:setPref("download_ahead", v) end, options = {
                 { value = 0, label = "Off" }, { value = 2, label = "2 chapters" }, { value = 3, label = "3 chapters" },
                 { value = 5, label = "5 chapters" }, { value = 10, label = "10 chapters" } } }),
+        toggle(app, "finish_downloads_before_sleep", "Finish downloads before sleeping",
+            "Closing the cover waits until the downloads are done (at most 30 min, only online). The power button sleeps at once"),
+        toggle(app, "wifi_after_sleep", "Turn Wi-Fi back on after sleep",
+            "When it was on before the Kobo slept while KomaHon was in use"),
     }
 end
 

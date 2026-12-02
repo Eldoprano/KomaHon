@@ -24,6 +24,7 @@ local DirectHosts = dofile(HERE .. "directhosts.lua")
 local Stream = dofile(HERE .. "stream.lua")
 local Queue = dofile(HERE .. "queue.lua")
 local Extensions = dofile(HERE .. "extensions.lua")
+local KeepAwake = dofile(HERE .. "keepawake.lua")
 
 local App = {}
 App.__index = App
@@ -60,6 +61,8 @@ local DEFAULT_PREFS = {
     show_nsfw = false,
     open_next_at_end = "transition", -- transition (tap to continue) | always
     sleep_screen = "page",          -- page | logo | name | text (sleepscreen.lua)
+    finish_downloads_before_sleep = true, -- a cover close waits for the queue (keepawake.lua)
+    wifi_after_sleep = true,        -- Wi-Fi back on after sleep when it was on (App:onDeviceResume)
 }
 
 local function now() return os.time() end
@@ -144,6 +147,7 @@ function App:init()
     self.queue.on_entry = function(entry) self:save(entry) end
     self.queue.is_online = function() return self:isOnline() end
     self.queue.on_storage_full = function(free) self:onStorageFull(free) end
+    KeepAwake.install(self)
     pcall(self.pruneStorage, self) -- after the queue: its manga are kept
     self.queue:start()
 end
@@ -162,6 +166,116 @@ end
 function App:wantNetworkForQueue()
     if self:isOnline() then return self.queue:start() end
     self:online(function() self.queue:start() end)
+end
+
+-- Queue work the reader asked for (preloads are a convenience and do not
+-- count): chapters waiting or downloading. Returns their number.
+local ACTIVE = { queued = true, downloading = true, building = true }
+function App:queueLeft()
+    local n = 0
+    for _, item in ipairs(self.queue and self.queue.items or {}) do
+        if ACTIVE[item.status] and not item.preload then n = n + 1 end
+    end
+    return n
+end
+
+-- Downloads are running or about to (not paused). keepawake.lua waits for these.
+function App:queueBusy()
+    local q = self.queue
+    if not q or q:isPaused() then return false end
+    return self:queueLeft() > 0
+end
+
+-- One line for the library: nil when the queue has nothing for the reader.
+function App:queueStatus()
+    local q = self.queue
+    local left = self:queueLeft()
+    if not q or left == 0 then return nil end
+    if q:isPaused() then
+        return q.storage_full and ("Paused: storage full · " .. left .. " left") or ("Downloads paused · " .. left .. " left")
+    end
+    if q.worker then return "Downloading · " .. left .. " left" end
+    if q.waiting_network or not self:isOnline() then return "Waiting for Wi-Fi · " .. left .. " left" end
+    return left .. " waiting to download"
+end
+
+-- Failed for reasons that pass (no memory for the worker, the network
+-- dropped, KOReader restarted): tried again when the app opens.
+App.TRANSIENT_FAILURES = { "Could not start download worker", "HTTPS connection or timeout failed",
+    "Worker stopped without a result", "Background task ended without a result", "Timed out after" }
+App.AUTO_RETRIES = 2
+
+-- Start unfinished downloads by themselves (app opened, Wi-Fi connected,
+-- woke up): only when online, never asking for Wi-Fi. A queue paused by the
+-- reader stays paused; one paused because the storage was full goes on once
+-- there is room again.
+function App:autoStartQueue(why)
+    local q = self.queue
+    if not q or not self:isOnline() then return false end
+    if q:isPaused() then
+        local free = q.storage_full and q:freeSpace()
+        local Download = dofile(HERE .. "download.lua")
+        if not (free and free >= Download.RESERVE_BYTES * 2) then return false end
+        logger.info("mangalibrary: storage has room again; resuming downloads (" .. tostring(why) .. ")")
+        q:resume()
+    end
+    local retried = 0
+    for _, item in ipairs(q.items) do
+        if item.status == "failed" and not item.preload and (item.auto_retries or 0) < App.AUTO_RETRIES then
+            local err = tostring(item.error or "")
+            for _, pattern in ipairs(App.TRANSIENT_FAILURES) do
+                if err:find(pattern, 1, true) then
+                    item.auto_retries = (item.auto_retries or 0) + 1
+                    q:retry(item.id)
+                    retried = retried + 1
+                    break
+                end
+            end
+        end
+    end
+    if self:queueLeft() == 0 and retried == 0 then return false end
+    logger.info("mangalibrary: starting downloads (" .. tostring(why) .. "): " .. self:queueLeft() .. " left"
+        .. (retried > 0 and (", " .. retried .. " failed tried again") or ""))
+    q:start()
+    return true
+end
+
+-- Wi-Fi went off for sleep (KOReader turns it off before suspending; the
+-- reader did not). Remembered so it comes back on after waking up.
+function App:onNetworkDisconnecting()
+    self.wifi_slept = Device.screen_saver_mode and true or false
+end
+
+-- Woke up: Wi-Fi back on when it was on before sleep and KomaHon is in use,
+-- the way KOReader's own "Restore Wi-Fi connection on resume" does it (which
+-- does it already when it is set). Then unfinished downloads go on.
+function App:onDeviceResume()
+    local restore = self.wifi_slept and self:pref("wifi_after_sleep") ~= false
+    self.wifi_slept = false
+    if restore and not self:isOnline() and self:inUse() then
+        local own = G_reader_settings and G_reader_settings:isTrue("auto_restore_wifi") and NetworkMgr.wifi_was_on
+        local ok, can = pcall(function() return Device:hasWifiRestore() end)
+        if ok and can and not own and not NetworkMgr.pending_connectivity_check and NetworkMgr.restoreWifiAsync then
+            logger.info("mangalibrary: Wi-Fi was on before sleep; turning it back on")
+            pcall(NetworkMgr.restoreWifiAsync, NetworkMgr)
+            pcall(NetworkMgr.scheduleConnectivityCheck, NetworkMgr)
+        end
+    end
+    self:autoStartQueue("resume")
+end
+
+function App:onNetworkConnected()
+    local fn = self.after_connect
+    self.after_connect = nil
+    self:autoStartQueue("Wi-Fi connected")
+    if fn then pcall(fn) end
+end
+
+-- A KomaHon screen is up or a chapter opened from it is being read.
+function App:inUse()
+    if self.reading then return true end
+    local top = self:top()
+    return top ~= nil and not top.closed
 end
 
 -- Enqueue without ever raising into a tap handler (queue full, bad data).
@@ -1959,11 +2073,55 @@ function App:job(fn, on_done, on_error, opts)
 end
 
 -- Run network work after making sure Wi-Fi is up: at once when it is,
--- otherwise KOReader asks (or turns it on, as set there) and runs `fn` once
--- connected.
-function App:online(fn)
+-- otherwise Wi-Fi is turned on (asked first unless KOReader is set to "turn
+-- on" or `opts.asked`: the caller asked already) and `fn` runs once connected.
+--
+-- KOReader's own way for plugins (NetworkMgr:runWhenConnected) connects
+-- non-interactively: when the scan finds no network it can join by itself it
+-- only says "Connection failed" and turns Wi-Fi off again, without the list
+-- of networks. That is what readers saw after waking the Kobo. The user
+-- asked for this, so it connects like KOReader's own Wi-Fi menu entry
+-- (interactive): the network list comes up when no known network answers.
+App.WIFI_OFF_TEXT = "Wi-Fi is off. Turn it on in KOReader's top menu (Network) or leave the app."
+function App:online(fn, opts)
     if self:isOnline() then return fn() end
-    NetworkMgr:runWhenConnected(fn)
+    local action = G_reader_settings and G_reader_settings:readSetting("wifi_enable_action")
+    local ok, toggle = pcall(function() return Device:hasWifiToggle() end)
+    -- Platforms where KOReader does not run Wi-Fi itself (Android...), or
+    -- "ignore": KOReader's own way.
+    if not (ok and toggle) or action == "ignore" or not NetworkMgr.enableWifi then
+        return NetworkMgr:runWhenConnected(fn)
+    end
+    -- KOReader is already connecting (restore after wake-up): run when done.
+    if NetworkMgr.pending_connection or NetworkMgr.pending_connectivity_check then
+        self.after_connect = fn
+        return self:toast("Connecting to Wi-Fi…")
+    end
+    local function connect() self:connectWifi(fn) end
+    if action == "turn_on" or (opts and opts.asked) then return connect() end
+    self:confirm("Do you want to turn on Wi-Fi?", "Turn on", connect)
+end
+
+function App:connectWifi(fn)
+    local done = function()
+        if self.after_connect == fn then self.after_connect = nil end
+        fn()
+    end
+    local ok, on = pcall(NetworkMgr.isWifiOn, NetworkMgr)
+    if ok and on then
+        -- On but without an address: KOReader's choice of Connect / Turn off.
+        return NetworkMgr:promptWifi(done, false, true)
+    end
+    local info = InfoMessage:new{ text = "Turning on Wi-Fi…" }
+    UIManager:show(info)
+    UIManager:forceRePaint()
+    local status_ok, status = pcall(NetworkMgr.enableWifi, NetworkMgr, done, true)
+    UIManager:close(info)
+    if not status_ok then logger.warn("mangalibrary: turning on Wi-Fi failed:", status) end
+    if not status_ok or status == false then
+        logger.warn("mangalibrary: Wi-Fi did not come up")
+        self:message(App.WIFI_OFF_TEXT)
+    end
 end
 
 -- Send logs -----------------------------------------------------------------------
@@ -2774,9 +2932,26 @@ function App:onQueueChange(items)
         self.queue_notify_scheduled = true
         UIManager:scheduleIn(1.5, function()
             self.queue_notify_scheduled = false
-            self:notifyTop("queue")
+            self:notifyTop(self:queueStatusChanged() and "queue_status" or "queue")
         end)
     end
+    Memory.wakePeriodic()
+end
+
+-- The library shows App:queueStatus() and ignores "queue" (per page)
+-- notices. It is told ("queue_status") when the line starts, stops or says
+-- something else, and when only the number changed at most once a minute.
+App.STATUS_EVERY = 60
+function App:queueStatusChanged()
+    local text = self:queueStatus()
+    local last = self.shown_queue_status
+    if text == last then return false end
+    local kind = function(t) return t and t:gsub("%d+", "#") end
+    if kind(text) == kind(last) and os.time() - (self.shown_queue_status_at or 0) < App.STATUS_EVERY then
+        return false
+    end
+    self.shown_queue_status, self.shown_queue_status_at = text, os.time()
+    return true
 end
 
 function App:notifyTop(reason)
@@ -2957,7 +3132,7 @@ function App:openChapter(entry, chapter)
     -- that waits for a connection.
     if not self:isOnline() then
         return self:confirm("No internet.\nThis chapter is not downloaded.", "Connect", function()
-            self:online(function() self:openChapter(entry, chapter) end)
+            self:online(function() self:openChapter(entry, chapter) end, { asked = true })
         end)
     end
     -- Read online: a temporary download that opens once its first pages are in.
@@ -3005,6 +3180,7 @@ function App:_show(screen)
         end
     end
     screen.built_fresh, screen.kept_gen = nil, nil
+    Memory.wakePeriodic()
     self.nav_count = (self.nav_count or 0) + 1
     UIManager:show(screen, (self.nav_count % App.FLASH_EVERY == 0) and "flashui" or "ui")
     if screen.onShown then screen:onShown() end
@@ -3053,7 +3229,8 @@ function App:showTab(id, opts)
     local module = ({ library = "library", updates = "updates", history = "history",
         browse = "browse", more = "more" })[id] or "library"
     local Screen = dofile(HERE .. "ui/" .. module .. ".lua")
-    local screen = Screen:new{ app = self, opts = opts }
+    -- The library's title bar also shows the download queue (Kit topBar).
+    local screen = Screen:new{ app = self, opts = opts, queue_status_line = module == "library" }
     self.stack[1] = screen
     self.current_tab = id
     self:_show(screen)
@@ -3073,11 +3250,13 @@ function App:home()
         local top = self:top()
         UIManager:close(top)
         self:_show(top)
+        self:autoStartQueue("app opened")
         return
     end
     self:showTab("library")
     if self:offerSettingsFile() then return end
     UIManager:scheduleIn(1, function() self:autoSync("open") end)
+    self:autoStartQueue("app opened")
 end
 
 --- A settings file copied to the device (configimport.lua CI.DEFAULT_PATHS:

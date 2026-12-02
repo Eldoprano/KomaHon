@@ -107,6 +107,9 @@ function Queue.new(options)
         http_factory = options.http_factory or HTTP.new,
         items = options.settings:readSetting("download_queue") or {},
         paused = options.settings:readSetting("download_paused") or false,
+        -- Why it is paused ("storage": it stopped itself), kept over restarts.
+        storage_full = options.settings:readSetting("download_paused") and
+            options.settings:readSetting("download_paused_reason") == "storage" or nil,
         sequence = options.settings:readSetting("download_queue_sequence") or 0,
         worker = nil, tick_scheduled = false, started = false,
     }, Queue)
@@ -294,7 +297,9 @@ end
 -- its verified page files.
 function Queue:pause()
     self.paused = true
+    self.storage_full = nil
     self.settings:saveSetting("download_paused", true)
+    self.settings:saveSetting("download_paused_reason", "user")
     if self.worker then
         local item = self.worker.item
         if item.status == "downloading" or item.status == "building" then
@@ -317,6 +322,7 @@ function Queue:_storageFull(item, free)
     self.storage_full = true
     self.paused = true
     self.settings:saveSetting("download_paused", true)
+    self.settings:saveSetting("download_paused_reason", "storage")
     self:_save()
     if self.on_storage_full then self.on_storage_full(free, item) end
 end
@@ -332,6 +338,7 @@ function Queue:resume()
     self.storage_full = nil
     self.paused = false
     self.settings:saveSetting("download_paused", false)
+    self.settings:delSetting("download_paused_reason")
     self:_save()
     self:_schedule()
 end
