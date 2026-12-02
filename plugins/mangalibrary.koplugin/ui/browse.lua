@@ -266,10 +266,11 @@ function Browse:onTabReselect() self:globalSearch() end
 
 function Browse:globalSearch()
     local app = self.app
-    app:input("Global search", app.settings:readSetting("last_global_query") or "", function(text)
+    app:input("Global search", not app:pref("incognito") and app.settings:readSetting("last_global_query") or "", function(text)
         text = text:match("^%s*(.-)%s*$")
         if text == "" then return end
-        app.settings:saveSetting("last_global_query", text)
+        -- Incognito mode keeps no search terms.
+        if not app:pref("incognito") then app.settings:saveSetting("last_global_query", text) end
         app:open("globalsearch", { query = text })
     end, { hint = "Search all sources" })
 end
@@ -334,6 +335,15 @@ function Browse:extensionRows()
         rows[#rows + 1] = { title = "Load the extension list", icon = "refresh",
             subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (turns Wi-Fi on if needed)",
             cb = function() self:loadExtensions() end }
+    end
+    -- Library manga whose source is not installed, and the server has its extension.
+    local missing = (not searching and app.missingExtensions) and app:missingExtensions() or {}
+    if #missing > 0 then
+        rows[#rows + 1] = { header = "Missing for your library (" .. #missing .. ")" }
+        rows[#rows + 1] = { title = #missing == 1 and "1 extension" or (#missing .. " extensions"),
+            subtitle = "Sources of manga in your library", icon = "extension",
+            button = { label = "Install all", style = "filled", cb = function() self:installMissing(#missing) end },
+            cb = function() self:installMissing(#missing) end }
     end
     if #updates > 0 then
         rows[#rows + 1] = { header = "Updates pending (" .. #updates .. ")" }
@@ -454,6 +464,27 @@ function Browse:install(ext)
             self.status = nil
             if err then app:message("Could not " .. (ext.installed and "update " or "install ") .. ext.name .. ":\n" .. tostring(err)) end
             if not self.closed then self:refresh() end
+        end)
+    end)
+end
+-- "Install all": the extensions library manga are missing, one after the
+-- other on the server, with the progress in the top bar.
+function Browse:installMissing(count)
+    local app = self.app
+    app:confirm("Install " .. count .. (count == 1 and " extension" or " extensions") ..
+        " on the server for the manga in your library?", "Install all", function()
+        app:online(function()
+            app:installMissingSources(function(i, total, name)
+                self.status = "Installing " .. i .. "/" .. total .. ": " .. tostring(name)
+                if not self.closed then self:refresh() end
+            end, function(err, installed, failed)
+                self.status = nil
+                if err then app:message("Could not install:\n" .. tostring(err))
+                elseif #failed > 0 then
+                    app:message(installed .. " installed.\n\nCould not install:\n" .. table.concat(failed, "\n"))
+                else app:toast(installed .. (installed == 1 and " extension installed" or " extensions installed")) end
+                if not self.closed then self:refresh() end
+            end)
         end)
     end)
 end

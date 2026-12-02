@@ -16,7 +16,7 @@ local Suwayomi = dofile(HERE .. "suwayomi.lua")
 
 local Extensions = {}
 Extensions.__index = Extensions
-Extensions.CHECK_INTERVAL = 12 * 3600
+Extensions.CHECK_INTERVAL = 3600 -- the list is read when Browse opens, at most this often
 
 function Extensions.new(app)
     return setmetatable({ app = app }, Extensions)
@@ -171,6 +171,7 @@ function Extensions:storeSuwayomiExtensions(list)
     settings(self):saveSetting("suwayomi_extensions", slim)
     write_cache(self, list)
     self._names = nil
+    if self.app.rememberSourceNames then pcall(self.app.rememberSourceNames, self.app) end
 end
 
 function Extensions:suwayomiExtensions()

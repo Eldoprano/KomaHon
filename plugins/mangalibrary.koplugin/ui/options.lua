@@ -385,7 +385,7 @@ KINDS.update_sources = function(self, app)
 end
 
 KINDS.download_options = function(self, app)
-    return "Download options", {
+    local rows = {
         toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
         choice(self, app, { title = "Keep read chapters", get = function() return app:pref("keep_read_chapters") end,
             set = function(v) app:setPref("keep_read_chapters", v) end, options = {
@@ -403,7 +403,29 @@ KINDS.download_options = function(self, app)
             "Closing the cover waits until the downloads are done (at most 30 min, only online). The power button sleeps at once"),
         toggle(app, "wifi_after_sleep", "Turn Wi-Fi back on after sleep",
             "When it was on before the Kobo slept while KomaHon was in use"),
+        choice(self, app, { title = "Parallel downloads", get = function() return app:pref("parallel_downloads") end,
+            set = function(v) app:setPref("parallel_downloads", v) end, options = {
+                { value = 1, label = "1 chapter at a time" },
+                { value = 2, label = "2 chapters at a time", sub = "More at once loads the shared server" },
+                { value = 3, label = "3 chapters at a time", sub = "More at once loads the shared server" } } }),
     }
+    if require("device"):isKobo() then rows[#rows + 1] = {
+            title = "Show downloads in the Kobo library",
+            subtitle = app:pref("show_in_kobo_library") and "On: Kobo lists them as books"
+                or "Off: stored in the hidden folder .Manga",
+            check = function() return app:pref("show_in_kobo_library") and true or false end,
+            cb = function()
+                local want = not app:pref("show_in_kobo_library")
+                app:setPref("show_in_kobo_library", want)
+                local ok, err = app:applyDownloadFolder()
+                if not ok then
+                    app:setPref("show_in_kobo_library", not want)
+                    app:message("Could not move the downloads:\n" .. tostring(err))
+                end
+                self:refresh()
+            end }
+    end
+    return "Download options", rows
 end
 
 -- Where extensions come from: the Mihon repos of the Suwayomi server (Mihon
@@ -493,7 +515,7 @@ KINDS.repos = function(self, app)
     end
     rows[#rows + 1] = header("About")
     rows[#rows + 1] = { title = "Mihon repos list APK extensions", subtitle = "The Suwayomi server runs them and keeps them up to date" }
-    rows[#rows + 1] = { title = "The list is read again every 12 h when Browse opens", subtitle = "Only when Wi-Fi is already on" }
+    rows[#rows + 1] = { title = "Extension list", subtitle = "Refreshed when you open Browse, at most once an hour and only when Wi-Fi is on" }
     return "Extension repos", rows
 end
 
@@ -611,6 +633,7 @@ KINDS.storage = function(self, app)
     local volumes = Storage.volumes()
     local here = Storage.volumeOf(volumes, current)
     local function set_folder(path)
+        path = app.koboFolder(path, app:pref("show_in_kobo_library") == true)
         if path == current then return end
         app.settings:saveSetting("download_dir", path); app:saveSettings()
         app:message("New downloads go to " .. path .. ".\nChapters already downloaded stay where they are and still open.")
