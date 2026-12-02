@@ -413,11 +413,7 @@ function MangaScreen:buildHeader(y)
     if desc and desc ~= "" then
         local dh = S(58)
         self:textbox(desc, m.pad, by, m.w - 2 * m.pad, dh, { size = 13, color = Kit.DARK, line_height = 0.1 })
-        self:hit(0, by, m.w, dh, function()
-            UIManager:show(TextViewer:new{ title = manga.title or "", text = desc ..
-                (manga.genres and #manga.genres > 0 and ("\n\n" .. table.concat(manga.genres, " · ")) or "") ..
-                (manga.url and ("\n\n" .. manga.url) or "") })
-        end)
+        self:hit(0, by, m.w, dh, function() self:showDescription(desc) end)
         by = by + dh + S(2)
     end
     if manga.genres and #manga.genres > 0 then
@@ -426,6 +422,19 @@ function MangaScreen:buildHeader(y)
     end
     self:rect(0, by + S(2), m.w, 1, Kit.LIGHT)
     return by + S(6) - y
+end
+
+-- The whole description: only a Close button under it (no Find or jump
+-- buttons of KOReader's text viewer).
+function MangaScreen:showDescription(desc)
+    local manga = self.entry.manga
+    local viewer
+    viewer = TextViewer:new{ title = manga.title or "", text = desc ..
+        (manga.genres and #manga.genres > 0 and ("\n\n" .. table.concat(manga.genres, " · ")) or "") ..
+        (manga.url and ("\n\n" .. manga.url) or ""),
+        buttons_table = { { { text = "Close", callback = function() viewer:onClose() end } } } }
+    UIManager:show(viewer)
+    return viewer
 end
 
 function MangaScreen:trackingLabel()

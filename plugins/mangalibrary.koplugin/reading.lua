@@ -3,6 +3,7 @@
 -- chapter transition, and come back to the manga page when the reader closes.
 local Event = require("ui/event")
 local lfs = require("libs/libkoreader-lfs")
+local InfoMessage = require("ui/widget/infomessage")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
 
@@ -156,14 +157,25 @@ function Reading.applyRotation(app, ui, entry)
     return ok
 end
 
+-- KOReader warns for 5 s when continuous view starts with a whole-page zoom.
+-- The zoom is set to page width first, so its note never shows; Vertical
+-- with Fit page gets KomaHon's own note once, which stays until tapped.
+Reading.SCROLL_FIT_HINT = "Vertical scrolling works best with Fit width (in the reader menu).\n\n" ..
+    "With Fit page, a page can shift a little when you turn it."
 function Reading.applyMode(app, ui, entry)
     local mode = (entry and entry.viewer) or app:pref("reader_mode")
     local ok, err = pcall(function()
         if mode == "webtoon" or mode == "vertical" then
+            local fit = (mode == "webtoon" or Reading.fit(app, entry) == "width") and "pagewidth" or "page"
             if ui.view and ui.view.page_scroll ~= true then
+                ui.zooming:onSetZoomMode("pagewidth")
                 ui:handleEvent(Event:new("SetScrollMode", true))
+                if fit == "page" and not app:pref("scroll_fit_hint_seen") then
+                    app:setPref("scroll_fit_hint_seen", true)
+                    UIManager:show(InfoMessage:new{ text = Reading.SCROLL_FIT_HINT })
+                end
             end
-            if mode == "webtoon" then ui.zooming:onSetZoomMode("pagewidth") end
+            ui.zooming:onSetZoomMode(fit)
         else
             if ui.view and ui.view.page_scroll then ui:handleEvent(Event:new("SetScrollMode", false)) end
             ui.zooming:onSetZoomMode(Reading.fit(app, entry) == "width" and "pagewidth" or "page")

@@ -2157,20 +2157,40 @@ function App:online(fn, opts)
     self:confirm("Do you want to turn on Wi-Fi?", "Turn on", connect)
 end
 
+-- Known networks first, KomaHon's own network list after (wifi.lua). Only
+-- with KOReader's wpa_supplicant backend (Kobo and the like); elsewhere
+-- KOReader's own way.
 function App:connectWifi(fn)
     local done = function()
         if self.after_connect == fn then self.after_connect = nil end
         fn()
     end
+    local Wifi = self.wifi or dofile(HERE .. "wifi.lua")
+    local ours = NetworkMgr.wpa_supplicant ~= nil
     local ok, on = pcall(NetworkMgr.isWifiOn, NetworkMgr)
     if ok and on then
-        -- On but without an address: KOReader's choice of Connect / Turn off.
-        return NetworkMgr:promptWifi(done, false, true)
+        -- On but without an address: look for a network now.
+        if not ours then return NetworkMgr:promptWifi(done, false, true) end
+        local connected_cb = function() NetworkMgr:scheduleConnectivityCheck(done) end
+        local rok, result = pcall(Wifi.reconnect, self, NetworkMgr, connected_cb, true)
+        if not rok then logger.warn("mangalibrary: Wi-Fi:", result) end
+        if not rok or result == false then self:message("Could not connect to Wi-Fi.") end
+        return
     end
     local info = InfoMessage:new{ text = "Turning on Wi-Fi…" }
     UIManager:show(info)
     UIManager:forceRePaint()
+    -- KOReader turns Wi-Fi on and then asks reconnectOrShowNetworkMenu to
+    -- find a network: KomaHon's way for this one call.
+    local own = rawget(NetworkMgr, "reconnectOrShowNetworkMenu")
+    if ours then
+        NetworkMgr.reconnectOrShowNetworkMenu = function(nm, cb, interactive)
+            UIManager:close(info)
+            return Wifi.reconnect(self, nm, cb, interactive)
+        end
+    end
     local status_ok, status = pcall(NetworkMgr.enableWifi, NetworkMgr, done, true)
+    if ours then NetworkMgr.reconnectOrShowNetworkMenu = own end
     UIManager:close(info)
     if not status_ok then logger.warn("mangalibrary: turning on Wi-Fi failed:", status) end
     if not status_ok or status == false then
