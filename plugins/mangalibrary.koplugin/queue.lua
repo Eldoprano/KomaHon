@@ -306,7 +306,30 @@ function Queue:pause()
     self:_save()
     self:_schedule()
 end
+-- The storage is full: the chapter goes back to the waiting ones (its
+-- verified pages stay on disk) and the queue pauses until the reader
+-- resumes it. on_storage_full(free) is told once per stop.
+function Queue:_storageFull(item, free)
+    if item then
+        item.status, item.error = "queued", nil
+        item.message = "Paused: storage is full"
+    end
+    self.storage_full = true
+    self.paused = true
+    self.settings:saveSetting("download_paused", true)
+    self:_save()
+    if self.on_storage_full then self.on_storage_full(free, item) end
+end
+
+-- Free bytes where downloads go (nil: unknown).
+function Queue:freeSpace()
+    local ok, root = pcall(self.root)
+    if not ok or type(root) ~= "string" then return nil end
+    return self.download.free_space and self.download.free_space(root) or Download.free_space(root)
+end
+
 function Queue:resume()
+    self.storage_full = nil
     self.paused = false
     self.settings:saveSetting("download_paused", false)
     self:_save()
@@ -424,6 +447,13 @@ function Queue:_next()
                 item.message = item.error
                 self:_save()
             else
+                -- No worker (a copy of the whole process) for a chapter
+                -- that could not be saved anyway.
+                local free = self:freeSpace()
+                if free and free < Download.RESERVE_BYTES then
+                    self:_storageFull(item, free)
+                    return
+                end
                 self:_spawn(item, source)
                 return
             end
@@ -450,7 +480,11 @@ function Queue:_spawn(item, source)
             local pages = source:pages(http, item.chapter)
             return download.run(http, item.source_id, item.manga, item.chapter, pages, root,
                 function(done, total, message)
-                    atomic(progress_path, tostring(done) .. "\t" .. tostring(total) .. "\n" .. compact(message))
+                    -- Progress is only shown: a full storage must not stop
+                    -- the chapter here (download.run checks for room itself).
+                    if not pcall(atomic, progress_path, tostring(done) .. "\t" .. tostring(total) .. "\n" .. compact(message)) then
+                        os.remove(progress_path .. ".part")
+                    end
                     return true
                 end)
         end)
@@ -515,6 +549,7 @@ function Queue:_poll()
         return self:_schedule()
     end
     local result = read_file(worker.result)
+    local full_free
     if item.status == "downloading" then
         if result and result:sub(1, 3) == "OK\n" then
             local path = result:sub(4)
@@ -543,8 +578,16 @@ function Queue:_poll()
                 item.message = item.error
             end
         else
-            item.status, item.error = "failed", compact(result and result:sub(5) or "Worker stopped without a result")
-            item.message = item.error
+            local why = result and result:sub(5) or "Worker stopped without a result"
+            local free = self:freeSpace()
+            -- (Without room the worker may not even get its result out.)
+            if Download.isStorageFull(why) or (free and free < Download.RESERVE_BYTES) then
+                full_free = free or -1
+                require("logger").warn("mangalibrary: storage full:", compact(why))
+            else
+                item.status, item.error = "failed", compact(why)
+                item.message = item.error
+            end
         end
     end
     os.remove(worker.progress)
@@ -553,7 +596,11 @@ function Queue:_poll()
     os.remove(worker.result .. ".part")
     self.worker = nil
     UIManager:allowStandby()
-    self:_save()
+    if full_free then
+        self:_storageFull(item, full_free >= 0 and full_free or nil)
+    else
+        self:_save()
+    end
     self:_schedule()
 end
 

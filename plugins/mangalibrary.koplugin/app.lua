@@ -142,6 +142,7 @@ function App:init()
     end
     self.queue.on_entry = function(entry) self:save(entry) end
     self.queue.is_online = function() return self:isOnline() end
+    self.queue.on_storage_full = function(free) self:onStorageFull(free) end
     pcall(self.pruneStorage, self) -- after the queue: its manga are kept
     self.queue:start()
 end
@@ -1435,6 +1436,145 @@ function App:_nextTrackerUpdate()
             return
         end
     end
+end
+
+-- The download queue stopped because the storage is full. One message (not
+-- one per chapter), with the way to the cleanup page; a chapter that was
+-- waiting to be opened is given up.
+function App:onStorageFull(free)
+    local p = self.pending_open
+    if p then
+        self.pending_open = nil
+        if p.dialog then pcall(p.dialog.dismiss, p.dialog) end
+    end
+    if self.storage_full_dialog then return end
+    local Download = dofile(HERE .. "download.lua")
+    local text = Download.fullMessage(free) .. "\n\nDownloads are paused. Chapters already downloaded are untouched; " ..
+        "the stopped one goes on where it was once you free up space and resume the download queue."
+    if self.reading then
+        -- Not over the reader: say where the cleanup page is.
+        return self:message(text .. "\n\nMore → Data and storage → Clean up storage.")
+    end
+    logger.warn("mangalibrary: message:", (text:gsub("\n+", " / ")))
+    self.recent_messages = self.recent_messages or {}
+    table.insert(self.recent_messages, { time = os.time(), text = text:sub(1, 300) })
+    if #self.recent_messages > 20 then table.remove(self.recent_messages, 1) end
+    local dialog
+    dialog = ConfirmBox:new{ text = text, ok_text = "Free up space", cancel_text = "Close",
+        ok_callback = function()
+            if self.storage_full_dialog == dialog then self.storage_full_dialog = nil end
+            self:open("options", { kind = "cleanup" })
+        end,
+        cancel_callback = function()
+            if self.storage_full_dialog == dialog then self.storage_full_dialog = nil end
+        end }
+    self.storage_full_dialog = dialog
+    UIManager:show(dialog)
+    self:notifyTop("queue")
+end
+
+-- Size on disk and number of a manga's downloaded chapters (files that are
+-- gone are not counted). Reads each file's size: call it on demand, not
+-- while drawing.
+function App:downloadUsage(entry)
+    local bytes, count = 0, 0
+    for _, record in pairs(entry.downloads or {}) do
+        local size = type(record) == "table" and record.path and lfs.attributes(record.path, "size")
+        if size then bytes, count = bytes + size, count + 1 end
+    end
+    return bytes, count
+end
+
+-- The downloads of a manga that are read (not bookmarked, not the open
+-- chapter): { ids, bytes }.
+function App:readDownloads(entry)
+    local ids, bytes = {}, 0
+    local read, marks = entry.read or {}, entry.bookmarks or {}
+    local open = self.reading and self.reading.path
+    for id, record in pairs(entry.downloads or {}) do
+        id = tostring(id)
+        if read[id] and not marks[id] and type(record) == "table" and record.path and record.path ~= open then
+            local size = lfs.attributes(record.path, "size")
+            if size then
+                ids[#ids + 1] = id
+                bytes = bytes + size
+            end
+        end
+    end
+    return ids, bytes
+end
+
+-- Every download of a manga, except the chapter open in the reader.
+-- drop_queued: also its chapters waiting in the download queue (and their
+-- saved pages), which would only bring files back.
+function App:deleteAllDownloads(entry, drop_queued)
+    local open = self.reading and self.reading.path
+    local ids = {}
+    for id, record in pairs(entry.downloads or {}) do
+        if not (type(record) == "table" and record.path and record.path == open) then ids[#ids + 1] = id end
+    end
+    if drop_queued then pcall(self.dropQueued, self, entry) end
+    return self:deleteDownloads(entry, ids, true)
+end
+
+function App:dropQueued(entry)
+    local queue = self.queue
+    if not queue then return 0 end
+    local Download = dofile(HERE .. "download.lua")
+    local root = self:downloadDir():gsub("/+$", "")
+    local dropped = 0
+    for i = #queue.items, 1, -1 do
+        local item = queue.items[i]
+        if item.status ~= "done" and item.source_id == entry.source and item.manga
+            and tostring(item.manga.id) == tostring(entry.manga.id) then
+            if item.status == "queued" or item.status == "downloading" then queue:cancel(item.id) end
+            table.remove(queue.items, i)
+            dropped = dropped + 1
+            local ok, _, _, working = pcall(Download.paths, root, item.source_id, item.manga, item.chapter)
+            if ok and working and lfs.attributes(working, "mode") == "directory" then
+                for f in lfs.dir(working) do
+                    if f ~= "." and f ~= ".." then os.remove(working .. "/" .. f) end
+                end
+                lfs.rmdir(working)
+                lfs.rmdir((working:match("^(.*)/[^/]+$")))
+            end
+        end
+    end
+    if dropped > 0 then queue:_save() end
+    return dropped
+end
+
+-- Remove manga from the library, asking whether their downloads go too.
+-- on_done() runs after a choice that changed something.
+function App:askRemoveFromLibrary(entries, on_done)
+    local bytes, count = 0, 0
+    for _, entry in ipairs(entries) do
+        local b, n = self:downloadUsage(entry)
+        bytes, count = bytes + b, count + n
+    end
+    local Storage = dofile(HERE .. "storage.lua")
+    local what = #entries == 1 and ("\"" .. tostring(entries[1].manga and entries[1].manga.title or "") .. "\"")
+        or (#entries .. " manga")
+    local function remove(delete)
+        local deleted = 0
+        for _, entry in ipairs(entries) do
+            if delete then deleted = deleted + self:deleteAllDownloads(entry, true) end
+            self:setFavorite(entry, false)
+        end
+        if delete and deleted > 0 then
+            self:toast(deleted .. " downloaded chapter" .. (deleted == 1 and "" or "s") .. " deleted")
+        end
+        if on_done then on_done() end
+    end
+    if count == 0 then
+        return self:confirm("Remove " .. what .. " from the library?", "Remove", function() remove(false) end)
+    end
+    return self:menu("Remove " .. what .. " from the library?\n" .. count .. " downloaded chapter" ..
+        (count == 1 and "" or "s") .. ", " .. Storage.size(bytes) .. ".", {
+        { text = "Remove and delete downloads", callback = function() remove(true) end },
+        { text = "Remove, keep downloads", callback = function() remove(false) end },
+        { text = "Cancel" },
+    })
 end
 
 function App:deleteDownloads(entry, ids, quiet)

@@ -16,8 +16,45 @@ local Download = {
     -- for every chapter of the next hours.
     DIRECT_TIMEOUT = 20,
     direct_hosts = nil,
+    -- Room always left on the storage (settings, KOReader's own files). A
+    -- download stops before it would take the last of it.
+    RESERVE_BYTES = 50 * 1024 * 1024,
 }
 local function hash(value) return string.format("%08x", Zip.crc32(value)) end
+
+-- Free bytes on the storage holding path, or nil when that is unknown
+-- (unknown never stops a download).
+local storage_module
+function Download.free_space(path)
+    if storage_module == nil then
+        local ok, Storage = pcall(dofile, module_dir .. "storage.lua")
+        storage_module = ok and type(Storage) == "table" and Storage or false
+    end
+    if not storage_module then return nil end
+    local got, space = pcall(storage_module.space, path)
+    return got and space and tonumber(space.free) or nil
+end
+
+-- Errors that mean the storage is full: the system's own (ENOSPC, errno 28)
+-- and the one raised below.
+Download.STORAGE_FULL = "Storage is full"
+function Download.isStorageFull(err)
+    local text = tostring(err or ""):lower()
+    return text:find("storage is full", 1, true) ~= nil or text:find("no space left", 1, true) ~= nil
+        or text:find("enospc", 1, true) ~= nil or text:find("disk full", 1, true) ~= nil
+end
+function Download.fullMessage(free)
+    if not free then return Download.STORAGE_FULL end
+    return string.format("%s (%d MB free)", Download.STORAGE_FULL, math.floor(free / 1024 ^ 2))
+end
+-- Raises the "storage is full" error when less than `need` bytes beyond the
+-- reserve are free.
+local function ensure_room(root, need)
+    local free = Download.free_space(root)
+    if free and free < Download.RESERVE_BYTES + (need or 0) then
+        error(Download.fullMessage(free), 0)
+    end
+end
 local function component(title, identity)
     local slug = tostring(title or "Untitled"):gsub("[^%w%-_ ]", "_"):gsub(" +", " "):sub(1, 64)
     slug = slug:gsub("^ +", ""):gsub(" +$", "")
@@ -131,7 +168,27 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
     assert(#pages <= Download.MAX_PAGES, "Chapter exceeds the 1000-page limit")
     local final, _, working = Download.paths(root, source_id, manga, chapter)
     if lfs.attributes(final, "mode") == "file" then return final end
-    mkdirs(working)
+    ensure_room(final:match("^(.*)/[^/]+$"))
+    local made, mkdir_err = pcall(mkdirs, working)
+    if not made then
+        if Download.isStorageFull(mkdir_err) then error(Download.fullMessage(Download.free_space(working)), 0) end
+        error(mkdir_err, 0)
+    end
+    -- What a full storage leaves behind is cleared at once: unfinished files
+    -- (.part) and a page without its checkpoint. Verified pages stay, so the
+    -- chapter resumes once there is room again.
+    local function storage_full(err, page_path)
+        if page_path then
+            os.remove(page_path .. ".part")
+            os.remove(page_path .. ".ok.part")
+            if not read_small(page_path .. ".ok") then os.remove(page_path) end
+        end
+        os.remove(final .. ".part")
+        local free = Download.free_space(working)
+        if Download.isStorageFull(err) or (free and free < Download.RESERVE_BYTES) then
+            error(Download.fullMessage(free), 0)
+        end
+    end
     local entries, total_bytes = {}, 0
     -- Pages come in order, except that reading online can ask for a page
     -- further on (Stream writes its number to .want): that page comes next,
@@ -172,6 +229,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         end
         if not valid then
             guard()
+            ensure_room(working)
             signal(progress_cb, done_count, #pages, "Downloading page " .. i)
             os.remove(path .. ".ok")
             os.remove(path .. ".part")
@@ -232,7 +290,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
                 atomic_text(path .. ".ok", identity .. "\n" .. size .. "\n" .. string.format("%.0f", crc) .. "\n")
             end)
             if not ok then
-                os.remove(path .. ".part")
+                storage_full(err, path)
                 error("Page " .. i .. ": " .. tostring(err) .. "; completed pages are saved", 0)
             end
         end
@@ -245,6 +303,8 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         done[i], done_count, cursor = true, done_count + 1, i + 1
         signal(progress_cb, done_count, #pages, valid and "Resumed verified page" or "Page saved")
     end
+    -- The archive is a second copy of the pages until they are removed.
+    ensure_room(working, total_bytes)
     local ok, err = pcall(function()
         Zip.write(final .. ".part", entries, function(done, total)
             signal(progress_cb, done, total, "Creating CBZ")
@@ -252,7 +312,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         assert(os.rename(final .. ".part", final))
     end)
     if not ok then
-        os.remove(final .. ".part")
+        storage_full(err)
         error(tostring(err) .. "; completed pages are saved", 0)
     end
     -- Keep checkpoints through cancellation/errors; remove only after publication.

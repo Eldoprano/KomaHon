@@ -39,6 +39,22 @@ function Storage.candidates()
     return {}
 end
 
+-- statvfs() straight from libc: no `df` process (util.diskUsage forks one
+-- through a shell, too much for every page of a download on a 256 MB Kobo).
+local statvfs_buf
+local function statvfs(path)
+    local ok, total, free = pcall(function()
+        local ffi = require("ffi")
+        require("ffi/posix_h")
+        statvfs_buf = statvfs_buf or ffi.new("struct statvfs")
+        if ffi.C.statvfs(path, statvfs_buf) ~= 0 then return nil end
+        local unit = tonumber(statvfs_buf.f_frsize)
+        if not unit or unit <= 0 then unit = tonumber(statvfs_buf.f_bsize) end
+        return tonumber(statvfs_buf.f_blocks) * unit, tonumber(statvfs_buf.f_bavail) * unit
+    end)
+    if ok and total and total > 0 then return total, free end
+end
+
 -- { total = bytes, free = bytes } for the volume holding path, or nil.
 function Storage.space(path)
     if type(path) ~= "string" then return nil end
@@ -47,6 +63,8 @@ function Storage.space(path)
         path = path:match("^(.*)/[^/]*$") or ""
     end
     if path == "" then path = "/" end
+    local total, free = statvfs(path)
+    if total then return { total = total, free = free or 0 } end
     local d = util.diskUsage(path)
     if not d or not d.total or d.total <= 0 then return nil end
     return { total = d.total, free = d.available or 0 }

@@ -359,8 +359,31 @@ end
 
 function Library:removeSelected()
     local entries = self:selectedEntries()
-    self.app:confirm("Remove " .. #entries .. " manga from the library?\nDownloaded files are kept.", "Remove", function()
-        for _, entry in ipairs(entries) do self.app:setFavorite(entry, false) end
+    if #entries == 0 then return end
+    self.app:askRemoveFromLibrary(entries, function()
+        self.selected = {}
+        self:refresh()
+    end)
+end
+
+-- "Delete downloads" of the selected manga, after saying how many and how
+-- much space that frees.
+function Library:deleteSelectedDownloads()
+    local app = self.app
+    local entries = self:selectedEntries()
+    local bytes, count, with = 0, 0, 0
+    for _, entry in ipairs(entries) do
+        local b, n = app:downloadUsage(entry)
+        bytes, count = bytes + b, count + n
+        if n > 0 then with = with + 1 end
+    end
+    if count == 0 then return app:toast("No downloaded chapters in the selection") end
+    local Storage = dofile(app.HERE .. "storage.lua")
+    app:confirm("Delete " .. count .. " downloaded chapter" .. (count == 1 and "" or "s") .. " of " .. with ..
+        " manga?\nThis frees " .. Storage.size(bytes) .. ". The manga stay in the library.", "Delete", function()
+        local deleted = 0
+        for _, entry in ipairs(entries) do deleted = deleted + app:deleteAllDownloads(entry) end
+        app:toast(deleted .. " downloaded chapter" .. (deleted == 1 and "" or "s") .. " deleted")
         self.selected = {}
         self:refresh()
     end)
@@ -385,15 +408,7 @@ function Library:selectionMenu()
             self:refresh()
         end },
         { text = "Mark as unread", callback = function() self:markSelected(false) end },
-        { text = "Delete downloads", callback = function()
-            for _, entry in ipairs(self:selectedEntries()) do
-                local ids = {}
-                for id in pairs(entry.downloads or {}) do ids[#ids + 1] = id end
-                app:deleteDownloads(entry, ids, true)
-            end
-            self.selected = {}
-            self:refresh()
-        end },
+        { text = "Delete downloads", callback = function() self:deleteSelectedDownloads() end },
     })
 end
 

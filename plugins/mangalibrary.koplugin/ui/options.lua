@@ -627,6 +627,149 @@ KINDS.storage = function(self, app)
     return "Downloads and storage", rows
 end
 
+-- Clean up storage: downloaded manga by size, with "Delete read chapters".
+-- Sizes are read a few files at a time between repaints (FAT is slow), and
+-- per manga only { key, bytes, count } is kept, on this screen.
+Options.SCAN_FILES = 60 -- chapter files measured per slice
+
+local function start_scan(app)
+    local scan = { keys = {}, i = 1, list = {}, bytes = 0, count = 0 }
+    for key, entry in pairs(app.library) do
+        if type(entry.downloads) == "table" and next(entry.downloads) then scan.keys[#scan.keys + 1] = key end
+    end
+    return scan
+end
+
+local function sort_scan(scan)
+    table.sort(scan.list, function(a, b)
+        if a.bytes ~= b.bytes then return a.bytes > b.bytes end
+        return a.key < b.key
+    end)
+end
+
+-- One slice; true once every manga is measured.
+local function scan_step(app, scan, budget)
+    local files = 0
+    while scan.i <= #scan.keys do
+        local key = scan.keys[scan.i]
+        scan.i = scan.i + 1
+        local entry = app.library[key]
+        if entry then
+            local bytes, count = app:downloadUsage(entry)
+            files = files + count
+            if count > 0 then
+                scan.list[#scan.list + 1] = { key = key, bytes = bytes, count = count }
+                scan.bytes, scan.count = scan.bytes + bytes, scan.count + count
+            end
+        end
+        if files >= budget and scan.i <= #scan.keys then return false end
+    end
+    scan.keys = nil
+    sort_scan(scan)
+    scan.done = true
+    return true
+end
+
+function Options:runScan()
+    local scan = self.scan
+    if self.closed or not scan or scan.done then return end
+    if scan_step(self.app, scan, self.SCAN_FILES or Options.SCAN_FILES) then
+        if not self.closed then self:refresh() end
+    else
+        require("ui/uimanager"):scheduleIn(0.01, function() if self.scan == scan then self:runScan() end end)
+    end
+end
+
+-- A manga's downloads changed: measure it again (only it).
+function Options:rescanEntry(key)
+    local scan = self.scan
+    if not (scan and scan.done) then self.scan = nil; return end
+    for i, item in ipairs(scan.list) do
+        if item.key == key then
+            scan.bytes, scan.count = scan.bytes - item.bytes, scan.count - item.count
+            table.remove(scan.list, i)
+            break
+        end
+    end
+    local entry = self.app.library[key]
+    if entry then
+        local bytes, count = self.app:downloadUsage(entry)
+        if count > 0 then
+            scan.list[#scan.list + 1] = { key = key, bytes = bytes, count = count }
+            scan.bytes, scan.count = scan.bytes + bytes, scan.count + count
+            sort_scan(scan)
+        end
+    end
+end
+
+local function chapters_text(n) return n .. " chapter" .. (n == 1 and "" or "s") end
+
+KINDS.cleanup = function(self, app)
+    if not self.scan then
+        self.scan = start_scan(app)
+        require("ui/uimanager"):nextTick(function() self:runScan() end)
+    end
+    local scan = self.scan
+    local queue = app.queue
+    local rows = {
+        { title = "Used by downloads", icon = "download", subtitle = scan.done
+            and (Storage.size(scan.bytes) .. " · " .. chapters_text(scan.count) .. " of " .. #scan.list .. " manga")
+            or ("Measuring… " .. math.min(scan.i - 1, #scan.keys) .. " of " .. #scan.keys .. " manga") },
+        { title = "Free space", icon = "storage", subtitle = Storage.freeText(Storage.space(app:downloadDir())) },
+    }
+    if queue and queue.storage_full and queue:isPaused() then
+        rows[#rows + 1] = action("Resume downloads", "Paused because the storage was full", function()
+            queue:resume()
+            app:toast("Downloads resumed")
+        end, "play")
+    end
+    rows[#rows + 1] = action("Delete read chapters", "Downloads of read chapters in every manga (not bookmarked ones)", function()
+        local plan, bytes, count = {}, 0, 0
+        for _, entry in pairs(app.library) do
+            if type(entry.downloads) == "table" and next(entry.downloads) and entry.read and next(entry.read) then
+                local ids, b = app:readDownloads(entry)
+                if #ids > 0 then
+                    plan[#plan + 1] = { entry = entry, ids = ids }
+                    bytes, count = bytes + b, count + #ids
+                end
+            end
+        end
+        if count == 0 then return app:toast("No downloaded chapters are read") end
+        app:confirm("Delete " .. count .. " read chapter" .. (count == 1 and "" or "s") .. " of " .. #plan ..
+            " manga?\nThis frees " .. Storage.size(bytes) .. ".", "Delete", function()
+            local deleted = 0
+            for _, p in ipairs(plan) do deleted = deleted + app:deleteDownloads(p.entry, p.ids, true) end
+            plan = nil
+            app:toast(chapters_text(deleted) .. " deleted")
+            self.scan = nil
+            if not self.closed then self:refresh() end
+        end)
+    end, "delete")
+    if not scan.done then return "Clean up storage", rows end
+    rows[#rows + 1] = header(#scan.list > 0 and "Downloaded manga, largest first" or "No downloaded chapters")
+    for _, item in ipairs(scan.list) do
+        local key = item.key
+        local entry = app.library[key]
+        if entry then
+            local title = tostring(entry.manga and entry.manga.title or key)
+            rows[#rows + 1] = { title = title, icon = "delete",
+                subtitle = Storage.size(item.bytes) .. " · " .. chapters_text(item.count) ..
+                    (entry.favorite and "" or " · not in library"),
+                cb = function()
+                    app:confirm("Delete " .. item.count .. " downloaded chapter" .. (item.count == 1 and "" or "s") ..
+                        " of \"" .. title .. "\"?\nThis frees " .. Storage.size(item.bytes) .. "." ..
+                        (entry.favorite and " The manga stays in the library." or ""), "Delete", function()
+                        local deleted = app:deleteAllDownloads(entry)
+                        app:toast(chapters_text(deleted) .. " deleted")
+                        self:rescanEntry(key)
+                        if not self.closed then self:refresh() end
+                    end)
+                end }
+        end
+    end
+    return "Clean up storage", rows
+end
+
 KINDS.data = function(self, app)
     local sync_cfg = app.settings:readSetting("syncyomi") or {}
     local last = app.settings:readSetting("last_sync")
@@ -654,6 +797,7 @@ KINDS.data = function(self, app)
         header("Storage"),
         page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
             "storage", "folder"),
+        page(app, "Clean up storage", "Downloaded manga by size · delete read chapters", "cleanup", "delete"),
         action("Clear cover cache", nil, function()
             app:confirm("Delete cached cover images? Library covers download again when shown.", "Clear", function()
                 local lfs = require("libs/libkoreader-lfs")

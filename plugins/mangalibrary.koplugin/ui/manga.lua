@@ -621,9 +621,8 @@ end
 function MangaScreen:toggleFavorite()
     local app, entry = self.app, self.entry
     if entry.favorite then
-        app:confirm("Remove \"" .. (entry.manga.title or "") .. "\" from the library?\nDownloads are kept.", "Remove", function()
-            app:setFavorite(entry, false)
-            self:refresh()
+        app:askRemoveFromLibrary({ entry }, function()
+            if not self.closed then self:refresh() end
         end)
     else
         app:setFavorite(entry, true)
