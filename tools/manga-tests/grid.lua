@@ -122,6 +122,10 @@ do
     assert(not cache:wants(item), "failed URL must not be retried at once")
     -- Online again (failure window over): the real cover replaces it.
     cache.failed = {}
+    -- A real failure is also remembered across restarts, with a longer wait.
+    cache.fail_log = nil
+    assert(not cache:wants(item), "a failure that counts waits for its backoff")
+    for _, rec in pairs(cache:_log()) do rec.t = os.time() - 7 * 3600 end
     online = true
     assert(cache:wants(item))
     assert(cache:start({ item }))

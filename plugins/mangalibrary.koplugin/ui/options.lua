@@ -81,7 +81,12 @@ KINDS.library_display = function(self, app)
     local get_sort = function() return app:pref("library_sort") end
     local set_sort = function(v)
         if app:pref("library_sort") == v then app:setPref("library_sort_desc", not app:pref("library_sort_desc"))
-        else app:setPref("library_sort", v) end
+        else
+            -- A new sort starts in its natural direction: the biggest, newest
+            -- or most recently read first; only the alphabet runs upwards.
+            app.prefs.library_sort_desc = (v ~= "alpha")
+            app:setPref("library_sort", v)
+        end
     end
     local SORTS = { { "alpha", "Alphabetically" }, { "last_read", "Last read" }, { "last_update", "Last update check" },
         { "unread", "Unread count" }, { "total", "Total chapters" }, { "latest", "Latest chapter" }, { "added", "Date added" } }
@@ -815,6 +820,9 @@ KINDS.data = function(self, app)
                 for f in lfs.dir(dir) do
                     if f:match("^[0-9a-f]+%.%a+$") then os.remove(dir .. "/" .. f); n = n + 1 end
                 end
+                os.remove(dir .. "/fail-log.json")
+                app.covers.fail_log, app.covers.failed = nil, {}
+                app.cover_repair_tried = nil
                 app:toast(n .. " file(s) removed")
             end)
         end, "delete"),

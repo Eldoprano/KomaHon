@@ -23,6 +23,8 @@ local json = require("dkjson")
 local Manga = dofile(root .. "/plugins/mangalibrary.koplugin/main.lua")
 local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function() end } } }
 local app = plugin.app
+-- The server's extension list is known and has nothing for these: Migrate is the way.
+app.extensions.hasFullList = function() return true end
 app.covers.start = function() end
 app.queue._schedule = function() end
 app.downloadDir = function() return TMP .. "/downloads" end
@@ -158,9 +160,11 @@ tap(ms, "Migrate")
 check(app:top().name == "mangalibrary_globalsearch" or app:top().name == "mangalibrary_migrate", "Migrate opens the migrate flow")
 while app:top() ~= ms do app:pop() end
 app:pop()
--- A Suwayomi manga has no such banner.
+-- A Suwayomi manga whose source the server does not run.
+app.extensions.hasFullList = nil -- the list is not known again
 app:open("manga", { entry = app.library[SUWA .. ":" .. live.manga.id] })
-check(not find(app:top(), "Source not available"), "no banner on a Suwayomi manga")
+check(find(app:top(), "Source not available") and find(app:top(), "Migrate") and not find(app:top(), "Install source"),
+    "a Suwayomi source nothing can install: Migrate, no install offer")
 app:pop()
 
 -- A downloaded chapter still opens (offline): the reader gets its file.

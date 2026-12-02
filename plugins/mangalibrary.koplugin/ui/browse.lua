@@ -549,9 +549,9 @@ function Browse:migrateRows()
             subtitle = app.sources[id] and "Installed" or (app:sourceGone(id) and app.GONE_TEXT or "Not installed"),
             cb = function() app:open("migrate", { source_id = id }) end }
         if fix then
-            row.subtitle = (app:sourceGone(id) and app.GONE_TEXT or "Not installed")
+            row.subtitle = "Source not installed"
                 .. (fix.ext and (" · the server has " .. fix.ext.name) or "")
-            row.button = { label = "Get source", style = "filled", cb = function()
+            row.button = { label = "Install source", style = "filled", cb = function()
                 app:offerGetSource(self:firstEntry(id), function() if not self.closed then self:refresh() end end,
                     function() if not self.closed then self:refresh() end end)
             end }

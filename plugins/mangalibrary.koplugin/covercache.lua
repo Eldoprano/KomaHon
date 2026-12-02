@@ -35,6 +35,10 @@ Cache.REQUEST_SECONDS = 40     -- one cover request (the transport's default is 
 Cache.DIRECT_SECONDS = 20      -- one try at the cover on the source's own site
 Cache.NO_DIRECT_SECONDS = 24 * 3600 -- a server without cover addresses is asked again after this
 Cache.FAIL_SECONDS = 30 * 60   -- don't retry a failed cover for this long
+-- A cover that really failed (not the network) is tried again after these
+-- waits, across restarts; after the last one the cover is given up until its
+-- address changes or the cover cache is cleared.
+Cache.RETRY_WAITS = { 6 * 3600, 24 * 3600, 72 * 3600 }
 Cache.THUMB_W = 360            -- width of thumbnails made from chapter pages
 Cache.KEEP_W = 450             -- library covers wider than this are shrunk (grid cards are ~230 px)
 Cache.KEEP_SHRINK_BYTES = 80 * 1024
@@ -163,14 +167,17 @@ local function image_type(path)
     file:seek("end", -math.min(size, 16))
     local tail = file:read("*a") or ""
     file:close()
-    if head:sub(1, 3) == "\255\216\255" and tail:sub(-2) == "\255\217" then return "jpg" end
-    if head:sub(1, 8) == "\137PNG\013\010\026\010"
-        and tail:sub(-12) == "\000\000\000\000IEND\174\066\096\130" then return "png" end
+    -- Complete, but sites pad files: a JPEG may have zero bytes after its
+    -- end marker, a PNG or WebP a few bytes after theirs. Only a file cut
+    -- short fails.
+    local trimmed = tail:gsub("[%z%s]+$", "")
+    if head:sub(1, 3) == "\255\216\255" and trimmed:sub(-2) == "\255\217" then return "jpg" end
+    if head:sub(1, 8) == "\137PNG\013\010\026\010" and tail:find("IEND", 1, true) then return "png" end
     if (head:sub(1, 6) == "GIF87a" or head:sub(1, 6) == "GIF89a")
-        and tail:sub(-1) == ";" then return "gif" end
+        and trimmed:sub(-1) == ";" then return "gif" end
     if head:sub(1, 4) == "RIFF" and head:sub(9, 12) == "WEBP" then
         local a, b, c, d = head:byte(5, 8)
-        if a + b * 256 + c * 65536 + d * 16777216 + 8 == size then return "webp" end
+        if a + b * 256 + c * 65536 + d * 16777216 + 8 <= size then return "webp" end
     end
     error("Unsupported or incomplete cover image")
 end
@@ -345,9 +352,58 @@ function Cache:path(url, alt)
     return self:realPath(url) or self:altPath(alt)
 end
 
+-- Failures that count (file "fail-log.json" in the cache folder):
+-- { [file name of the cover id] = { n = tries that failed, t = last time } }.
+function Cache:_log()
+    if self.fail_log then return self.fail_log end
+    local log = {}
+    local f = io.open(self.dir .. "/fail-log.json", "r")
+    if f then
+        local data = json.decode(f:read("*a") or "")
+        f:close()
+        if type(data) == "table" then log = data end
+    end
+    self.fail_log = log
+    return log
+end
+function Cache:_saveLog()
+    local log = self:_log()
+    local file = io.open(self.dir .. "/fail-log.json.part", "w")
+    if not file then return end
+    file:write(json.encode(log))
+    file:close()
+    os.rename(self.dir .. "/fail-log.json.part", self.dir .. "/fail-log.json")
+end
+function Cache:_countFailure(url, now)
+    local rec = self:_log()[key(url)] or { n = 0 }
+    rec.n, rec.t = rec.n + 1, now
+    self:_log()[key(url)] = rec
+    self.log_dirty = true
+end
+--- True when a cover was tried the full number of times and is given up.
+function Cache:gaveUp(url)
+    local rec = type(url) == "string" and self:_log()[key(url)]
+    return rec and rec.n > #Cache.RETRY_WAITS or false
+end
+--- Forget the failures of a cover (its address changed, or it arrived).
+function Cache:forgive(url)
+    if type(url) ~= "string" then return end
+    self.failed[url] = nil
+    if self:_log()[key(url)] then self:_log()[key(url)] = nil; self.log_dirty = true; self:_saveLog() end
+end
+
 function Cache:_failed(id)
     local t = id and self.failed[id]
-    return t ~= nil and os.time() - t < Cache.FAIL_SECONDS
+    if t ~= nil and os.time() - t < Cache.FAIL_SECONDS then return true end
+    if type(id) == "string" and id:match("^https?://") then
+        local rec = self:_log()[key(id)]
+        if rec then
+            local wait = Cache.RETRY_WAITS[rec.n]
+            if not wait then return true end
+            return os.time() - (rec.t or 0) < wait
+        end
+    end
+    return false
 end
 
 -- Move a cached cover into keep/ so pruning leaves it alone.
@@ -440,10 +496,12 @@ function Cache:_poll()
                 local t = kind == "net" and now - math.max(0, Cache.FAIL_SECONDS - 120) or now
                 if type(item.cover_url) == "string" and not self:realPath(item.cover_url) then
                     self.failed[item.cover_url] = t
+                    if kind ~= "net" then self:_countFailure(item.cover_url, now) end
                 end
                 if item.cover_cbz and not item.cover_path then self.failed["cbz:" .. item.cover_cbz] = t end
             end
         end
+        if self.log_dirty then self.log_dirty = false; self:_saveLog() end
         if self.pending then
             local next_items = self.pending
             self.pending = nil

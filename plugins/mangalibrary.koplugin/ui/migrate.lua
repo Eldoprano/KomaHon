@@ -12,7 +12,7 @@ local Migrate = Kit.Screen:extend{ name = "mangalibrary_migrate", swipe_back = t
 
 function Migrate:setup() self.page = 1 end
 
--- "Get source": install the server's extension for a gone source, then
+-- "Install source": install the server's extension for a gone source, then
 -- either the manga work again (back to this list) or it is picked anew.
 function Migrate:getSource(entry)
     local app = self.app
@@ -66,7 +66,7 @@ function Migrate:build()
         -- What to do, once, above the list.
         local hh = S(62)
         self:textbox("Tap a manga to search for it in your sources. If its source is missing, install the "
-            .. "Mihon extension first (Browse → Extensions), or tap Get source where the server has it.", m.pad, y + S(6), m.w - 2 * m.pad, hh,
+            .. "Mihon extension first (Browse → Extensions), or tap Install source where the server has it.", m.pad, y + S(6), m.w - 2 * m.pad, hh,
             { size = 12, color = Kit.DARK, line_height = 0.1 })
         y = y + hh + S(6)
         self:rect(0, y - 1, m.w, 1, Kit.LIGHT)
@@ -96,7 +96,7 @@ function Migrate:build()
             .. " read · " .. #(entry.chapters or {}) .. " chapters" .. copies, m.pad, ry + S(34),
             m.w - 2 * m.pad - (provider and right or 0), { size = 12, color = Kit.DARK })
         if provider then
-            self:button("Get source", m.w - m.pad - bw, ry + S(10), bw, row_h - S(20), function() self:getSource(entry) end, "filled")
+            self:button("Install source", m.w - m.pad - bw, ry + S(10), bw, row_h - S(20), function() self:getSource(entry) end, "filled")
         else
             self:icon("swap", m.w - m.pad - S(28), ry + S(18), S(28))
         end

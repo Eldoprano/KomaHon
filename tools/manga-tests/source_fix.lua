@@ -24,6 +24,11 @@ local json = require("dkjson")
 local toasts, messages, confirms, menus = {}, {}, {}, {}
 app.toast = function(_, t) toasts[#toasts + 1] = tostring(t) end
 app.message = function(_, t) messages[#messages + 1] = tostring(t) end
+local working, working_open = {}, 0
+app.working = function(_, t)
+    working[#working + 1] = tostring(t); working_open = working_open + 1
+    return function() working_open = working_open - 1 end
+end
 app.confirm = function(_, text, ok, fn, cancel) confirms[#confirms + 1] = { text = text, ok = ok, fn = fn, cancel = cancel } end
 app.menu = function(_, title, items) menus[#menus + 1] = { title = title, items = items } end
 local online = false
@@ -136,13 +141,16 @@ local m = app:top()
 m:refresh()
 local text = strings(m)
 check(text:find("Source not installed", 1, true) and text:find("On the server: MangaDex", 1, true)
-    and text:find("Get source", 1, true), "manga page: missing source, what the server has, Get source")
+    and text:find("Install source", 1, true) and not text:find("Source not available", 1, true),
+    "manga page: Source not installed, what the server has, Install source")
 check(text:find("MangaDex", 1, true) and not text:find(DEX_ES, 1, true), "the source's name is shown, not its id")
-tap(m, "Get source")
+tap(m, "Install source")
 check(installs[1] == "MangaDex" and app.sources[dex.source], "one tap installs it: the manga's source works")
+check(working[1] == "Installing MangaDex…" and working_open == 0, "a message shows during the install and is closed after")
+check(toasts[#toasts] == "Installed MangaDex", "then Installed <name>")
 check(app:top() == m and m.entry == dex, "still on the manga page")
 m:refresh()
-check(not strings(m):find("Get source", 1, true) and not strings(m):find("Source not installed", 1, true),
+check(not strings(m):find("Install source", 1, true) and not strings(m):find("Source not installed", 1, true),
     "the banner is gone")
 check(dex.source_name == "MangaDex", "its source's name is stored now")
 app:pop()
@@ -170,10 +178,10 @@ app:open("manga", { entry = wc })
 m = app:top()
 m:refresh()
 text = strings(m)
-check(text:find("Source not available", 1, true) and text:find("WeebCentral", 1, true) and text:find("Get source", 1, true),
-    "removed source: Get source before the list is known")
+check(text:find("Source not installed", 1, true) and text:find("WeebCentral", 1, true) and text:find("Install source", 1, true),
+    "removed source: Install source before the list is known")
 local loads_before = loads
-tap(m, "Get source")
+tap(m, "Install source")
 check(loads == loads_before + 1, "the tap reads the extension list first")
 check(installs[#installs] == "Weeb Central", "…finds Weeb Central for the removed WeebCentral and installs it")
 local new_key = "suwayomi:" .. WEEB_ID .. ":/series/01J76XY7E9/weeb-manga"
@@ -189,7 +197,7 @@ check(app:isKept(moved, "/chapters/CH01"), "…and opens from the new entry")
 check(moved.categories[1] == "Reading" and moved.viewer == "rtl" and moved.source_name == "Weeb Central",
     "categories, reader mode, source name")
 check(not wc.favorite and not twin.favorite and app:goneCount() == 0, "the old copies left the library")
-check(toasts[#toasts] == "Source installed: Weeb Central", "said briefly")
+check(toasts[#toasts] == "Installed Weeb Central", "said briefly")
 m:refresh()
 text = strings(m)
 check(not text:find("Source not available", 1, true) and text:find("Weeb Central", 1, true), "page: works, source named")
@@ -213,8 +221,8 @@ local unknown = add("suwayomi:7537715367149829912", "/x", "Nameless", { { id = "
 confirms = {}
 app:openChapter(unknown, unknown.chapters[1])
 c = confirms[#confirms]
-check(c and c.text:find("Source not installed: Unknown source", 1, true) and c.ok == "Migrate",
-    "unknown numeric id: a name and Migrate, not the raw id")
+check(c and c.text:find("Source not available: Unknown source", 1, true) and c.ok == "Migrate",
+    "unknown numeric id: a name and Migrate (nothing to install), not the raw id")
 confirms = {}
 app:downloadChapters(unknown, unknown.chapters)
 check(confirms[1] and confirms[1].ok == "Migrate" and #app.queue:list() == 0, "download of it: the same notice, nothing queued")

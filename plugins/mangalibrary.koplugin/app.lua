@@ -33,7 +33,7 @@ App.VERSION = "0.3.0"
 local DEFAULT_PREFS = {
     library_columns = 0,            -- 0 = automatic
     library_display = "grid",       -- grid | list
-    library_sort = "alpha", library_sort_desc = false,
+    library_sort = "last_read", library_sort_desc = true, -- most recently read first
     library_filter = {},            -- downloaded/unread/started/bookmarked/completed = true|false
     show_unread_badge = true, show_download_badge = true, show_lang_badge = false,
     color_covers = false,           -- keep covers in colour (colour screens only)
@@ -748,15 +748,29 @@ App.MISSING_TEXT = "Source not installed"
 
 --- True when nothing here can load the manga's chapters right now: its
 -- source is gone (sourceGone) or a Suwayomi source the server does not run
--- yet. Either way the manga page offers "Get source" or Migrate.
+-- yet. Either way the manga page offers "Install source" or Migrate.
 function App:sourceMissing(id)
     if type(id) == "table" then id = id.source end
     return type(id) == "string" and not self.sources[id]
 end
 
+--- Whether "Install source" is the way back: the server has an extension
+-- for it, or its extension list is not known yet (the tap reads it first).
+function App:canInstallSource(id, entry)
+    if self:sourceFix(id, entry) then return true end
+    local cfg = self:suwayomiConfig()
+    return (cfg and cfg.url and self.extensions and not self.extensions:hasFullList()) and true or false
+end
+
+--- "Source not installed" when an extension can be installed, "Source not
+-- available" when nothing can (then Migrate is the way).
+function App:missingText(id, entry)
+    return self:canInstallSource(id, entry) and App.MISSING_TEXT or App.GONE_TEXT
+end
+
 --- What to say when something needs a source that is missing: two short lines.
 function App:goneMessage(id, entry)
-    return (self:sourceGone(id) and App.GONE_TEXT or App.MISSING_TEXT) .. ": " .. self:sourceName(id, true, entry)
+    return self:missingText(id, entry) .. ": " .. self:sourceName(id, true, entry)
         .. "\nYour reading and downloads are kept."
 end
 
@@ -831,7 +845,7 @@ function App:sourceProvider(source_id, entry)
     return fix and fix.ext or nil
 end
 
---- "Get source": bring a missing source back, on the server (Wi-Fi is
+--- "Install source": bring a missing source back, on the server (Wi-Fi is
 -- brought up when needed; the extension list is read first when it is not
 -- known here). cb(err, kind, ext, moved) with kind:
 --   "alias"   the manga work again as they are (the source is installed, or
@@ -876,8 +890,10 @@ function App:getSource(source_id, entry, cb)
             end
             local ext = fix.ext
             self.getting_source = true
-            self:toast("Installing " .. tostring(ext.name) .. "…")
+            -- Stays up until the install is over (a toast would vanish).
+            local close = self:working("Installing " .. tostring(ext.name) .. "…")
             self.extensions:install(ext, function(err)
+                close()
                 self.getting_source = nil
                 self.extensions:invalidate()
                 if err then return cb(err, nil, ext) end
@@ -887,7 +903,7 @@ function App:getSource(source_id, entry, cb)
     end)
 end
 
--- Library keys of manga moved to another source by "Get source": a manga
+-- Library keys of manga moved to another source by "Install source": a manga
 -- page still showing the old one switches to the new one.
 App.moved_entries = {}
 
@@ -1001,7 +1017,7 @@ function App:convertGone(entry, target_id, cb)
     end, function(err) cb(err) end, { timeout = 180 })
 end
 
---- Say a source is missing, and offer the way back: "Get source" when the
+--- Say a source is missing, and offer the way back: "Install source" when the
 -- server has it (or its extension list is not known yet, which the tap
 -- reads first), else Migrate. on_alias(moved) runs when the manga work
 -- again (moved: the manga's new entry, when it moved), on_migrate() when they
@@ -1011,9 +1027,8 @@ function App:goneNotice(entry, on_alias, on_migrate, prefix)
     local function migrate()
         if on_migrate then on_migrate() else self:open("migrate", { entry = entry }) end
     end
-    local cfg = self:suwayomiConfig()
-    if cfg and cfg.url and (self:sourceFix(entry.source, entry) or not self.extensions:hasFullList()) then
-        return self:confirm(text, "Get source", function()
+    if self:canInstallSource(entry.source, entry) then
+        return self:confirm(text, "Install source", function()
             self:offerGetSource(entry, on_alias, on_migrate)
         end)
     end
@@ -1023,7 +1038,7 @@ end
 function App:offerGetSource(entry, on_alias, on_migrate, on_fail)
     self:getSource(entry.source, entry, function(err, kind, ext, moved)
         if err then
-            self:message("Could not get the source:\n" .. tostring(err))
+            self:message("Could not install the source:\n" .. tostring(err))
             if on_fail then on_fail() end
             return
         end
@@ -1034,7 +1049,7 @@ function App:offerGetSource(entry, on_alias, on_migrate, on_fail)
                 end, on_fail)
         end
         if kind == "alias" or kind == "moved" then
-            self:toast("Source installed: " .. tostring(ext.name))
+            self:toast("Installed " .. tostring(ext.name))
             if on_alias then on_alias(moved) end
         else
             self:message("Installed " .. tostring(ext.name) .. ".\nPick this manga in it with Migrate to carry over what you read.")
@@ -1266,17 +1281,57 @@ end
 
 -- Library covers still missing, for the cover cache's background batches.
 function App:missingCovers(limit)
-    local out = {}
+    local out, repair = {}, {}
     for _, entry in pairs(self.library) do
         if entry.favorite and entry.manga then
             local item = self:coverItem(entry)
             if self.covers:wants(item) then
                 out[#out + 1] = item
                 if #out >= limit then break end
+            elseif not self.covers:realPath(item.cover_url) and not self.covers:altPath(item.cover_alt)
+                and (type(item.cover_url) ~= "string" or item.cover_url == "" or self.covers:gaveUp(item.cover_url)) then
+                repair[#repair + 1] = entry
             end
         end
     end
+    if #repair > 0 then self:repairCovers(repair) end
     return out
+end
+
+--- A library manga with no cover address (a backup or sync without one, a
+-- server that had not fetched the thumbnail yet), or whose address failed
+-- every retry (the cache gave up): ask its source for the details again; the
+-- address in them (the server's thumbnail) replaces the old one. One manga
+-- at a time, each once per start (and again after "Clear cover cache").
+function App:repairCovers(entries)
+    if self.cover_repairing or not self:isOnline() then return end
+    self.cover_repair_tried = self.cover_repair_tried or {}
+    local entry, source
+    for _, e in ipairs(entries) do
+        local key = self:entryKey(e)
+        source = self.sources[e.source]
+        if key and not self.cover_repair_tried[key] and source and source.details then entry = e; break end
+    end
+    if not entry then return end
+    self.cover_repair_tried[self:entryKey(entry)] = true
+    self.cover_repairing = true
+    local old = entry.manga.cover_url
+    logger.info("mangalibrary: cover repair:", entry.manga.title)
+    self:job(function(http)
+        local ok, value = pcall(source.details, source, http, { id = entry.manga.id, title = entry.manga.title,
+            url = entry.manga.url, suwayomi_id = entry.manga.suwayomi_id })
+        return ok and type(value) == "table" and { cover_url = value.cover_url, cover_headers = value.cover_headers } or {}
+    end, function(result)
+        self.cover_repairing = nil
+        local url = type(result.cover_url) == "string" and result.cover_url ~= "" and result.cover_url or nil
+        if url and url ~= old then
+            entry.manga.cover_url, entry.manga.cover_headers = url, result.cover_headers or entry.manga.cover_headers
+            self:save(entry)
+            self.covers:forgive(old)
+            self.covers:start({ self:coverItem(entry) })
+        end
+        self:repairCovers(entries)
+    end, function() self.cover_repairing = nil end, { timeout = 60 })
 end
 
 -- Kept downloads only: chapters read online (record.temporary) don't count.
@@ -3145,6 +3200,17 @@ end
 function App:toast(text)
     if start_failure(text) then return end
     UIManager:show(InfoMessage:new{ text = tostring(text), timeout = 2, no_refresh_on_close = false, toast = true })
+end
+--- A message that stays until the returned function is called.
+function App:working(text)
+    text = tostring(text)
+    logger.info("mangalibrary: working:", text)
+    local msg = InfoMessage:new{ text = text }
+    UIManager:show(msg)
+    pcall(UIManager.forceRePaint, UIManager)
+    return function()
+        if msg then UIManager:close(msg); msg = nil end
+    end
 end
 function App:confirm(text, ok_text, ok_cb, cancel_cb)
     UIManager:show(ConfirmBox:new{ text = text, ok_text = ok_text or "OK",

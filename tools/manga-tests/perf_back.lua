@@ -70,6 +70,7 @@ end
 local Manga = dofile(root .. "/plugins/mangalibrary.koplugin/main.lua")
 local plugin = Manga:new{ ui = { menu = { registerToMainMenu = function() end } } }
 local app = plugin.app
+app.prefs.library_sort, app.prefs.library_sort_desc = "alpha", false -- (the default is last read, newest first)
 local checks = 0
 local function check(cond, msg) assert(cond, msg); checks = checks + 1 end
 app.queue._schedule = function() end

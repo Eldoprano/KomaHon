@@ -18,7 +18,7 @@ function MangaScreen:setup()
     self.key = self.app:entryKey(self.entry)
 end
 
--- The manga moved to another source ("Get source" of a source KomaHon once
+-- The manga moved to another source ("Install source" of a source KomaHon once
 -- had built in): show its new entry.
 function MangaScreen:follow(moved)
     local app = self.app
@@ -63,13 +63,13 @@ function MangaScreen:migrate()
     self.app:open("migrate", { entry = self.entry })
 end
 
--- "Get source": install the server's extension for the missing source
+-- "Install source": install the server's extension for the missing source
 -- (its extension list is read first when needed); the manga works again
 -- right here.
 function MangaScreen:getSource()
     local app = self.app
     if app:isOnline() then
-        self.status = "Getting the source…"
+        self.status = "Installing the source…"
         self:refresh()
     end
     local function done() self.status = nil end
@@ -390,7 +390,7 @@ function MangaScreen:buildHeader(y)
         self:icon("info", m.pad + S(10), by + math.floor((gh - S(24)) / 2), S(24))
         local gx = m.pad + S(44)
         local gw = m.w - m.pad - gx - bw - S(16)
-        self:text(app:sourceGone(entry) and app.GONE_TEXT or app.MISSING_TEXT, gx, by + S(7), gw, { size = 14, bold = true })
+        self:text(app:missingText(entry.source, entry), gx, by + S(7), gw, { size = 14, bold = true })
         local fix = app:sourceFix(entry.source, entry)
         local cfg = app:suwayomiConfig()
         -- Not known yet whether the server has it: the tap reads its list first.
@@ -401,7 +401,7 @@ function MangaScreen:buildHeader(y)
         self:text(line, gx, by + S(29), gw, { size = 12, color = Kit.DARK })
         -- One tap gets it (Migrate stays in the menu).
         if offer then
-            self:button("Get source", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:getSource() end, "filled")
+            self:button("Install source", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:getSource() end, "filled")
         else
             self:button("Migrate", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:migrate() end, "filled")
         end

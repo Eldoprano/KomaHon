@@ -117,8 +117,8 @@ app:open("manga", { entry = lost, key = app:entryKey(lost) })
 local m = app:top()
 m:refresh()
 local text = strings(m)
-check(text:find("Get source", 1, true) and text:find("On the server: Asura Scans", 1, true), "banner offers Get source")
-tap(m, "Get source")
+check(text:find("Install source", 1, true) and text:find("On the server: Asura Scans", 1, true), "banner offers Get source")
+tap(m, "Install source")
 check(installs[#installs] == "Asura Scans", "one tap installs the extension")
 check(not app:sourceGone(lost.source) and app.sources[lost.source], "the manga's source works again")
 check(app.sources[lost.source].alias_of == "suwayomi:" .. MID, "…as another name of the installed source")
@@ -149,12 +149,12 @@ check(migrated and messages[1]:find("Migrate", 1, true), "extension without that
 app:open("migrate", { gone = true })
 local mg = app:top()
 mg:refresh()
-check(strings(mg):find("Get source", 1, true), "Migrate list: Get source for a source the server has")
+check(strings(mg):find("Install source", 1, true), "Migrate list: Get source for a source the server has")
 local real_get = app.getSource
 local calls = 0
 app.getSource = function(_, id, entry, cb) calls = calls + 1; cb(nil, "migrate", prov) end
 mg.search = function() end
-tap(mg, "Get source")
+tap(mg, "Install source")
 check(calls == 1, "Get source in the Migrate list installs")
 app.getSource = real_get
 app:pop()
@@ -163,7 +163,7 @@ app:pop()
 app:showTab("browse", { tab = 3 })
 local bm = app:top()
 bm:refresh()
-check(strings(bm):find("Get source", 1, true), "Browse Migrate tab: Get source")
+check(strings(bm):find("Install source", 1, true), "Browse Migrate tab: Get source")
 
 -- Migrate targets are installed sources only (aliases are not targets).
 for _, s in ipairs(app:sourceList()) do
