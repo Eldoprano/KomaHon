@@ -21,7 +21,7 @@ others is not offered there:
 | browse, search, read, download | yes |
 | install an extension (Browse → Extensions, or when a synced manga needs it) | yes |
 | update extensions (Browse → Extensions → refresh; the server also does it by itself every 6 hours) | yes |
-| uninstall an extension | no |
+| uninstall an extension | no; "Remove" hides it on this device (Browse → Extensions → Hidden sources restores it). On your own server with a login, "Uninstall" removes it for real |
 | add or remove extension repositories | no: the KomaHon server picks its extension repositories |
 | change a source's settings | no |
 

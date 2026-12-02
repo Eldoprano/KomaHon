@@ -35,6 +35,15 @@ function Extensions:shared()
     return shared
 end
 
+--- True on the reader's own server with a login (they own it): extensions
+-- can really be uninstalled there. Elsewhere they are only hidden from the
+-- reader's lists (App:setExtensionHidden).
+function Extensions:owner()
+    local cfg, shared = suwa_cfg(self)
+    if not cfg or shared then return false end
+    return (cfg.auth_mode or (cfg.username and "basic" or "none")) ~= "none"
+end
+
 -- Loading ----------------------------------------------------------------------
 
 -- Source adapters from the cached source list (no network at startup).

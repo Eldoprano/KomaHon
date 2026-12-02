@@ -1610,10 +1610,30 @@ function App:registerMihon(source)
     if ok and Backup.registerSource then pcall(Backup.registerSource, source) end
 end
 
+-- "Remove from my list" (Browse -> Extensions): on the shared server an
+-- extension cannot be uninstalled, so the reader hides it on this device.
+-- Setting hidden_extensions = { [package] = name }. A hidden extension's
+-- sources leave Browse, global search and the Migrate targets; manga of the
+-- library from it still open, read and download (self.sources keeps them).
+function App:hiddenExtensions()
+    local hidden = self.settings:readSetting("hidden_extensions")
+    return type(hidden) == "table" and hidden or {}
+end
+function App:sourceHidden(source)
+    return type(source) == "table" and source.pkg ~= nil and self:hiddenExtensions()[source.pkg] ~= nil
+end
+function App:setExtensionHidden(pkg, name, hide)
+    local hidden = {}
+    for k, v in pairs(self:hiddenExtensions()) do hidden[k] = v end
+    hidden[pkg] = hide and (name or pkg) or nil
+    self.settings:saveSetting("hidden_extensions", next(hidden) and hidden or nil)
+    self.settings:flush()
+end
+
 function App:sourceList()
     local list = {}
     for _, source in pairs(self.sources) do
-        if not source.alias_of then list[#list + 1] = source end
+        if not source.alias_of and not self:sourceHidden(source) then list[#list + 1] = source end
     end
     table.sort(list, function(a, b)
         if (a.lang or "") ~= (b.lang or "") then return (a.lang or "") < (b.lang or "") end

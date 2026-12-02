@@ -182,13 +182,14 @@ function Browse:sourceRows()
             cb = function() self:openSource(source, "popular") end,
             hold = function() self:sourceMenu(source) end }
     end
-    if last and app.sources[last] then
+    local function shown(id) return app.sources[id] and not app:sourceHidden(app.sources[id]) end
+    if last and shown(last) then
         rows[#rows + 1] = { header = "Last used" }
         rows[#rows + 1] = row(app.sources[last])
     end
     local pinned_rows = {}
     for id in pairs(pinned) do
-        if app.sources[id] then pinned_rows[#pinned_rows + 1] = app.sources[id] end
+        if shown(id) then pinned_rows[#pinned_rows + 1] = app.sources[id] end
     end
     if #pinned_rows > 0 then
         table.sort(pinned_rows, function(a, b) return a.name < b.name end)
@@ -293,6 +294,8 @@ function Browse:extensionRows()
         if searching and not tostring(ext.name or ""):lower():find(query, 1, true) then
             -- not what was searched for
         elseif ext.has_update then updates[#updates + 1] = ext; matches = matches + 1
+        elseif ext.installed and app:hiddenExtensions()[ext.suwayomi and ext.suwayomi.pkgName or ""] then
+            -- listed under "Hidden sources"
         elseif ext.installed then installed[#installed + 1] = ext; matches = matches + 1
         elseif searching or self:langEnabled(ext.lang) then
             matches = matches + 1
@@ -306,10 +309,10 @@ function Browse:extensionRows()
         if ext.has_update then
             button = { label = "Update", style = "filled", cb = function() self:install(ext) end }
         elseif ext.installed then
-            -- The KomaHon server keeps its extensions: other readers use them too.
-            if not shared then
-                button = { label = "Uninstall", style = "text", cb = function() self:uninstall(ext) end }
-            end
+            -- On the KomaHon server (and without a login) other readers use the
+            -- extension too: it is only hidden on this device.
+            button = { label = app.extensions:owner() and "Uninstall" or "Remove", style = "text",
+                cb = function() self:removeExtension(ext) end }
         else
             button = { label = "Install", cb = function() self:install(ext) end }
         end
@@ -357,6 +360,19 @@ function Browse:extensionRows()
     if #installed > 0 then
         rows[#rows + 1] = { header = "Installed" }
         for _, e in ipairs(installed) do rows[#rows + 1] = ext_row(e) end
+    end
+    if not searching then
+        local names = {}
+        for pkg, name in pairs(app:hiddenExtensions()) do names[#names + 1] = { pkg = pkg, name = tostring(name) } end
+        table.sort(names, function(a, b) return a.name:lower() < b.name:lower() end)
+        if #names > 0 then
+            rows[#rows + 1] = { header = "Hidden sources (" .. #names .. ")" }
+            for _, h in ipairs(names) do
+                rows[#rows + 1] = { title = h.name, subtitle = "Hidden on this device", icon = "extension",
+                    button = { label = "Restore", style = "text", cb = function() self:restoreExtension(h) end },
+                    cb = function() self:restoreExtension(h) end }
+            end
+        end
     end
     local lang
     for _, e in ipairs(available) do
@@ -488,9 +504,28 @@ function Browse:installMissing(count)
         end)
     end)
 end
+-- "Remove" on an installed extension: really uninstalled on the reader's own
+-- server (with a login), else only hidden from this device's lists.
+function Browse:removeExtension(ext)
+    if self.app.extensions:owner() then return self:uninstall(ext) end
+    local app = self.app
+    local pkg = ext.suwayomi and (ext.suwayomi.pkgName or ext.suwayomi.pkg)
+    if not pkg then return end
+    app:confirm("Remove " .. ext.name .. " from your list?\nIt is only hidden on this device: the server keeps the extension"
+        .. " and other readers still use it. Manga from it stay in your library and still open.\n"
+        .. "You can restore it under Hidden sources.", "Remove", function()
+        app:setExtensionHidden(pkg, ext.name, true)
+        if not self.closed then self:refresh() end
+    end)
+end
+function Browse:restoreExtension(h)
+    self.app:setExtensionHidden(h.pkg, h.name, false)
+    self.app:toast(h.name .. " is back in your sources")
+    if not self.closed then self:refresh() end
+end
 function Browse:uninstall(ext)
     local app = self.app
-    app:confirm("Uninstall " .. ext.name .. "?\nLibrary entries from it stay, but cannot update.", "Uninstall", function()
+    app:confirm("Uninstall " .. ext.name .. " from your server?\nLibrary entries from it stay, but cannot update.", "Uninstall", function()
         app:online(function()
             app.extensions:uninstall(ext, function(err)
                 if err then app:message(tostring(err)) end

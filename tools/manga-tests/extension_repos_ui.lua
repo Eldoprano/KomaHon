@@ -164,7 +164,7 @@ local rows = ext_rows(b)
 check(rows["Extension repos"].subtitle:find("^2 Mihon repos on the KomaHon server"),
     "Browse row: " .. rows["Extension repos"].subtitle)
 check(rows.Alpha.button.label == "Update" and rows.Gamma.button.label == "Install", "update and install offered")
-check(rows.Beta.button == nil, "no Uninstall on the KomaHon server")
+check(rows.Beta.button and rows.Beta.button.label == "Remove", "Remove (hide), not Uninstall, on the KomaHon server")
 check(rows["Connect a Suwayomi server"] == nil, "nothing to connect: a server is there")
 
 -- Install on demand goes through (the gate allows install and update).
@@ -179,6 +179,26 @@ app.extensions:uninstall(app.extensions:list()[1], function(err) uninstall_err =
 check(#server.calls == n_calls and tostring(uninstall_err):find("KomaHon server", 1, true),
     "uninstall refused here, nothing sent: " .. tostring(uninstall_err))
 
+-- "Remove": only hidden on this device, nothing sent to the server.
+n_calls = #server.calls
+local lib_manga = { source = "suwayomi:1002", manga = { id = "/m/1", title = "Kept" }, favorite = true }
+rows = ext_rows(b)
+rows.Beta.button.cb()
+check(#server.calls == n_calls and app:hiddenExtensions()["ext.en.beta"] == "Beta", "hidden locally, nothing sent")
+check(confirms[#confirms]:find("only hidden on this device", 1, true), "the confirmation says so: " .. confirms[#confirms])
+local listed = {}
+for _, src in ipairs(app:sourceList()) do listed[src.id] = true end
+check(not listed["suwayomi:1002"] and listed["suwayomi:1001"], "hidden source leaves the source list (Browse, search, Migrate)")
+check(app.sources["suwayomi:1002"] and not app:sourceGone(lib_manga), "library manga from it still have their source")
+rows = ext_rows(b)
+check(rows.Beta.subtitle == "Hidden on this device" and rows.Beta.button.label == "Restore"
+    and rows["Hidden sources (1)"] == nil, "listed under Hidden sources with Restore")
+check(#b:extensionRows() > 0 and (function()
+    for _, r in ipairs(b:extensionRows()) do if r.header == "Hidden sources (1)" then return true end end
+end)(), "Hidden sources section")
+rows.Beta.button.cb()
+check(next(app:hiddenExtensions()) == nil and #app:sourceList() >= 2, "restored")
+
 -- Check for updates: the server updates its extensions.
 b = browse()
 toasts = {}
@@ -186,7 +206,7 @@ b:refreshExtensions()
 check(#server.patches == 2 and server.patches[2].id == "ext.en.alpha" and server.patches[2].patch.update == true
     and next(server.patches[2].patch, "update") == nil, "updateExtension(update: true) for the one with an update")
 check(toasts[#toasts] == "1 extension updated", "told how many were updated: " .. tostring(toasts[#toasts]))
-check(app.extensions:updateCount() == 0 and ext_rows(b).Alpha.button == nil, "no update pending afterwards")
+check(app.extensions:updateCount() == 0 and ext_rows(b).Alpha.button.label == "Remove", "no update pending afterwards")
 b:refreshExtensions()
 check(#server.patches == 2 and toasts[#toasts] == "All extensions are up to date", "nothing to update: said so")
 for _, p in ipairs(server.patches) do check(not p.patch.uninstall, "never an uninstall") end
@@ -309,6 +329,8 @@ check(rows.Beta.button and rows.Beta.button.label == "Uninstall", "Uninstall off
 rows.Beta.button.cb()
 check(server.patches[#server.patches].id == "ext.en.beta" and server.patches[#server.patches].patch.uninstall == true,
     "uninstall sent after the confirmation")
+check(confirms[#confirms]:find("from your server", 1, true) and next(app:hiddenExtensions()) == nil,
+    "a real uninstall, nothing hidden")
 
 -- Back to the KomaHon server.
 app:open("options", { kind = "suwayomi" })

@@ -1050,7 +1050,7 @@ function Suwayomi:makeSource(src, opts)
         icon_url = src.icon_url, icon_headers = src.icon_headers,
         description = "Mihon extension " .. tostring(src.extension or src.name)
             .. (src.extension_version and (" " .. src.extension_version) or "") .. " via Suwayomi",
-        suwayomi = client, suwayomi_source_id = sid,
+        suwayomi = client, suwayomi_source_id = sid, pkg = src.pkg,
     }
     if opts.filters then
         local ok, mapped = pcall(client.sourceFilters, client, sid)
