@@ -1,7 +1,8 @@
 -- A page fitted to the screen width and taller than the screen (what a
 -- rotated Kobo shows): dragging or flicking up and down moves the page,
--- sideways swipes still turn it, taps still step through it. Real ReaderUI
--- and MuPDF in the SDL runtime. Run via run.py.
+-- sideways swipes turn it at once, taps step down through it first.
+-- KOReader's status bar, dog-ear and flipping icon stay hidden. Real
+-- ReaderUI and MuPDF in the SDL runtime. Run via run.py.
 local root = assert(arg[1], "Pass repository root")
 local TMP = "/tmp/mangalibrary-reader-fitwidth-test"
 os.execute("rm -rf " .. TMP .. " && mkdir -p " .. TMP)
@@ -47,7 +48,11 @@ local function gesture(ui, kind, fields)
     return ui:handleEvent(Event:new("Gesture", ges))
 end
 
+-- KOReader's status bar is on (a page number at the bottom), as for books.
+G_reader_settings:saveSetting("reader_footer_mode", 1)
+local footer_mode_before = G_reader_settings:readSetting("reader_footer_mode")
 require("apps/reader/readerui"):showReader(path, nil, true, nil, function(ui)
+    check(ui.view.footer_visible, "KOReader shows its status bar before configure")
     -- Page mode, as Reading.applyMode sets it for the manga reading modes.
     if ui.view.page_scroll then ui:handleEvent(Event:new("SetScrollMode", false)) end
     Reader.configure(ui, nil, { fit = "pagewidth" })
@@ -89,19 +94,75 @@ UIManager:scheduleIn(2, function()
         check(view.visible_area.y == top, "a sideways drag does not move the page")
         gesture(ui, "pan_release", {})
 
-        -- Taps still step: the next tap goes down the page, not to page 2.
-        ui.paging:onGotoViewRel(1)
+        -- Taps step: the next tap goes down the page, not to page 2; at the
+        -- bottom of the page the next tap goes to the next page.
+        local w, h = Screen:getWidth(), Screen:getHeight()
+        local function tap(x)
+            return ui:handleEvent(Event:new("Gesture", { ges = "tap",
+                pos = Geom:new{ x = x, y = math.floor(h / 2), w = 0, h = 0 }, time = require("ui/time").now() }))
+        end
+        tap(w - 10)
         check(ui.paging.current_page == 1 and view.visible_area.y > top, "next tap steps down the page")
-        -- A sideways swipe still does what a next tap does (KOReader's
-        -- swipe): further down the page, at its bottom the next page.
-        local before = view.visible_area.y
+        for _ = 1, 20 do
+            if ui.paging.current_page ~= 1 then break end
+            tap(w - 10)
+        end
+        check(ui.paging.current_page == 2 and view.visible_area.y == view.page_area.y,
+            "taps reach the bottom, then the top of the next page")
+        tap(10)
+        check(ui.paging.current_page == 1, "a tap on the left goes back")
+        ui.paging:onGotoPage(1)
+
+        -- A sideways swipe turns the page at once, with more of it below.
+        check(ui.paging.current_page == 1 and view.visible_area.y == top, "back at the top of page 1")
+        tap(w - 10)
+        check(view.visible_area.y > top, "stepped down page 1")
         gesture(ui, "swipe", { direction = "west", distance = 300 })
-        check(ui.paging.current_page == 1 and view.visible_area.y > before, "swipe left: further down, like a tap")
-        gesture(ui, "pan", { direction = "north", relative = { x = 0, y = -9000 } })
-        gesture(ui, "pan_release", {})
-        gesture(ui, "swipe", { direction = "west", distance = 300 })
-        check(ui.paging.current_page == 2, "swipe left at the bottom: next page, got " .. tostring(ui.paging.current_page))
+        check(ui.paging.current_page == 2, "swipe left mid-page: next page, got " .. tostring(ui.paging.current_page))
         check(view.visible_area.y == view.page_area.y, "the next page starts at its top")
+        gesture(ui, "swipe", { direction = "east", distance = 300 })
+        check(ui.paging.current_page == 1, "swipe right: previous page")
+        gesture(ui, "swipe", { direction = "east", distance = 300 })
+        check(ui.paging.current_page == 1 and view.visible_area.y == top, "swipe right on page 1: stays at its top")
+        -- Right to left: the directions turn around.
+        view.inverse_reading_order = true
+        gesture(ui, "swipe", { direction = "east", distance = 300 })
+        check(ui.paging.current_page == 2, "right to left: swipe right goes forward")
+        gesture(ui, "swipe", { direction = "west", distance = 300 })
+        check(ui.paging.current_page == 1, "right to left: swipe left goes back")
+        view.inverse_reading_order = false
+        -- Past the last page: the end of the chapter.
+        ui.paging:onGotoPage(3)
+        local ended = 0
+        local end_of_book = ui.status.onEndOfBook
+        ui.status.onEndOfBook = function() ended = ended + 1; return true end
+        gesture(ui, "swipe", { direction = "west", distance = 300 })
+        check(ended == 1 and ui.paging.current_page == 3, "swipe left on the last page: end of the chapter")
+        ui.status.onEndOfBook = end_of_book
+        ui.paging:onGotoPage(2)
+
+        -- KOReader's chrome is hidden: no status bar, the corners and the
+        -- bottom strip turn pages instead of showing a dog-ear, the
+        -- flipping icon or the status bar.
+        check(not view.footer_visible, "no status bar")
+        local function tap_at(x, y)
+            return ui:handleEvent(Event:new("Gesture", { ges = "tap",
+                pos = Geom:new{ x = x, y = y, w = 0, h = 0 }, time = require("ui/time").now() }))
+        end
+        tap_at(math.floor(w / 2), h - 5)
+        check(not view.footer_visible, "a tap at the bottom does not show the status bar")
+        local page = ui.paging.current_page
+        tap_at(w - 5, 5)
+        check(not view.dogear_visible and not ui.bookmark:isPageBookmarked(page), "top right: no page bookmark, no dog-ear")
+        check(ui.paging.current_page ~= page or view.visible_area.y ~= view.page_area.y, "top right turns the page")
+        tap_at(5, 5)
+        check(not view.flipping_visible and not ui.paging.page_flipping_mode, "top left: no flipping mode")
+        view.dogear:onSetDogearVisibility(true)
+        check(not view.dogear_visible, "the dog-ear stays hidden")
+        view.footer:onToggleFooterMode()
+        check(not view.footer_visible, "the status bar stays hidden")
+        check(G_reader_settings:readSetting("reader_footer_mode") == footer_mode_before,
+            "KOReader's status bar setting for other books unchanged")
 
         -- Fit to page: nothing to move, a vertical flick does nothing.
         ui:handleEvent(Event:new("SetZoomMode", "page"))

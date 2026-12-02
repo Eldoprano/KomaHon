@@ -2,9 +2,7 @@
 -- chapter bookmark) and one at the bottom (previous/next chapter, page
 -- slider, reading mode, fit, rotation, KOReader's full settings). The page
 -- stays visible between the bars; tapping it closes the menu.
-local Device = require("device")
 local Geom = require("ui/geometry")
-local Event = require("ui/event")
 local UIManager = require("ui/uimanager")
 
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
@@ -152,13 +150,5 @@ function ReaderMenu:onBack() self:dismiss(); return true end
 function ReaderMenu:onClose() self:dismiss(); return true end
 function ReaderMenu:onNextPage() return false end
 function ReaderMenu:onPrevPage() return false end
-
--- Turn the device between portrait and landscape.
-function ReaderMenu.rotate()
-    local screen = Device.screen
-    local mode = screen:getRotationMode()
-    local new = (mode % 2 == 0) and (mode + 1) or (mode - 1)
-    UIManager:broadcastEvent(Event:new("SetRotationMode", new))
-end
 
 return ReaderMenu

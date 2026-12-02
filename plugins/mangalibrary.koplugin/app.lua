@@ -52,7 +52,8 @@ local DEFAULT_PREFS = {
     update_only_ongoing = false, update_skip_unread = false,
     update_on_open = false, last_library_update = 0,
     reader_mode = "ltr",            -- ltr | rtl | vertical | webtoon
-    reader_fit = "page",            -- page | width
+    reader_fit = "page",            -- page | width (default; a manga's own entry.reader_fit wins)
+    reader_rotate = false,          -- open manga in landscape (default; entry.reader_rotate wins)
     tracker_auto_update = true,
     double_tap_zoom = true,
     browse_langs = { all = true, en = true },
@@ -1983,12 +1984,18 @@ function App:sendLogs()
         "Only the developer can read the log; " ..
         "it is deleted after " .. LR.KEEP_DAYS .. " days.", "Send", function()
         self:online(function()
-            self:toast("Sending logs…")
+            -- Shown at once and until the answer replaces it (the upload
+            -- can take a while on a Kobo): a tap hides it, the upload goes on.
+            local sending = InfoMessage:new{ text = "Sending logs…\n\nThe code appears here in a moment." }
+            UIManager:show(sending)
+            pcall(UIManager.forceRePaint, UIManager) -- before the fork, not after it
+            local function done() UIManager:close(sending) end
             -- Collect, redact and upload in the child: the log never sits in
             -- the UI process's memory.
             self:job(function(http)
                 return LR.upload(http, LR.collect(self), url)
             end, function(res)
+                done()
                 self.settings:saveSetting("last_log_code", { code = res.code, time = os.time() })
                 self:saveSettings()
                 self:message("Logs sent.\n\nCode: " .. res.code .. "\n\nSend this code to the developer " ..
@@ -1996,6 +2003,7 @@ function App:sendLogs()
                 local top = self:top()
                 if top and not top.closed and top.refresh then top:refresh() end
             end, function(err)
+                done()
                 self:message("Could not send the logs.\n\n" .. tostring(err):sub(1, 300))
             end, { timeout = 240 })
         end)
@@ -2065,7 +2073,8 @@ end
 -- Merge a synced library into the live one, in place: entry objects stay the
 -- same (screens and the download queue hold them), files stay local, and
 -- reading done while the sync ran is kept.
-local SYNC_LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true, read = true }
+local SYNC_LOCAL_ONLY = { downloads = true, history = true, last_page = true, viewer = true, read = true,
+    reader_fit = true, reader_rotate = true }
 -- What a sync changed, worked out in the sync's background process.
 -- syncSnapshot(library) before the sync, syncDiff(library, snapshot) after:
 -- { changed = { key = entry }, removed = { keys }, same_chapters = { key = true },
@@ -2837,48 +2846,86 @@ end
 -- for downloads. It is removed a day after it was read, or after a week
 -- unread (pruneTemporary), unless the reader downloads or keeps it. Never
 -- asks for Wi-Fi, and waits while memory or storage is short.
--- Returns the number of chapters queued.
+-- Runs when a chapter opens (Reading.onReaderReady), not near its end.
+-- Every run says in the log (INFO) what it queued or why it queued nothing.
+-- Returns the number of chapters queued, and that reason.
 function App:preloadNext(entry, chapter, current_pages)
-    if self:pref("preload_next") == false then return 0 end
+    local after = tostring(chapter.title or chapter.id)
+    local function skip(why)
+        logger.info("mangalibrary: preload after", after .. ": nothing queued,", why)
+        return 0, why
+    end
+    if self:pref("preload_next") == false then return skip("switched off in the settings") end
     local source = self.sources[entry.source]
-    if not source or not self:isOnline() or self.queue:isPaused() then return 0 end
+    -- A manga whose source is gone (or not on the server): nothing can
+    -- download it, and nothing is said on screen.
+    if not source then return skip("source not available (" .. tostring(entry.source) .. ")") end
+    if not self:isOnline() then return skip("offline (preloading never asks for Wi-Fi)") end
+    if self.queue:isPaused() then return skip("downloads are paused") end
     local list = self:visibleChapters(entry, App.sortChapters(entry.chapters or {}, false))
     local index
     for i, c in ipairs(list) do
         if tostring(c.id) == tostring(chapter.id) then index = i; break end
     end
-    local following = index and list[index + 1]
-    if not following then return 0 end
-    local count = App.preloadCount(self:chapterPages(entry, following)
-        or tonumber(current_pages) or self:chapterPages(entry, chapter))
+    if not index then return skip("the open chapter is not in the chapter list") end
+    local following = list[index + 1]
+    if not following then return skip("this is the last chapter") end
+    local pages = self:chapterPages(entry, following) or tonumber(current_pages) or self:chapterPages(entry, chapter)
+    local count = App.preloadCount(pages)
+    if count == 0 then
+        return skip(pages and ("the next chapter is long (" .. pages .. " pages)") or "the chapter length is unknown")
+    end
     local keep, wanted = {}, {}
     for i = index + 1, math.min(#list, index + count) do
         local c = list[i]
-        local pages = self:chapterPages(entry, c)
-        if pages and pages > App.PRELOAD_MAX_PAGES then break end
+        local n = self:chapterPages(entry, c)
+        if n and n > App.PRELOAD_MAX_PAGES then break end
         keep[tostring(c.id)] = true
         if not self:isDownloaded(entry, c.id) then wanted[#wanted + 1] = c end
     end
     -- Preloads from before a jump to another chapter are no longer next.
     self.queue:cancelPreloads(entry.source, entry.manga.id, keep)
-    if #wanted == 0 or Memory.low(Queue.PRELOAD_MIN_MB) then return 0 end
+    if #wanted == 0 then return skip("the next chapters are downloaded already") end
+    if Memory.low(Queue.PRELOAD_MIN_MB) then return skip("memory is short") end
     local space = dofile(HERE .. "storage.lua").space(self:downloadDir())
-    if space and space.free < App.PRELOAD_MIN_FREE then return 0 end
-    local queued = 0
+    if space and space.free < App.PRELOAD_MIN_FREE then return skip("storage is nearly full") end
+    local queued, waiting = 0, 0
     for _, c in ipairs(wanted) do
-        local ok, _, added = pcall(self.queue.enqueue, self.queue, source, entry.manga, c, { preload = true })
-        if ok and added then queued = queued + 1 end
+        local ok, item, added = pcall(self.queue.enqueue, self.queue, source, entry.manga, c, { preload = true })
+        if ok and added then
+            queued = queued + 1
+        elseif ok and item and item.status == "failed" then
+            -- An earlier try failed (a network error some days ago): try again.
+            if self.queue:retry(item.id) then queued = queued + 1 end
+        elseif ok and item and (item.status == "queued" or item.status == "downloading") then
+            waiting = waiting + 1
+        end
     end
-    if queued > 0 then
-        logger.info("mangalibrary: preloading", queued, "chapter(s) after", tostring(chapter.title or chapter.id))
-        self.queue:start()
+    if queued == 0 then
+        return skip(waiting > 0 and "the next chapters are in the download queue already"
+            or "the next chapters were cancelled in the download queue")
     end
+    logger.info("mangalibrary: preloading", queued, "chapter(s) after", after)
+    self.queue:start()
     return queued
 end
 
--- The reader left the manga: its preloads that did not finish are dropped.
-function App:cancelPreloads(entry)
-    return self.queue:cancelPreloads(entry.source, entry.manga.id)
+-- The reader left the manga: its preloads that did not finish are dropped,
+-- except the chapter right after the one read (opened and left again, the
+-- next chapter still comes). keep_after: that chapter (or its id).
+function App:cancelPreloads(entry, keep_after)
+    local keep
+    if keep_after then
+        local id = type(keep_after) == "table" and keep_after.id or keep_after
+        local list = self:visibleChapters(entry, App.sortChapters(entry.chapters or {}, false))
+        for i, c in ipairs(list) do
+            if tostring(c.id) == tostring(id) and list[i + 1] then
+                keep = { [tostring(list[i + 1].id)] = true }
+                break
+            end
+        end
+    end
+    return self.queue:cancelPreloads(entry.source, entry.manga.id, keep)
 end
 
 function App:openChapter(entry, chapter)

@@ -108,21 +108,74 @@ check(app:preloadNext(have, have_chapters[1], 6) == 2 and preloads(have) == "c3,
 -- Jumping elsewhere in the manga: what is no longer next leaves the queue.
 check(app:preloadNext(short, short_chapters[6], 6) == 2 and preloads(short) == "c7,c8", "after a jump: " .. preloads(short))
 
--- When it does not happen.
+-- When it does not happen: nothing on screen, the reason in the log.
+local logger = require("logger")
+local logged = {}
+local info = logger.info
+logger.info = function(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+    logged[#logged + 1] = table.concat(parts, " ")
+    return info(...)
+end
+local function last_log() return logged[#logged] or "" end
+local said = {}
+local message, toast = app.message, app.toast
+app.message = function(_, text) said[#said + 1] = text end
+app.toast = function(_, text) said[#said + 1] = text end
 local quiet, quiet_chapters = manga("quiet", function() return 6 end)
+local function skipped(why_pattern, msg)
+    local n, why = app:preloadNext(quiet, quiet_chapters[1], 6)
+    check(n == 0 and why and why:find(why_pattern), msg .. ": " .. tostring(why))
+    check(last_log():find("preload after Chapter 1: nothing queued, " .. why_pattern), msg .. ", logged: " .. last_log())
+end
 app:setPref("preload_next", false)
-check(app:preloadNext(quiet, quiet_chapters[1], 6) == 0, "switched off")
+skipped("switched off", "switched off")
 app:setPref("preload_next", true)
 app.isOnline = function() return false end
-check(app:preloadNext(quiet, quiet_chapters[1], 6) == 0, "offline: never asks for Wi-Fi")
+skipped("offline", "offline: never asks for Wi-Fi")
 app.isOnline = function() return true end
 available(30)
-check(app:preloadNext(quiet, quiet_chapters[1], 6) == 0, "little memory: nothing")
+skipped("memory is short", "little memory: nothing")
 available(120)
 Storage.space = function() return { total = 8 * 1024 ^ 3, free = 100 * 1024 ^ 2 } end
-check(app:preloadNext(quiet, quiet_chapters[1], 6) == 0, "storage nearly full: nothing")
+skipped("storage is nearly full", "storage nearly full: nothing")
 Storage.space = function() return { total = 8 * 1024 ^ 3, free = 4 * 1024 ^ 3 } end
+app.queue:pause()
+skipped("downloads are paused", "paused downloads: nothing")
+app.queue:resume()
 check(preloads(quiet) == "", "and nothing was queued")
+-- A manga whose source is gone (here: a WeebCentral manga from before).
+local gone = app:entry("weebcentral", { id = "gone", title = "Gone Manga" }, true)
+gone.chapters = { { id = "g1", title = "Chapter 1", number = 1, page_count = 6 }, { id = "g2", title = "Chapter 2", number = 2, page_count = 6 } }
+local n, why = app:preloadNext(gone, gone.chapters[1], 6)
+check(n == 0 and why:find("source not available", 1, true), "source gone: nothing, " .. tostring(why))
+check(last_log():find("source not available (weebcentral)", 1, true), "source gone: logged " .. last_log())
+n, why = app:preloadNext(short, short_chapters[8], 6)
+check(n == 0 and why == "this is the last chapter" and last_log():find("last chapter", 1, true), "last chapter: logged")
+n, why = app:preloadNext(volumes, volume_chapters[1], 190)
+check(n == 0 and why:find("long (190 pages)", 1, true), "a long next chapter: logged " .. tostring(why))
+check(#said == 0, "nothing said on screen: " .. tostring(said[1]))
+app.message, app.toast = message, toast
+-- It starts: logged too.
+local started, started_chapters = manga("started", function() return 30 end)
+check(app:preloadNext(started, started_chapters[3], 30) == 1 and last_log():find("preloading 1 chapter(s) after Chapter 3", 1, true),
+    "queued: logged " .. last_log())
+-- A next chapter whose earlier download failed is tried again.
+local failed, failed_chapters = manga("failed", function() return 30 end)
+local old = app.queue:enqueue(source, failed.manga, failed_chapters[2])
+old.status, old.error = "failed", "HTTP 502"
+check(app:preloadNext(failed, failed_chapters[1], 30) == 1 and old.status == "queued", "a failed download is tried again")
+-- Opened and left again: the chapter right after stays queued, the rest go.
+local left, left_chapters = manga("left", function() return 6 end)
+check(app:preloadNext(left, left_chapters[1], 6) == 3 and preloads(left) == "c2,c3,c4", "3 ahead")
+check(app:cancelPreloads(left, "c1") == 2 and preloads(left) == "c2", "left the manga: the next chapter still comes")
+check(app:cancelPreloads(left) == 1 and preloads(left) == "", "dropped without keep_after")
+for i = #app.queue.items, 1, -1 do
+    local item = app.queue.items[i]
+    if item.manga.id == "started" or item.manga.id == "failed" then table.remove(app.queue.items, i) end
+end
+logger.info = info
 
 -- A download the reader asks for takes a preload over; it then stays.
 local job = app.queue:enqueue(source, long.manga, long_chapters[2])

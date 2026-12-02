@@ -171,6 +171,7 @@ CI.PREFS = {
     download_ahead = int_range(0, 50), preload_next = is_bool,
     update_only_ongoing = is_bool, update_skip_unread = is_bool, update_on_open = is_bool,
     reader_mode = enum("ltr", "rtl", "vertical", "webtoon"), reader_fit = enum("page", "width"),
+    reader_rotate = is_bool,
     tracker_auto_update = is_bool, double_tap_zoom = is_bool,
     browse_langs = flags, show_nsfw = is_bool, open_next_at_end = enum("transition", "always"),
     sleep_screen = enum("page", "page_always", "logo", "name", "text"),

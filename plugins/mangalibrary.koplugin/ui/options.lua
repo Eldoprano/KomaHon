@@ -275,6 +275,17 @@ KINDS.settings = function(self, app)
         choice(self, app, { title = "Default reading mode", get = mode, set = set_mode, options = {
             { value = "ltr", label = "Left to right" }, { value = "rtl", label = "Right to left (manga)" },
             { value = "vertical", label = "Vertical" }, { value = "webtoon", label = "Webtoon" } } }),
+        -- For manga without their own choice (reader menu: Fit, Rotate).
+        choice(self, app, { title = "Default fit and rotation",
+            get = function() return app:pref("reader_fit") .. (app:pref("reader_rotate") and "_rotated" or "") end,
+            set = function(v)
+                app:setPref("reader_fit", v:match("^width") and "width" or "page")
+                app:setPref("reader_rotate", v:find("_rotated", 1, true) ~= nil)
+            end, options = {
+                { value = "page", label = "Fit page" },
+                { value = "width", label = "Fit width" },
+                { value = "page_rotated", label = "Fit page, rotated", sub = "Landscape" },
+                { value = "width_rotated", label = "Fit width, rotated", sub = "Landscape, the page scrolls down" } } }),
         choice(self, app, { title = "At chapter end", get = next_policy, set = set_next, options = {
             { value = "transition", label = "Show next chapter page", sub = "Tap to continue" },
             { value = "always", label = "Open next chapter" } } }),
@@ -286,8 +297,6 @@ KINDS.settings = function(self, app)
                 { value = "logo", label = "Logo" },
                 { value = "name", label = "Name only" },
                 { value = "text", label = "Text only", sub = "A white screen with the sleep message" } } }),
-        { title = "Fit page width (instead of whole page)", check = function() return app:pref("reader_fit") == "width" end,
-          cb = function() app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width") end },
         header("Downloads"),
         page(app, "Download options", (app:pref("delete_after_read") and "Delete after reading"
             or tonumber(app:pref("keep_read_chapters")) and ("Keep last " .. app:pref("keep_read_chapters") .. " read")
