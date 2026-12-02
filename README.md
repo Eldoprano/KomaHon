@@ -43,10 +43,12 @@ KOReader runs, but nothing else has been tried yet.
 - **Read online or download.** An online chapter opens as soon as its first
   pages are in, and the rest arrive while you read. Downloads have a queue
   you can pause, reorder and cancel, survive a restart, can run ahead while
-  you read, and go to the device or an SD card.
+  you read, and go to the device or an SD card. Only the last 3 chapters you
+  read stay downloaded (Settings → Download options → Keep read chapters).
 - **A reader made for manga**: left to right, right to left, vertical and
-  webtoon, set per manga; double-tap zoom; a compact Mihon-style menu; and a
-  page between chapters that takes you to the next one.
+  webtoon, set per manga; double-tap zoom; a page fitted to the width moves
+  up and down with your finger; a compact Mihon-style menu; and a page
+  between chapters that takes you to the next one.
 - **Trackers**: AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori and
   Bangumi. Log in by scanning a QR code with your phone; progress is updated
   after reading. Setup: [TRACKING.md](plugins/mangalibrary.koplugin/TRACKING.md).

@@ -50,6 +50,20 @@ local function leave(app)
     if entry and old.page then app:recordHistory(entry, old.chapter_id, old.page) end
 end
 
+-- The download record to open for a chapter. A chapter inside an old
+-- volume CBZ (several chapters in one file) is taken out of it first
+-- (App:unbundleChapter), so the reader shows that chapter only; if that
+-- fails the volume opens at the chapter's first page (start_page).
+local function prepare(app, entry, chapter_id, record)
+    if record and record.volume_member then
+        record = app:unbundleChapter(entry, chapter_id) or record
+    end
+    return record
+end
+local function start_page(record)
+    return record and record.volume_member and Reader.memberPage(record.path, record.volume_member) or nil
+end
+
 function Reading.showOpening(app, chapter)
     if app.opening_popup then return app.opening_popup end
     local Popup = dofile(HERE .. "ui/progresspopup.lua")
@@ -69,6 +83,12 @@ function Reading.open(app, entry, chapter, record)
         app:message("Could not open the chapter: its file is missing.")
         return false
     end
+    if record.volume_member and not require("apps/reader/readerui").instance then
+        -- Copying the chapter out of its volume takes a moment: card first.
+        Reading.showOpening(app, chapter)
+        UIManager:forceRePaint()
+    end
+    record = prepare(app, entry, chapter.id, record)
     leave(app)
     app.reading = { key = key, chapter_id = tostring(chapter.id), path = record.path,
         member = record.volume_member, stream = record.stream }
@@ -88,7 +108,7 @@ function Reading.open(app, entry, chapter, record)
     app:recordHistory(entry, chapter.id, entry.last_page and entry.last_page[tostring(chapter.id)])
     local ReaderUI = require("apps/reader/readerui")
     local page
-    if record.volume_member then page = Reader.memberPage(record.path, record.volume_member) end
+    if record.volume_member then page = start_page(record) end
     local resume = entry.last_page and entry.last_page[tostring(chapter.id)]
     -- A finished chapter starts at page 1 (a sync may bring the last page
     -- of a chapter read on the phone).
@@ -363,15 +383,16 @@ function Reading.endOfChapter(app, ui)
     local policy = app:pref("open_next_at_end")
     local function open_next()
         if not next_chapter then return end
-        local record = app:isDownloaded(entry, next_chapter.id)
+        local record = prepare(app, entry, next_chapter.id, app:isDownloaded(entry, next_chapter.id))
         if record then
             app.reading = { key = reading.key, chapter_id = tostring(next_chapter.id), path = record.path,
                 member = record.volume_member }
             app.last_reading = app.reading
             app:recordHistory(entry, next_chapter.id, nil)
             pcall(app.downloadAhead, app, entry, next_chapter)
+            local page = start_page(record)
             ui:switchDocument(record.path, true, function(new_ui)
-                Reading.configure(app, new_ui, nil)
+                Reading.configure(app, new_ui, page)
             end)
         else
             app.pending_next = { key = reading.key, chapter = next_chapter }
@@ -411,7 +432,7 @@ function Reading.gotoChapter(app, ui, delta)
     if delta > 0 and not (entry.read and entry.read[reading.chapter_id]) then
         app:markRead(entry, { reading.chapter_id }, true, { from_reader = true })
     end
-    local record = app:isDownloaded(entry, target.id)
+    local record = prepare(app, entry, target.id, app:isDownloaded(entry, target.id))
     if record then
         leave(app)
         app.reading = { key = reading.key, chapter_id = tostring(target.id), path = record.path,
@@ -419,8 +440,9 @@ function Reading.gotoChapter(app, ui, delta)
         app.last_reading = app.reading
         app:recordHistory(entry, target.id, nil)
         pcall(app.downloadAhead, app, entry, target)
+        local page = start_page(record)
         ui:switchDocument(record.path, true, function(new_ui)
-            Reading.configure(app, new_ui, nil)
+            Reading.configure(app, new_ui, page)
         end)
     else
         app.pending_next = { key = reading.key, chapter = target }

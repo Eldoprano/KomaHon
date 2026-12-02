@@ -211,8 +211,40 @@ function Reader.configure(ui, page, opts)
     end
     -- Dragging a zoomed page: follow the finger with quick low-quality
     -- refreshes (like Nickel), then redraw it cleanly when the finger lifts.
+    -- A page fitted to the width and taller than the screen (a rotated
+    -- screen) moves the same way when dragged up or down; sideways swipes
+    -- still turn the page, and taps still step through it.
     local drag = {}
-    local function zoomed() return ui.view and ui.view.zoom_mode == "free" end
+    local function movable()
+        local view = ui.view
+        if not view or view.page_scroll or not view.visible_area or not view.page_area then return nil end
+        if view.zoom_mode == "free" then return "free" end
+        if (view.zoom_mode == "pagewidth" or view.zoom_mode == "contentwidth")
+            and view.page_area.h > view.visible_area.h then
+            return "vertical"
+        end
+    end
+    local function vertical(direction) return direction == "north" or direction == "south" end
+    -- `from` moved by dx, dy, kept on the page (only up and down when the
+    -- page is fitted to the width: the width stays as it is).
+    local function shifted(how, from, dx, dy)
+        local view = ui.view
+        local area = from:copy()
+        if how == "free" then
+            area:offsetWithin(view.page_area, dx, dy)
+        else
+            local bottom = view.page_area.y + view.page_area.h - area.h
+            area.y = math.max(view.page_area.y, math.min(bottom, area.y + dy))
+        end
+        return area
+    end
+    local function move_to(area)
+        local view = ui.view
+        if area == view.visible_area then return false end
+        view.visible_area = area
+        ui:handleEvent(Event:new("ViewRecalculate", view.visible_area, view.page_area))
+        return true
+    end
     local function finish_drag()
         if not drag.start then return false end
         drag.start = nil
@@ -224,14 +256,13 @@ function Reader.configure(ui, page, opts)
         screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
         overrides = { "paging_pan" },
         handler = function(ges)
-            if not zoomed() then return ui.paging:onPan(nil, ges) end
+            local how = movable()
+            if not how or (how == "vertical" and not drag.start and not vertical(ges.direction)) then
+                return ui.paging:onPan(nil, ges)
+            end
             local view = ui.view
             drag.start = drag.start or view.visible_area:copy()
-            local area = drag.start:copy()
-            area:offsetWithin(view.page_area, -ges.relative.x, -ges.relative.y)
-            if area ~= view.visible_area then
-                view.visible_area = area
-                ui:handleEvent(Event:new("ViewRecalculate", view.visible_area, view.page_area))
+            if move_to(shifted(how, drag.start, -ges.relative.x, -ges.relative.y)) then
                 local t = time.now()
                 if not drag.last or t - drag.last >= time.ms(120) then
                     drag.last = t
@@ -258,6 +289,17 @@ function Reader.configure(ui, page, opts)
         overrides = { "paging_swipe" },
         handler = function(ges)
             if finish_drag() then return true end
+            -- A quick flick up or down that never became a drag: move the
+            -- page by the flick's length (at the page's edge: as before).
+            local how = movable()
+            if how and vertical(ges.direction) and tonumber(ges.distance) then
+                local view = ui.view
+                local dy = ges.direction == "north" and ges.distance or -ges.distance
+                if move_to(shifted(how, view.visible_area, 0, dy)) then
+                    UIManager:setDirty(view.dialog, "ui")
+                    return true
+                end
+            end
             return ui.paging:onSwipe(nil, ges)
         end,
     }

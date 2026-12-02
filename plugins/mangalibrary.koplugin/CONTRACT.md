@@ -99,7 +99,7 @@ library["<source_id>:<manga_id>"] = {
   read = { [id] = true },
   bookmarks = { [id] = true },
   last_page = { [id] = page_number },
-  downloads = { [id] = { path=, volume_member= } },  -- volume_member: chapter inside an old merged volume CBZ (no longer created, still readable)
+  downloads = { [id] = { path=, volume_member= } },  -- volume_member: chapter inside an old merged volume CBZ (no longer created); copied out into its own CBZ when opened (legacyvolume.lua, App:unbundleChapter)
   history = { chapter_id=, time=unix seconds },
   last_update = unix seconds, new_chapters = { [id] = unix seconds },
   trackers = { anilist = { remote_id=, title=, status=, progress=, score=,
