@@ -46,7 +46,8 @@ local DEFAULT_PREFS = {
     sync_auto = true,               -- SyncYomi: sync on open, after reading, on Wi-Fi
     auto_download_new = false, auto_download_limit = 5,
     delete_after_read = false,
-    download_ahead = 0,             -- chapters to fetch ahead while reading
+    keep_read_chapters = 3,         -- downloads of read chapters kept behind the one finished (false: all)
+    download_ahead = 0,            -- chapters to fetch ahead while reading
     preload_next = true,            -- have the next chapters ready while reading (App:preloadNext)
     update_only_ongoing = false, update_skip_unread = false,
     update_on_open = false, last_library_update = 0,
@@ -1293,6 +1294,53 @@ function App:onChaptersRead(entry, ids, opts)
         end
         if #now_ids > 0 then self:deleteDownloads(entry, now_ids, true) end
     end
+    if opts and opts.from_reader then
+        for _, id in ipairs(ids) do pcall(self.pruneReadBacklog, self, entry, id) end
+    end
+end
+
+-- "Keep read chapters": once chapter K was finished in the reader, the
+-- downloads of read chapters before the last N read ones (K included) are
+-- deleted. Unread chapters, bookmarked chapters and the open file stay.
+-- A chapter still inside an old volume CBZ goes only together with every
+-- other chapter in that file (App:deleteDownloads).
+function App:pruneReadBacklog(entry, chapter_id)
+    local keep = self:pref("keep_read_chapters")
+    keep = tonumber(keep)
+    if not keep or keep < 0 or not entry.downloads or not next(entry.downloads) then return 0 end
+    keep = math.max(1, math.floor(keep)) -- the chapter just finished always stays
+    chapter_id = tostring(chapter_id)
+    local list = App.sortChapters(entry.chapters or {}, false)
+    local index
+    for i, c in ipairs(list) do
+        if tostring(c.id) == chapter_id then index = i; break end
+    end
+    if not index then return 0 end
+    local read = entry.read or {}
+    local counted, cutoff = 0, nil
+    for i = index, 1, -1 do
+        if read[tostring(list[i].id)] then
+            counted = counted + 1
+            if counted == keep then cutoff = i; break end
+        end
+    end
+    if not cutoff then return 0 end
+    local open = self.reading and self.reading.path
+    local ids = {}
+    for i = 1, cutoff - 1 do
+        local id = tostring(list[i].id)
+        local record = entry.downloads[id]
+        if type(record) == "table" and record.path and read[id]
+            and not (entry.bookmarks and entry.bookmarks[id]) and record.path ~= open then
+            ids[#ids + 1] = id
+        end
+    end
+    if #ids == 0 then return 0 end
+    local removed = self:deleteDownloads(entry, ids, true)
+    if removed > 0 then
+        logger.info("mangalibrary: kept the last", keep, "read chapters; deleted", removed, "older download(s)")
+    end
+    return removed
 end
 
 -- Send reading progress to the linked trackers. One update runs at a time:
@@ -1393,17 +1441,111 @@ end
 
 function App:deleteDownloads(entry, ids, quiet)
     local removed = 0
+    local asked, volumes = {}, {}
+    for _, id in ipairs(ids) do asked[tostring(id)] = true end
     for _, id in ipairs(ids) do
         id = tostring(id)
         local record = entry.downloads and entry.downloads[id]
-        if record and record.path and not record.volume_member then
+        if record and record.path and record.volume_member then
+            volumes[record.path] = true
+        elseif record and record.path then
             if App.removeChapterFile(record.path) then removed = removed + 1 end
             entry.downloads[id] = nil
+        end
+    end
+    -- An old volume CBZ holds several chapters: it goes only when every
+    -- chapter still in it is to be deleted (and it is not open).
+    for path in pairs(volumes) do
+        local users = self:volumeUsers(path)
+        local all = not (self.reading and self.reading.path == path)
+        for _, u in ipairs(users) do
+            if u.entry ~= entry or not asked[u.id] then all = false end
+        end
+        if all then
+            if App.removeChapterFile(path) then removed = removed + #users end
+            for _, u in ipairs(users) do entry.downloads[u.id] = nil end
         end
     end
     self:save(entry)
     if not quiet then self:toast(removed .. " download(s) deleted") end
     return removed
+end
+
+-- The download records that still point at an old volume CBZ:
+-- { { entry, id, record } }.
+function App:volumeUsers(path)
+    local users = {}
+    for _, entry in pairs(self.library) do
+        for id, record in pairs(entry.downloads or {}) do
+            if type(record) == "table" and record.path == path then
+                users[#users + 1] = { entry = entry, id = tostring(id), record = record }
+            end
+        end
+    end
+    return users
+end
+
+-- A chapter inside an old volume CBZ (several chapters joined in one file
+-- for Kobo's own reader; no longer made) becomes a chapter of its own
+-- before it is opened: its pages are copied into a CBZ next to the volume
+-- (LegacyVolume.extract) and its download record points there. So the
+-- reader shows that chapter only, its last page marks it read, and the
+-- next chapter opens after the transition page like any other. The volume
+-- is deleted once no chapter is left in it. When this cannot be done (no
+-- room), the record stays and the volume opens at the chapter's page as
+-- before. Returns the chapter's (updated) download record.
+App.UNBUNDLE_SPARE = 16 * 1024 * 1024 -- storage left free after copying a chapter out
+function App:unbundleChapter(entry, chapter_id)
+    local id = tostring(chapter_id)
+    local record = entry.downloads and entry.downloads[id]
+    if not (type(record) == "table" and record.volume_member and record.path)
+        or lfs.attributes(record.path, "mode") ~= "file" then
+        return record
+    end
+    local LegacyVolume = dofile(HERE .. "legacyvolume.lua")
+    local volume = record.path
+    local ok, result = pcall(function()
+        local chapters = assert(LegacyVolume.chapters(volume), "Not a volume CBZ")
+        local chapter = assert(LegacyVolume.find(chapters, record.volume_member),
+            "Chapter not found in volume: " .. tostring(record.volume_member))
+        local bytes = 0
+        for _, page in ipairs(chapter.pages) do bytes = bytes + page.compressed + 200 end
+        local space = dofile(HERE .. "storage.lua").space(volume:match("^(.*)/[^/]+$"))
+        assert(not space or space.free >= bytes + App.UNBUNDLE_SPARE, "Not enough free storage")
+        local target = LegacyVolume.target(volume, record.volume_member)
+        LegacyVolume.extract(volume, record.volume_member, target)
+        return { path = target, first = chapter.first, last = chapter.last, pages = #chapter.pages }
+    end)
+    if not ok then
+        logger.warn("mangalibrary: could not take", tostring(record.volume_member), "out of its volume:", result)
+        return record
+    end
+    logger.info("mangalibrary: took", tostring(record.volume_member), "out of", volume, "into", result.path)
+    record.path, record.volume_member, record.pages = result.path, nil, result.pages
+    -- Pages saved for it were pages of the whole volume.
+    local function relative(page)
+        page = tonumber(page)
+        if page and page >= result.first and page <= result.last then return page - result.first + 1 end
+    end
+    if entry.last_page and entry.last_page[id] then entry.last_page[id] = relative(entry.last_page[id]) end
+    if entry.history and entry.history.chapter_id == id and entry.history.page then
+        entry.history.page = relative(entry.history.page)
+    end
+    self:save(entry)
+    self:dropVolumeIfUnused(volume)
+    return record
+end
+
+-- Delete an old volume CBZ nobody points at any more (later when it is open).
+function App:dropVolumeIfUnused(path)
+    if #self:volumeUsers(path) > 0 then return false end
+    if self.reading and self.reading.path == path then
+        self.pending_delete = self.pending_delete or {}
+        self.pending_delete[#self.pending_delete + 1] = { volume = path }
+        return false
+    end
+    logger.info("mangalibrary: every chapter is out of", path, "; deleting it")
+    return App.removeChapterFile(path)
 end
 
 function App:recordHistory(entry, chapter_id, page)
@@ -2343,8 +2485,10 @@ function App:flushPendingDeletes()
     local list = self.pending_delete
     self.pending_delete = nil
     for _, p in ipairs(list or {}) do
-        local entry = self.library[p.key]
-        if entry and not (self.reading and self.reading.chapter_id == p.id) then
+        local entry = p.key and self.library[p.key]
+        if p.volume then
+            self:dropVolumeIfUnused(p.volume)
+        elseif entry and not (self.reading and self.reading.chapter_id == p.id) then
             self:deleteDownloads(entry, { p.id }, true)
         end
     end

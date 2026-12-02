@@ -289,7 +289,9 @@ KINDS.settings = function(self, app)
         { title = "Fit page width (instead of whole page)", check = function() return app:pref("reader_fit") == "width" end,
           cb = function() app:setPref("reader_fit", app:pref("reader_fit") == "width" and "page" or "width") end },
         header("Downloads"),
-        page(app, "Download options", (app:pref("delete_after_read") and "Delete after reading" or "Keep after reading") ..
+        page(app, "Download options", (app:pref("delete_after_read") and "Delete after reading"
+            or tonumber(app:pref("keep_read_chapters")) and ("Keep last " .. app:pref("keep_read_chapters") .. " read")
+            or "Keep after reading") ..
             ((app:pref("download_ahead") or 0) > 0 and (" · ahead " .. app:pref("download_ahead")) or ""), "download_options", "download"),
         action("Download queue", nil, function() app:open("downloads") end, "download"),
         header("Sources and tracking"),
@@ -371,6 +373,12 @@ end
 KINDS.download_options = function(self, app)
     return "Download options", {
         toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
+        choice(self, app, { title = "Keep read chapters", get = function() return app:pref("keep_read_chapters") end,
+            set = function(v) app:setPref("keep_read_chapters", v) end, options = {
+                { value = false, label = "All", sub = "Read chapters stay downloaded" },
+                { value = 1, label = "Last 1" }, { value = 2, label = "Last 2" },
+                { value = 3, label = "Last 3", sub = "When you finish a chapter, older read chapters are deleted" },
+                { value = 5, label = "Last 5" }, { value = 10, label = "Last 10" } } }),
         toggle(app, "preload_next", "Preload next chapters while reading",
             "The next 1 to 3 chapters, fewer when they are long. Removed a day after reading"),
         choice(self, app, { title = "Download ahead while reading", get = function() return app:pref("download_ahead") or 0 end,
