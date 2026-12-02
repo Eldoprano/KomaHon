@@ -371,9 +371,9 @@ end
 function Library:deleteSelectedDownloads()
     local app = self.app
     local entries = self:selectedEntries()
-    local bytes, count, with = 0, 0, 0
+    local bytes, count, with, seen = 0, 0, 0, {}
     for _, entry in ipairs(entries) do
-        local b, n = app:downloadUsage(entry)
+        local b, n = app:downloadUsage(entry, seen)
         bytes, count = bytes + b, count + n
         if n > 0 then with = with + 1 end
     end

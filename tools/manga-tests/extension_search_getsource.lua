@@ -1,4 +1,4 @@
--- Browse → Extensions: the search box (by name, case-insensitive), Wi-Fi
+-- Browse → Extensions: the search (top bar icon; by name, case-insensitive), Wi-Fi
 -- asked for before installing, and "Get source" for a library manga whose
 -- source is gone but whose extension the server lists (manga screen, Migrate,
 -- Browse → Migrate). Run via run.py.
@@ -27,16 +27,24 @@ app.extensions.list = function() return EXTS end
 app:showTab("browse", { tab = 2 })
 local b = app:top()
 b:refresh()
-check(strings(b):find("Search extensions", 1, true), "search box above the list")
+local function has_icon(screen, name)
+    for _, op in ipairs(screen.ops) do
+        if op.kind == "widget" and tostring(op.widget.file or ""):find("/" .. name .. ".svg", 1, true) then return op end
+    end
+end
+check(not strings(b):find("Search extensions", 1, true), "no search row in the list")
 local rows = b:extensionRows()
-check(rows[1].icon == "search" and rows[1].title == "Search extensions", "search box is the first row")
+check(rows[1].icon ~= "search", "the list starts with the repos, not a search row")
+local search_icon, refresh_icon = has_icon(b, "search"), has_icon(b, "refresh")
+check(search_icon and refresh_icon and search_icon.y == refresh_icon.y and search_icon.x < refresh_icon.x,
+    "search icon in the top bar, next to refresh")
 check(strings(b):find("Comick", 1, true) and not strings(b):find("Japanese Thing", 1, true),
     "language filter applies without a search")
 
 local inputs = {}
 local real_input = app.input
 app.input = function(_, title, value, cb) inputs[#inputs + 1] = { title = title, value = value, cb = cb } end
-tap(b, "Search extensions")
+H.hitAt(b, search_icon.x + 4, search_icon.y + 4).tap()
 check(#inputs == 1 and inputs[1].title == "Search extensions", "tapping the box asks for text (keyboard)")
 inputs[1].cb("  MANGA ")
 local seen = strings(b)
@@ -109,7 +117,7 @@ app:open("manga", { entry = lost, key = app:entryKey(lost) })
 local m = app:top()
 m:refresh()
 local text = strings(m)
-check(text:find("Get source", 1, true) and text:find("The server has Asura Scans", 1, true), "banner offers Get source")
+check(text:find("Get source", 1, true) and text:find("On the server: Asura Scans", 1, true), "banner offers Get source")
 tap(m, "Get source")
 check(installs[#installs] == "Asura Scans", "one tap installs the extension")
 check(not app:sourceGone(lost.source) and app.sources[lost.source], "the manga's source works again")

@@ -35,9 +35,11 @@ function Browse:build()
         }
     elseif self.tab == 2 then
         actions = {
+            { icon = "search", cb = function() self:askExtensionSearch() end },
             { icon = "refresh", cb = function() self:refreshExtensions() end },
             { icon = "menu", cb = function() self:extensionMenu() end },
         }
+        self:wantExtensions()
     end
     local y = self:topBar{ title = "Browse", subtitle = self.status, actions = actions }
     y = y + self:tabStrip({ { label = "Sources" }, { label = "Extensions" }, { label = "Migrate" } }, self.tab, y,
@@ -320,13 +322,15 @@ function Browse:extensionRows()
         self.empty_text = "No extensions."
         return rows
     end
-    if #list > 0 then rows[#rows + 1] = self:extSearchRow(searching and matches or nil) end
+    -- While searching: what was searched for, and Clear (the search itself
+    -- is the icon in the top bar).
+    if searching then rows[#rows + 1] = self:extSearchRow(matches) end
     rows[#rows + 1] = self:repoRow()
     -- Right below it, on the first page: the available list can be
     -- hundreds of rows long, a hint at its end is never seen.
     rows[#rows + 1] = self:nsfwHintRow("extensions", hidden, "Extensions")
-    if #list == 0 then
-        -- Nothing read from the server yet (first start, or it was offline).
+    if not app.extensions:hasFullList() and not self.status then
+        -- Only the installed ones are known (first start, or offline).
         rows[#rows + 1] = { title = "Load the extension list", icon = "refresh",
             subtitle = "From " .. (shared and "the KomaHon server" or "your Suwayomi server") .. " (turns Wi-Fi on if needed)",
             cb = function() self:loadExtensions() end }
@@ -355,27 +359,42 @@ function Browse:extensionRows()
     self.empty_text = "No extensions."
     if searching and matches <= 0 then
         rows[#rows + 1] = { title = 'Nothing named "' .. self.ext_query .. '"', icon = "info",
-            subtitle = "Tap the search box to try another name" }
+            subtitle = "Tap the search icon to try another name" }
     end
     return rows
 end
 
--- The search box above the extension list: tap to type a name, Clear to
--- leave the search.
+-- The search: the icon in the top bar asks for a name; while a search is
+-- on, a row above the list says what was searched for, with Clear.
+function Browse:askExtensionSearch()
+    self.app:input("Search extensions", self.ext_query or "", function(text) self:searchExtensions(text) end,
+        { hint = "Extension name" })
+end
+
 function Browse:extSearchRow(count)
-    local q = self.ext_query or ""
-    local row = { icon = "search" }
-    if q == "" then
-        row.title, row.subtitle = "Search extensions", "By name"
-    else
-        row.title = '"' .. q .. '"'
-        row.subtitle = (count or 0) .. (count == 1 and " extension" or " extensions")
-        row.button = { label = "Clear", style = "text", cb = function() self:searchExtensions("") end }
-    end
-    row.cb = function()
-        self.app:input("Search extensions", q, function(text) self:searchExtensions(text) end, { hint = "Extension name" })
-    end
-    return row
+    return { icon = "search", title = '"' .. (self.ext_query or "") .. '"',
+        subtitle = (count or 0) .. (count == 1 and " extension" or " extensions"),
+        button = { label = "Clear", style = "text", cb = function() self:searchExtensions("") end },
+        cb = function() self:askExtensionSearch() end }
+end
+
+-- The Extensions tab lists every extension of the server from its first
+-- open: when only the installed ones are known here, the whole list is read
+-- (once per visit, only when already online; offline, a row offers it).
+function Browse:wantExtensions()
+    local ext = self.app.extensions
+    if self.ext_asked or not ext or not ext.ensureList or ext:hasFullList() then return end
+    if not ext:isOnline() then return end
+    self.ext_asked = true
+    self.status = "Loading extensions…"
+    -- After this build: the answer may come at once.
+    require("ui/uimanager"):nextTick(function()
+        ext:ensureList(function(err)
+            self.status = nil
+            if err and err ~= "offline" then self.app:toast("Could not load the extensions") end
+            if not self.closed then self:refresh() end
+        end)
+    end)
 end
 
 function Browse:searchExtensions(text)
@@ -416,11 +435,11 @@ function Browse:loadExtensions()
     app:online(function()
         self.status = "Loading extensions…"
         if not self.closed then self:refresh() end
-        app.extensions:checkUpdates(function(err)
+        app.extensions:loadList(function(err)
             self.status = nil
             if err then app:message("Could not load the extensions:\n" .. tostring(err)) end
             if not self.closed then self:refresh() end
-        end, { force = true })
+        end)
     end)
 end
 
@@ -525,12 +544,13 @@ function Browse:migrateRows()
         return a < b
     end)
     for _, id in ipairs(ids) do
-        local ext = not app.sources[id] and app:sourceProvider(id) or nil
+        local fix = not app.sources[id] and app:sourceFix(id) or nil
         local row = { title = names[id], right = tostring(counts[id]),
             subtitle = app.sources[id] and "Installed" or (app:sourceGone(id) and app.GONE_TEXT or "Not installed"),
             cb = function() app:open("migrate", { source_id = id }) end }
-        if ext then
-            row.subtitle = app.GONE_TEXT .. " · the server has " .. ext.name
+        if fix then
+            row.subtitle = (app:sourceGone(id) and app.GONE_TEXT or "Not installed")
+                .. (fix.ext and (" · the server has " .. fix.ext.name) or "")
             row.button = { label = "Get source", style = "filled", cb = function()
                 app:offerGetSource(self:firstEntry(id), function() if not self.closed then self:refresh() end end,
                     function() if not self.closed then self:refresh() end end)

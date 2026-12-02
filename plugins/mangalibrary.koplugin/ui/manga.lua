@@ -18,9 +18,33 @@ function MangaScreen:setup()
     self.key = self.app:entryKey(self.entry)
 end
 
+-- The manga moved to another source ("Get source" of a source KomaHon once
+-- had built in): show its new entry.
+function MangaScreen:follow(moved)
+    local app = self.app
+    local key = moved and app:entryKey(moved) or app.moved_entries[self.key]
+    local entry = key and app.library[key]
+    if not entry or entry == self.entry then return false end
+    self.entry, self.key = entry, key
+    self.selected, self.page, self.positioned, self.anchor = {}, 1, nil, nil
+    self.kept_gen = nil
+    self:dropPage()
+    return true
+end
+
 function MangaScreen:onShown()
+    self:follow()
     local entry = self.app.library[self.key] or self.entry
     self.entry = entry
+    -- A missing source: whether the server has it needs its whole extension
+    -- list. Read it now when online and not known yet (never asks for Wi-Fi).
+    local ext = self.app.extensions
+    if self.app:sourceMissing(entry) and ext and not self.list_asked and not ext:hasFullList() then
+        self.list_asked = true
+        ext:ensureList(function(_, loaded)
+            if loaded and not self.closed then self.kept_gen = nil; self:refresh() end
+        end)
+    end
     local stale = not entry.favorite and os.time() - (entry.last_update or 0) > 3600
     -- Offline: show what is stored; only ask for Wi-Fi when there is nothing
     -- to show at all (a manga opened from Browse without a chapter list).
@@ -39,15 +63,30 @@ function MangaScreen:migrate()
     self.app:open("migrate", { entry = self.entry })
 end
 
--- "Get source": install the server's extension for the gone source.
+-- "Get source": install the server's extension for the missing source
+-- (its extension list is read first when needed); the manga works again
+-- right here.
 function MangaScreen:getSource()
     local app = self.app
-    app:offerGetSource(self.entry, function()
+    if app:isOnline() then
+        self.status = "Getting the source…"
+        self:refresh()
+    end
+    local function done() self.status = nil end
+    app:offerGetSource(self.entry, function(moved)
+        done()
         if self.closed then return end
+        local switched = self:follow(moved)
         self.kept_gen = nil
         self:refresh()
-        self:fetch()
-    end, function() if not self.closed then self:migrate() end end)
+        if not switched then self:fetch() end
+    end, function()
+        done()
+        if not self.closed then self:refresh(); self:migrate() end
+    end, function()
+        done()
+        if not self.closed then self:refresh() end
+    end)
 end
 
 function MangaScreen:fetch()
@@ -131,6 +170,7 @@ local function fmt_date(t)
 end
 
 function MangaScreen:build()
+    self:follow()
     local app, m, entry = self.app, self.m, self.entry
     local nsel = 0
     for _ in pairs(self.selected) do nsel = nsel + 1 end
@@ -147,24 +187,18 @@ function MangaScreen:build()
             } }
     elseif self.list_mode then
         -- All chapters, full screen: no header, sort and filter at hand.
-        local desc = app:pref("chapter_sort_desc")
         y = self:topBar{ title = entry.manga.title or "", subtitle = #(entry.chapters or {}) .. " chapters",
             back = function() self:showAllChapters(false) end,
             actions = {
-                { icon = desc and "arrow_down" or "arrow_up", cb = function()
-                    app:setPref("chapter_sort_desc", not desc)
-                    self.page = 1
-                    self:refresh()
-                end },
+                { icon = "download", cb = function() self:downloadMenu() end },
                 { icon = "filter", cb = function() app:open("options", { kind = "chapters", entry = entry }) end },
                 { icon = "menu", cb = function() self:overflow() end },
             } }
     else
-        local gone = app:sourceGone(entry)
-        y = self:topBar{ title = app:sourceName(entry.source, gone), back = function() app:pop() end,
+        y = self:topBar{ title = app:sourceName(entry.source, true, entry), subtitle = self.status,
+            back = function() app:pop() end,
             actions = {
-                gone and { icon = "swap", cb = function() self:migrate() end }
-                    or { icon = "download", cb = function() self:downloadMenu() end },
+                { icon = "download", cb = function() self:downloadMenu() end },
                 { icon = "filter", cb = function() app:open("options", { kind = "chapters", entry = entry }) end },
                 { icon = "menu", cb = function() self:overflow() end },
             } }
@@ -323,8 +357,8 @@ function MangaScreen:buildHeader(y)
         self:text(author, tx, ty, tw, { size = 13, color = Kit.DARK }); ty = ty + S(22)
     end
     local status = STATUS[manga.status or ""] or (manga.status and tostring(manga.status))
-    local gone = app:sourceGone(entry)
-    self:text((status and (status .. " • ") or "") .. app:sourceName(entry.source, gone), tx, ty, tw, { size = 13, color = Kit.DARK })
+    local missing = app:sourceMissing(entry)
+    self:text((status and (status .. " • ") or "") .. app:sourceName(entry.source, true, entry), tx, ty, tw, { size = 13, color = Kit.DARK })
     ty = ty + S(22)
     if entry.favorite then
         local unread, dl = app:unreadCount(entry), app:downloadedCount(entry)
@@ -348,20 +382,25 @@ function MangaScreen:buildHeader(y)
         self:hit(ax, by, aw, bh, a.cb)
     end
     by = by + bh + S(4)
-    if gone then
-        -- The source is gone: say so, and offer the way forward.
+    if missing then
+        -- The source is missing: say so, and offer the way forward.
         local gh = S(54)
         local bw = S(104)
         self:border(m.pad, by, m.w - 2 * m.pad, gh, 1, Kit.GRAY)
         self:icon("info", m.pad + S(10), by + math.floor((gh - S(24)) / 2), S(24))
         local gx = m.pad + S(44)
         local gw = m.w - m.pad - gx - bw - S(16)
-        self:text(app.GONE_TEXT, gx, by + S(7), gw, { size = 14, bold = true })
-        local ext = app:sourceProvider(entry.source, entry)
-        self:text(ext and ("The server has " .. ext.name) or "What you read and downloaded is kept",
-            gx, by + S(29), gw, { size = 12, color = Kit.DARK })
-        -- The server has the extension: one tap gets it (Migrate stays in the menu).
-        if ext then
+        self:text(app:sourceGone(entry) and app.GONE_TEXT or app.MISSING_TEXT, gx, by + S(7), gw, { size = 14, bold = true })
+        local fix = app:sourceFix(entry.source, entry)
+        local cfg = app:suwayomiConfig()
+        -- Not known yet whether the server has it: the tap reads its list first.
+        local offer = fix or (cfg and cfg.url and app.extensions and not app.extensions:hasFullList())
+        local line = app:sourceName(entry.source, true, entry)
+        if fix and fix.ext then line = "On the server: " .. tostring(fix.ext.name)
+        elseif fix then line = line .. " is installed" end
+        self:text(line, gx, by + S(29), gw, { size = 12, color = Kit.DARK })
+        -- One tap gets it (Migrate stays in the menu).
+        if offer then
             self:button("Get source", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:getSource() end, "filled")
         else
             self:button("Migrate", m.w - m.pad - bw - S(8), by + S(8), bw, gh - S(16), function() self:migrate() end, "filled")
@@ -646,22 +685,36 @@ function MangaScreen:unreadChapters(n)
     return out
 end
 
+-- Mihon's download menu: the next unread chapters, all unread, or delete
+-- the read ones.
 function MangaScreen:downloadMenu()
     local app = self.app
-    local function q(list) app:downloadChapters(self.entry, list); self:refresh() end
+    local function q(list)
+        if #list == 0 then return app:toast("No unread chapters left to download") end
+        app:downloadChapters(self.entry, list)
+        self:refresh()
+    end
     app:menu("Download", {
         { text = "Next chapter", callback = function() q(self:unreadChapters(1)) end },
         { text = "Next 5 chapters", callback = function() q(self:unreadChapters(5)) end },
         { text = "Next 10 chapters", callback = function() q(self:unreadChapters(10)) end },
-        { text = "Custom…", callback = function()
-            app:input("How many unread chapters?", "20", function(text)
-                local n = tonumber(text)
-                if n and n > 0 then q(self:unreadChapters(math.floor(n))) end
-            end, { number = true })
-        end },
-        { text = "Unread", callback = function() q(self:unreadChapters(math.huge)) end },
-        { text = "All", callback = function() q(self.entry.chapters or {}) end },
+        { text = "Next 25 chapters", callback = function() q(self:unreadChapters(25)) end },
+        { text = "All unread", callback = function() q(self:unreadChapters(math.huge)) end },
+        { text = "Delete read", callback = function() self:deleteRead() end },
     })
+end
+
+function MangaScreen:deleteRead()
+    local app = self.app
+    local list, bytes = app:readDownloads(self.entry)
+    if #list == 0 then return app:toast("No read chapters are downloaded") end
+    local Storage = dofile(HERE .. "../storage.lua")
+    app:confirm("Delete " .. #list .. " read chapter" .. (#list == 1 and "" or "s") .. "?\nThis frees "
+        .. Storage.size(bytes) .. ".", "Delete", function()
+        local n = app:deleteDownloads(self.entry, list, true)
+        app:toast(n .. " downloaded chapter" .. (n == 1 and "" or "s") .. " deleted")
+        if not self.closed then self:refresh() end
+    end)
 end
 
 function MangaScreen:readerModeMenu()
@@ -690,10 +743,12 @@ function MangaScreen:overflow()
         { text = "Mark all as read", callback = function()
             app:markRead(entry, ids(entry.chapters or {}), true); self:refresh() end },
         { text = "Delete all downloads", callback = function()
-            local list = {}
-            for id in pairs(entry.downloads or {}) do list[#list + 1] = id end
-            app:confirm("Delete " .. #list .. " downloaded chapter file(s)?", "Delete", function()
-                app:deleteDownloads(entry, list); self:refresh()
+            local _, count = app:downloadUsage(entry)
+            if count == 0 then return app:toast("No downloaded chapters") end
+            app:confirm("Delete " .. count .. " downloaded chapter" .. (count == 1 and "" or "s") .. "?", "Delete", function()
+                local n = app:deleteAllDownloads(entry)
+                app:toast(n .. " downloaded chapter" .. (n == 1 and "" or "s") .. " deleted")
+                self:refresh()
             end)
         end },
         { text = "Show source link", enabled = entry.manga.url ~= nil, callback = function()

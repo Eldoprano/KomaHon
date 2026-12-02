@@ -51,9 +51,11 @@ Which source a manga opens with:
 
 Older versions of KomaHon had MangaDex, WeebCentral and 34 other sources
 built in. Manga added with them stay in the library, with what you read and
-downloaded, and say **Source not available**; **Migrate** moves one to the
-matching Mihon extension (More → *Migrate N manga from removed sources*
-goes through all of them). Until then a backup or a sync still carries them
+downloaded, and say **Source not available**. Where the server has the
+Mihon extension that replaced the source, **Get source** on the manga page
+installs it and moves the manga there with what you read and downloaded;
+otherwise **Migrate** moves one to a matching Mihon extension (More →
+*Migrate N manga from removed sources* goes through all of them). Until then a backup or a sync still carries them
 as the Mihon manga they are, so the phone keeps seeing them and their
 progress, and they come back to the same entry here.
 

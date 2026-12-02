@@ -458,7 +458,8 @@ function Backup.mihonSource(our_source, entry)
     local a = REGISTRY.by_id[our_source] or KNOWN[our_source]
     if a then return a.mihon_id, a.name end
     local sid = type(our_source) == "string" and our_source:match("^suwayomi:(%-?%d+)$")
-    if sid then return sid, nil end
+    -- (The name stored when the manga was added, for the backup's source list.)
+    if sid then return sid, entry and type(entry.source_name) == "string" and entry.source_name or nil end
     return nil
 end
 

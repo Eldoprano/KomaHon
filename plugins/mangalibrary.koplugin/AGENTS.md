@@ -22,7 +22,7 @@ Core (no UI widgets in these, so they load in plain LuaJIT tests):
 | `directhosts.lua` | Sites that refuse downloads straight from this reader (pages in `download.lua`, covers in `covercache.lua`): after two failures in a row they are left alone for a few hours and the server is used at once. Kept in `cache/mangalibrary-direct-hosts`, because downloads run in separate processes. |
 | `reading.lua` | Bridge to KOReader's reader: open chapter, history, mark read, transition page, back to manga page. `reader.lua` configures the opened reader (tap zones, direction, zoom, dragging a zoomed or width-fitted page). |
 | `suwayomi.lua` | Suwayomi-Server GraphQL client and source adapter: every source is a Mihon extension on a Suwayomi server. `Suwayomi.config(settings)` says which server: the reader's own, else the KomaHon server from `buildconfig.lua` (`cfg.shared = true`). |
-| `extensions.lua` | Extension manager: keeps the server's source, extension and repo lists in the settings (Browse works offline), makes the source adapters, installs and updates extensions on the server. |
+| `extensions.lua` | Extension manager: keeps the server's source, installed-extension and repo lists in the settings and its whole extension list in `cache/mangalibrary-extensions.bin` (Browse works offline; `ensureList` reads it from the server when needed), names a numeric Mihon source id from that list (`nameForId`), makes the source adapters, installs and updates extensions on the server. |
 | `removedsources.lua`, `mihonmap.lua` | The Lua sources KomaHon used to ship (MangaDex, WeebCentral, 34 catalog sources) are gone. Their names and Mihon id mapping stay, so library manga from them are kept, shown as "Source not available", migrated, and still go through backups and sync unchanged. |
 | `backup.lua`, `protobuf.lua`, `gzip.lua` | Mihon `.tachibk` format, library mapping, Mihon source ids. |
 | `sync.lua` | SyncYomi v1/v2 client and merge rules. |
@@ -292,10 +292,15 @@ send a login to the default server. Change servers with
 `app:setSuwayomiServer(cfg)`, which drops what the old one listed.
 
 **Sources that are gone.** `app.sources` holds only what the Suwayomi server
-runs. A library entry of another source (`app:sourceGone(entry)`) must stay
+runs. A library entry of another source (`app:sourceMissing(entry)`: gone
+for good, `app:sourceGone`, or a Suwayomi source not installed) must stay
 usable: it keeps read state and downloads, opens downloaded chapters, says
-"Source not available" and leads to Migrate. Do not drop or rewrite such
-entries, and keep `removedsources.lua` in step with what backups need.
+"Source not available"/"not installed" with the source's name (never a raw
+id: `app:sourceName(id, plain, entry)`) and offers **Get source**
+(`app:sourceFix`/`getSource`; a removed built-in source moves to the
+extension that replaced it, `app:convertGone`) or Migrate. Do not drop such
+entries otherwise, and keep `removedsources.lua` in step with what backups
+need.
 
 **Offline-first.** Ask for Wi-Fi only when the user asked for something that
 needs it (`app:online(fn)`). Background checks (extension updates, auto

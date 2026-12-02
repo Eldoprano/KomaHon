@@ -26,6 +26,7 @@ return function(root, name)
     app.covers.start = function() end
     app.queue._schedule = function() end
     app.extensions.checkUpdates = function() end
+    app.extensions.loadList = function(_, cb) if cb then cb("no network in this test") end end
     app.online = function(_, fn) return fn() end
 
     local H = { app = app, tmp = TMP, count = 0 }

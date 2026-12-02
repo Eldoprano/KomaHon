@@ -477,7 +477,7 @@ function Queue:_spawn(item, source)
     local pid, err = Memory.fork(function()
         local ok, result = pcall(function()
             local http = http_factory() -- never use the UI's modal HTTP executor in a child
-            local pages = source:pages(http, item.chapter)
+            local pages = source:pages(http, item.chapter, item.manga)
             return download.run(http, item.source_id, item.manga, item.chapter, pages, root,
                 function(done, total, message)
                     -- Progress is only shown: a full storage must not stop

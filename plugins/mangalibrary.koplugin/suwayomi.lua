@@ -824,8 +824,10 @@ function Suwayomi:resolveChapter(source_id, chapter, http)
         if tostring(node.manga and node.manga.sourceId) == tostring(source_id) then return int_id(node.id, "chapter id") end
     end
     if is_numeric_id(url) then return tonumber(url) end
-    error("Suwayomi does not know this chapter yet; open the manga once to refresh its chapters", 0)
+    error(Suwayomi.UNKNOWN_CHAPTER, 0)
 end
+Suwayomi.UNKNOWN_CHAPTER = "Suwayomi does not know this chapter yet"
+Suwayomi.CHAPTER_GONE = "This chapter is no longer on the source. Refresh the manga to get its current chapters."
 
 -- Library-facing copies: id = source URL, numeric id kept as suwayomi_id.
 local function url_keyed(item)
@@ -1091,8 +1093,26 @@ function Suwayomi:makeSource(src, opts)
         for _, c in ipairs(list) do url_keyed(c) end
         return list
     end
-    function adapter:pages(http, chapter)
-        local cid = client:resolveChapter(sid, chapter, http)
+    -- manga (optional): the chapter's manga. A chapter the server has not
+    -- listed yet (the chapter list came from a sync or another server) is
+    -- found by having the server read the manga's chapters, once.
+    function adapter:pages(http, chapter, manga)
+        local found, cid = pcall(client.resolveChapter, client, sid, chapter, http)
+        if not found then
+            if not (type(manga) == "table" and tostring(cid):find(Suwayomi.UNKNOWN_CHAPTER, 1, true)) then
+                error(cid, 0)
+            end
+            log("chapter %s unknown to the server; reading the manga's chapters", tostring(chapter.id))
+            local copy = {}
+            for k, v in pairs(manga) do copy[k] = v end
+            local mid = client:resolveManga(sid, copy, http)
+            client:chapterList(mid, true, http)
+            found, cid = pcall(client.resolveChapter, client, sid, chapter, http)
+            if not found then
+                if tostring(cid):find(Suwayomi.UNKNOWN_CHAPTER, 1, true) then error(Suwayomi.CHAPTER_GONE, 0) end
+                error(cid, 0)
+            end
+        end
         local ok, pages = pcall(client.pageList, client, cid, http)
         if ok then return pages end
         -- A stale cached id (another server, a rebuilt database): look it up by URL.

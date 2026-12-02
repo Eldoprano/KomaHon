@@ -61,7 +61,11 @@ end
 
 -- Listing ----------------------------------------------------------------------
 
-function Extensions:invalidate() self._update_count = nil end
+function Extensions:invalidate()
+    self._update_count = nil
+    self._providers = nil
+    self._names = nil
+end
 
 -- Rows for the Extensions tab: { id, name, lang, version, nsfw, installed,
 -- has_update, origin = "suwayomi", suwayomi = the server's extension entry }.
@@ -83,30 +87,173 @@ end
 
 -- The Suwayomi catalogue has ~1700 extensions: a full copy in the settings
 -- file (rewritten on every save) is far too slow on an e-reader. Only the
--- installed ones and their updates are stored; the full list lives in
--- memory until KOReader restarts (Browse → Extensions → refresh fetches it).
+-- installed ones and their updates are stored there. The full list is kept
+-- in memory and in a cache file of its own (written only when the server
+-- sent a new list, read the first time something needs it), so the
+-- Extensions tab and "Get source" have it after a restart and offline.
 local SUWA_ALL = "mangalibrary.suwayomi_extensions_all"
 local SUWA_FIELDS = { "pkgName", "pkg", "name", "lang", "version", "version_code", "installed", "has_update",
     "obsolete", "nsfw", "content_warning", "icon_url", "repo" }
+
+local function slim_row(e)
+    local row = {}
+    for _, k in ipairs(SUWA_FIELDS) do row[k] = e[k] end
+    return row
+end
+
+--- Where the full extension list is cached (Extensions.cache_path wins: tests).
+function Extensions:cachePath()
+    if self.cache_path then return self.cache_path end
+    local ok, DataStorage = pcall(require, "datastorage")
+    if not ok then return nil end
+    return DataStorage:getDataDir() .. "/cache/mangalibrary-extensions.bin"
+end
+
+local function write_cache(self, list)
+    local path = self:cachePath()
+    local cfg = suwa_cfg(self)
+    if not (path and cfg and cfg.url) then return end
+    local rows = {}
+    for i, e in ipairs(list) do rows[i] = slim_row(e) end
+    -- The settings name the file's contents: a file left from other
+    -- settings (a reset, another device's copy, a test) is not used.
+    local stamp = tostring(os.time()) .. "-" .. tostring(math.random(1, 1e9))
+    local ok, data = pcall(function()
+        return require("string.buffer").encode({ url = cfg.url, stamp = stamp, list = rows })
+    end)
+    if not ok then return end
+    settings(self):saveSetting("suwayomi_extensions_cache", stamp)
+    local dir = path:match("^(.*)/[^/]+$")
+    if dir then pcall(function() require("libs/libkoreader-lfs").mkdir(dir) end) end
+    local f = io.open(path .. ".part", "wb")
+    if not f then return end
+    local written = f:write(data)
+    f:close()
+    if written then os.rename(path .. ".part", path) else os.remove(path .. ".part") end
+end
+
+-- The cached full list of this server, or nil. Read once per process.
+local function read_cache(self)
+    local cfg = suwa_cfg(self)
+    local path = self:cachePath()
+    if not (path and cfg and cfg.url) then return nil end
+    if self._cache_read == cfg.url then return nil end
+    self._cache_read = cfg.url
+    local stamp = settings(self):readSetting("suwayomi_extensions_cache")
+    if type(stamp) ~= "string" then return nil end
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local data = f:read("*a")
+    f:close()
+    local ok, t = pcall(function() return require("string.buffer").decode(data) end)
+    if ok and type(t) == "table" and t.url == cfg.url and t.stamp == stamp and type(t.list) == "table" then
+        return t.list
+    end
+    return nil
+end
+
+function Extensions:dropCache()
+    package.loaded[SUWA_ALL] = nil
+    self._cache_read = nil
+    local path = self:cachePath()
+    if path then os.remove(path) end
+    settings(self):delSetting("suwayomi_extensions_cache")
+    self:invalidate()
+end
 
 function Extensions:storeSuwayomiExtensions(list)
     if type(list) ~= "table" then return end
     package.loaded[SUWA_ALL] = list
     local slim = {}
     for _, e in ipairs(list) do
-        if e.installed or e.has_update or e.isInstalled then
-            local row = {}
-            for _, k in ipairs(SUWA_FIELDS) do row[k] = e[k] end
-            slim[#slim + 1] = row
-        end
+        if e.installed or e.has_update or e.isInstalled then slim[#slim + 1] = slim_row(e) end
     end
     settings(self):saveSetting("suwayomi_extensions", slim)
+    write_cache(self, list)
+    self._names = nil
 end
 
 function Extensions:suwayomiExtensions()
+    if not suwa_cfg(self) then return settings(self):readSetting("suwayomi_extensions") or {} end
     local all = package.loaded[SUWA_ALL]
-    if type(all) == "table" and suwa_cfg(self) then return all end
+    if type(all) == "table" then return all end
+    all = read_cache(self)
+    if all then
+        -- What the settings say about installed ones is newer than the cache.
+        local now = {}
+        for _, e in ipairs(settings(self):readSetting("suwayomi_extensions") or {}) do
+            if e.pkgName or e.pkg then now[e.pkgName or e.pkg] = e end
+        end
+        for i, e in ipairs(all) do
+            local pkg = e.pkgName or e.pkg
+            if pkg and now[pkg] then all[i] = now[pkg]
+            elseif e.installed or e.has_update then
+                e.installed, e.has_update = false, false
+            end
+        end
+        package.loaded[SUWA_ALL] = all
+        return all
+    end
     return settings(self):readSetting("suwayomi_extensions") or {}
+end
+
+--- True when every extension of the server is known here (not only the
+-- installed ones the settings keep).
+function Extensions:hasFullList()
+    if not suwa_cfg(self) then return true end
+    if type(package.loaded[SUWA_ALL]) == "table" then return true end
+    for _, e in ipairs(self:suwayomiExtensions()) do
+        if not (e.installed or e.isInstalled) then return true end
+    end
+    local ok, rows = pcall(self.list, self)
+    for _, row in ipairs(ok and rows or {}) do
+        if not row.installed then return true end
+    end
+    return false
+end
+
+--- Read every extension (and the sources) from the server, without asking it
+-- to reload its repositories (fast). cb(err).
+function Extensions:loadList(cb)
+    local cfg = suwa_cfg(self)
+    if not (cfg and cfg.url) then if cb then cb("No Suwayomi server") end return end
+    if self.loading_list then
+        table.insert(self.loading_list, cb or function() end)
+        return
+    end
+    self.loading_list = { cb or function() end }
+    local function done(err)
+        local waiting = self.loading_list or {}
+        self.loading_list = nil
+        for _, fn in ipairs(waiting) do fn(err) end
+    end
+    self.app:job(function(http)
+        local client = Suwayomi.new(http, cfg)
+        local ext = client:extensions({ cached = true }, http)
+        if #ext == 0 then ext = client:extensions(nil, http) end
+        return { ext = ext, src = client:sources(nil, http) }
+    end, function(result)
+        self:storeSuwayomiExtensions(result.ext)
+        if type(result.src) == "table" then settings(self):saveSetting("suwayomi_sources", result.src) end
+        save(self)
+        self.app:loadSources()
+        self:invalidate()
+        done(nil)
+    end, function(err)
+        done(err)
+    end, { timeout = 90 })
+end
+
+--- The full list, loaded when it is not here yet: at once when already
+-- online; opts.ask brings Wi-Fi up first (an explicit request). cb(err,
+-- loaded) with loaded = true when the server was asked now.
+function Extensions:ensureList(cb, opts)
+    cb = cb or function() end
+    if self:hasFullList() then return cb(nil, false) end
+    local function go() self:loadList(function(err) cb(err, err == nil) end) end
+    if self:isOnline() then return go() end
+    if opts and opts.ask and self.app.online then return self.app:online(go) end
+    cb("offline", false)
 end
 
 -- Mihon extension repos of the Suwayomi server ({ {url=, name=} }), as last
@@ -201,6 +348,20 @@ end
 function Extensions:providerFor(info)
     local want = Extensions.norm(info and info.name)
     if want == "" then return nil end
+    -- Asked on every repaint of a manga page: remembered until the lists change.
+    local key = tostring(info.id) .. "\0" .. want .. "\0" .. tostring(info.lang)
+    self._providers = self._providers or {}
+    local hit = self._providers[key]
+    if hit ~= nil then
+        if hit and not hit.installed then return hit end
+        if not hit then return nil end
+    end
+    local found = self:_providerFor(info, want)
+    self._providers[key] = found or false
+    return found
+end
+
+function Extensions:_providerFor(info, want)
     local lang = info.lang
     local best, best_rank
     for _, row in ipairs(self:list()) do
@@ -224,6 +385,48 @@ function Extensions:providerFor(info)
         end
     end
     return best
+end
+
+-- Languages tried for a multi-language extension ("all"): each of its
+-- sources has its own language, which is part of the id.
+Extensions.ALL_LANGS = { "all", "en", "ja", "ko", "zh", "zh-Hans", "zh-Hant", "es", "es-419", "pt-BR", "pt", "fr", "de",
+    "it", "ru", "id", "vi", "tr", "ar", "pl", "th", "uk", "other" }
+
+--- The extension behind a Mihon source id (digits), found by the id itself:
+-- Mihon's id is md5(lower(name) .. "/" .. lang .. "/1"), so each extension
+-- of the server's list is tried with its language. Returns
+-- { name =, lang =, pkg = } or nil. One pass over the list answers for every
+-- library source that is not installed; remembered until the list changes.
+function Extensions:nameForId(mihon_id)
+    mihon_id = tostring(mihon_id or "")
+    if not mihon_id:match("^%-?%d+$") then return nil end
+    self._names = self._names or {}
+    local hit = self._names[mihon_id]
+    if hit ~= nil then return hit or nil end
+    local wanted, left = { [mihon_id] = true }, 1
+    local sources = self.app.sources or {}
+    for _, entry in pairs(self.app.library or {}) do
+        local id = type(entry.source) == "string" and not sources[entry.source] and entry.source:match("^%a+:(%-?%d+)$")
+        if id and not wanted[id] and self._names[id] == nil then wanted[id] = true; left = left + 1 end
+    end
+    for id in pairs(wanted) do self._names[id] = false end
+    local ok, Backup = pcall(dofile, HERE .. "backup.lua")
+    if not ok then return nil end
+    for _, e in ipairs(self:suwayomiExtensions()) do
+        local name = e.name
+        if type(name) == "string" and name ~= "" then
+            local langs = (e.lang and e.lang ~= "all") and { e.lang } or Extensions.ALL_LANGS
+            for _, lang in ipairs(langs) do
+                local made, id = pcall(Backup.sourceId, name, lang, 1)
+                if made and wanted[id] and not self._names[id] then
+                    self._names[id] = { name = name, lang = lang, pkg = e.pkgName or e.pkg }
+                    left = left - 1
+                end
+            end
+        end
+        if left <= 0 then break end
+    end
+    return self._names[mihon_id] or nil
 end
 
 --- The installed source (id in `sources`, app.sources) that now provides a

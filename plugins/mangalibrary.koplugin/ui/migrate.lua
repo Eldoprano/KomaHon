@@ -30,6 +30,14 @@ function Migrate:getSource(entry)
 end
 
 function Migrate:onShown()
+    -- Which sources the server can give back needs its whole extension
+    -- list: read it now when online and not known yet.
+    if self.gone and not self.list_asked and self.app.extensions then
+        self.list_asked = true
+        self.app.extensions:ensureList(function(_, loaded)
+            if loaded and not self.closed then self:refresh() end
+        end)
+    end
     -- Single manga: go straight to the search for a target.
     if self.entry and not self.searched then
         self.searched = true
@@ -68,7 +76,7 @@ function Migrate:build()
     -- Per source, once for the whole list.
     local cache = {}
     local function providers(source_id, entry)
-        if cache[source_id] == nil then cache[source_id] = app:sourceProvider(source_id, entry) or false end
+        if cache[source_id] == nil then cache[source_id] = app:sourceFix(source_id, entry) or false end
         return cache[source_id] or nil
     end
     local per = math.max(1, math.floor((bottom - y) / row_h))

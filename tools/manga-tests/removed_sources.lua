@@ -43,6 +43,8 @@ end
 local UIManager = require("ui/uimanager")
 local messages, toasts = {}, {}
 app.message = function(_, t) messages[#messages + 1] = tostring(t) end
+-- (A question is a message here too: its text is what is checked.)
+app.confirm = function(_, t) messages[#messages + 1] = tostring(t) end
 app.toast = function(_, t) toasts[#toasts + 1] = tostring(t) end
 local jobs = 0
 local real_job = app.job
@@ -133,15 +135,18 @@ jobs = 0
 local refresh_err
 app:refreshManga(wc, function(err) refresh_err = err end)
 check(jobs == 0 and tostring(refresh_err):find("Source not available: WeebCentral", 1, true)
-    and refresh_err:find("Migrate", 1, true), "refresh: said plainly, no request: " .. tostring(refresh_err))
+    and refresh_err:find("kept", 1, true), "refresh: said plainly, no request: " .. tostring(refresh_err))
+check(select(2, refresh_err:gsub("\n", "")) == 1, "two short lines")
 app:downloadChapters(wc, { wc.chapters[1] })
-check(toasts[#toasts] == "Source not available" and #app.queue:list() == 0, "download: not queued")
+check(messages[#messages]:find("Source not available", 1, true) and #app.queue:list() == 0, "download: not queued")
 app:openChapter(wc, wc.chapters[1])
 check(messages[#messages]:find("This chapter is not downloaded", 1, true) and messages[#messages]:find("Source not available", 1, true),
     "a chapter that is not downloaded: said plainly")
 check(jobs == 0, "no background job was started")
 
--- The manga page: the state and the way forward; nothing is fetched.
+-- The manga page: the state and the way forward; nothing is fetched. (The
+-- server's whole extension list is known here, without Weeb Central.)
+app.extensions:storeSuwayomiExtensions({ { pkgName = "pkg.other", name = "Other", lang = "en" } })
 app:showTab("library")
 app:open("manga", { entry = wc })
 local ms = app:top()
