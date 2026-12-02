@@ -10,6 +10,8 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local App = dofile(HERE .. "app.lua")
 local Reading = dofile(HERE .. "reading.lua")
 local Sleep = dofile(HERE .. "sleepscreen.lua")
+local KeepAwake = dofile(HERE .. "keepawake.lua")
+local Memory = dofile(HERE .. "memory.lua")
 
 local Manga = WidgetContainer:extend{ name = "mangalibrary", is_doc_only = false }
 
@@ -43,6 +45,7 @@ function Manga:init()
     self.sources, self.queue, self.library = self.app.sources, self.app.queue, self.app.library
     self:moveSleepMessage()
     Sleep.install(self.app)
+    KeepAwake.install(self.app) -- again if KOReader set new cover handlers
     local is_reader = self.ui and self.ui.document ~= nil
     if is_reader then return end
     if Reading.restore(self.app) then return self:guardFileManager() end
@@ -130,6 +133,7 @@ function Manga:home() self.app:home() end
 
 -- Reader events (only act on chapters opened from the manga UI).
 function Manga:onReaderReady()
+    Memory.wakePeriodic()
     local ok, err = pcall(Reading.onReaderReady, self.app, self.ui)
     if not ok then logger.warn("mangalibrary onReaderReady", err) end
 end
@@ -141,14 +145,35 @@ function Manga:onPageUpdate(page)
 end
 -- SyncYomi: pick up progress made on other devices when Wi-Fi connects or
 -- the device wakes (only when the manga UI is not in the middle of a chapter).
+-- Unfinished downloads go on by themselves once online (App:autoStartQueue).
+-- The plugin is loaded for the file browser and for the reader, and both can
+-- hear an event: the app acts once per event.
+local function once(app, name)
+    local stamp = name .. ":" .. tostring(UIManager:getTime())
+    if app.last_event == stamp then return false end
+    app.last_event = stamp
+    return true
+end
 function Manga:onNetworkConnected()
-    if self.app then
-        if self.app.queue and self.app.queue.waiting_network then self.app.queue:start() end
-        UIManager:scheduleIn(2, function() self.app:autoSync("network") end)
-    end
+    local app = self.app
+    if not app or not once(app, "connected") then return end
+    local ok, err = pcall(app.onNetworkConnected, app)
+    if not ok then logger.warn("mangalibrary onNetworkConnected", err) end
+    UIManager:scheduleIn(2, function() app:autoSync("network") end)
+end
+function Manga:onNetworkDisconnecting()
+    local app = self.app
+    if app and once(app, "disconnecting") then pcall(app.onNetworkDisconnecting, app) end
+end
+function Manga:onSuspend()
+    if self.app and once(self.app, "suspend") then KeepAwake.onSuspend() end
 end
 function Manga:onResume()
-    if self.app then UIManager:scheduleIn(5, function() self.app:autoSync("resume") end) end
+    local app = self.app
+    if not app or not once(app, "resume") then return end
+    local ok, err = pcall(app.onDeviceResume, app)
+    if not ok then logger.warn("mangalibrary onResume", err) end
+    UIManager:scheduleIn(5, function() app:autoSync("resume") end)
 end
 
 -- KOReader broadcasts FlushSettings before suspend, power off and exit.
