@@ -2,7 +2,12 @@
 # NickelMenu launches KOReader into the KomaHon screen directly.
 # KOReader takes several seconds to start: say so, large, meanwhile.
 KO=/mnt/onboard/.adds/koreader
-"$KO/fbink" -q -c -m -M -S 3 "KomaHon" >/dev/null 2>&1 || "$KO/fbink" -q -c -m -M "KomaHon" >/dev/null 2>&1 || true
-"$KO/fbink" -q -m -y 8 "Opening..." >/dev/null 2>&1 || true
+FB="$KO/fbink"
+# Title in the VEGGIE bitmap font, as large as the screen allows (7 letters of 8 px per scale step, 80% of the width).
+W=$("$FB" -e 2>/dev/null | sed -n "s/.*screenWidth='\{0,1\}\([0-9]*\).*/\1/p" | head -n 1)
+S=$(( ${W:-758} * 80 / 100 / 56 ))
+[ "$S" -lt 3 ] && S=3
+"$FB" -q -c -m -M -F VEGGIE -S "$S" "KomaHon" >/dev/null 2>&1 || "$FB" -q -c -m -M "KomaHon" >/dev/null 2>&1 || true
+"$FB" -q -m -y 8 "Opening..." >/dev/null 2>&1 || true
 export MANGA_LIBRARY_START=1
 exec "$KO/koreader.sh"
