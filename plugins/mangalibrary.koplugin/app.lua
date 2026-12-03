@@ -3289,7 +3289,7 @@ end
 -- Wi-Fi comes up and on wake. Never while a chapter is open, never asks for
 -- Wi-Fi. Reading several chapters in a row syncs once: each chapter closed
 -- restarts the wait, and one run covers all of them.
-App.SYNC_READ_DELAY = 240   -- seconds of quiet after the last chapter
+App.SYNC_READ_DELAY = 20   -- seconds of quiet after the last chapter
 App.SYNC_GAP = 600          -- minimum between background syncs (open and pending reads excepted: 120)
 function App:autoSync(reason)
     if not self:syncConfigured() or self:pref("sync_auto") == false then return end
