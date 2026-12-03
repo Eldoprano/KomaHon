@@ -131,6 +131,13 @@ backup with no read chapter. When two entries here are the same manga to
 Mihon (a copy under a removed source next to the extension's), one is
 uploaded, the one in the library first.
 
+Automatic syncs are throttled: after reading, one sync runs once no chapter
+has been closed for four minutes (reading several in a row syncs once), and
+open, wake and Wi-Fi syncs wait at least ten minutes between runs. They never
+ask for Wi-Fi. A v1 sync whose server data is unchanged (`304`) and where
+nothing changed here (no version bump, no manga added or removed) sends no
+upload at all; the v1 protocol otherwise always carries the whole library.
+
 A v1 upload that would leave the server with clearly fewer manga than it has
 (more than three and more than 5 %) stops with "Sync stopped: the upload would
 remove N of M manga from the server" and uploads nothing. Removing that many

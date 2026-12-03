@@ -3285,26 +3285,39 @@ function App:syncNow(cb, opts)
     self:online(run, { declined = function() if cb then cb("Wi-Fi is off.") end end })
 end
 
--- Background sync: when the app opens, after leaving a chapter, when Wi-Fi
--- comes up and on wake. Never while a chapter is open, at most every 2 min
--- (pushes after reading are allowed sooner).
+-- Background sync: when the app opens, a few minutes after reading, when
+-- Wi-Fi comes up and on wake. Never while a chapter is open, never asks for
+-- Wi-Fi. Reading several chapters in a row syncs once: each chapter closed
+-- restarts the wait, and one run covers all of them.
+App.SYNC_READ_DELAY = 240   -- seconds of quiet after the last chapter
+App.SYNC_GAP = 600          -- minimum between background syncs (open and pending reads excepted: 120)
 function App:autoSync(reason)
     if not self:syncConfigured() or self:pref("sync_auto") == false then return end
+    if reason == "read" then
+        self.sync_read_pending = true
+        if self.sync_read_timer then UIManager:unschedule(self.sync_read_timer) end
+        self.sync_read_timer = function()
+            self.sync_read_timer = nil
+            self:autoSync("pending")
+        end
+        UIManager:scheduleIn(App.SYNC_READ_DELAY, self.sync_read_timer)
+        return
+    end
     if self.reading or self.syncing then return end
-    local gap = reason == "read" and 15 or 120
+    local gap = (reason == "open" or self.sync_read_pending) and 120 or App.SYNC_GAP
     if self.last_sync_attempt and os.time() - self.last_sync_attempt < gap then return end
     self.last_sync_attempt = os.time()
-    local function go()
-        self:syncNow(function(err, stats)
-            -- Background sync stays quiet when it works. A failure is shown,
-            -- but never on top of a page being read.
-            if err and err ~= "offline" and not self.reading then
-                self:toast("Sync failed: " .. tostring(err):sub(1, 80))
-            end
-        end, { silent = true })
-    end
-    -- Offline use is normal: never ask for Wi-Fi just to sync.
-    go()
+    if self.sync_read_timer then UIManager:unschedule(self.sync_read_timer); self.sync_read_timer = nil end
+    self.sync_read_pending = false
+    -- Offline use is normal: silent, no Wi-Fi prompt, runs in the background.
+    self:syncNow(function(err, stats)
+        -- Background sync stays quiet when it works. A failure is shown,
+        -- but never on top of a page being read.
+        if err and err ~= "offline" and not self.reading then
+            self:toast("Sync failed: " .. tostring(err):sub(1, 80))
+        end
+        if err then self.sync_read_pending = true end
+    end, { silent = true })
 end
 
 -- Fetch details + chapters, merge into entry. cb(err)

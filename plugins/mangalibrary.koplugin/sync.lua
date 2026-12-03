@@ -315,6 +315,19 @@ local function chapter_ids(entry)
     return ids
 end
 
+-- Which manga this device holds (count + order-independent checksum of the
+-- keys): a manga removed here changes no field, only this.
+function Sync.keySig(library)
+    local n, sum = 0, 0
+    for key in pairs(library or {}) do
+        n = n + 1
+        local h = 5381
+        for i = 1, #key do h = (h * 33 + key:byte(i)) % 2147483647 end
+        sum = (sum + h) % 2147483647
+    end
+    return n .. ":" .. sum
+end
+
 --- Bump version/lastModifiedAt of every manga, chapter and category whose
 -- tracked fields changed since the last stamp (what SY's triggers do on write).
 function Sync.stamp(library, categories, state, now)
@@ -909,11 +922,24 @@ local function v1_round(self, library, categories, now)
             remote_n - merged_n, remote_n), 0)
     end
     local ok, result = true, etag
+    -- The server answered "not modified" and nothing here changed since the
+    -- last upload: the upload would be byte-for-byte what it already holds.
+    -- (push_pending stays true until an upload succeeds, so changes are never
+    -- skipped; an unknown state counts as pending.)
+    if not remote and self.state.etag ~= "" and self.state.push_pending == false then
+        log("v1: server unchanged and nothing changed here; no upload")
+        self.state.server_manga = merged_n
+        return true, etag, remote, merged, mstats, true
+    end
     if #(merged.backupManga or {}) > 0 or #(merged.backupCategories or {}) > 0 then
         step(string.format("Uploading %d manga", merged_n))
         ok, result = self:push(merged, etag)
     end
-    if ok then self.state.server_manga = merged_n end
+    if ok then
+        self.state.server_manga = merged_n
+        self.state.push_pending = false
+        self.state.pushed_sig = Sync.keySig(library)
+    end
     return ok, result, remote, merged, mstats
 end
 
@@ -925,7 +951,12 @@ function Sync:syncNow(library, categories)
     step("Connecting to the server")
     self:reportEvent("SYNC_STARTED")
     local ok, result = pcall(function()
-        Sync.stamp(library, categories, self.state, started)
+        local bumped = Sync.stamp(library, categories, self.state, started)
+        if bumped.manga + bumped.chapters + bumped.categories > 0
+            or #(self.state.pending_deleted_categories or {}) > 0 or self.state.push_pending == nil
+            or self.state.pushed_sig ~= Sync.keySig(library) then
+            self.state.push_pending = true
+        end
         local stats = { protocol = "v1" }
         if self:supportsV2() then
             stats.protocol = "v2"
@@ -962,14 +993,15 @@ function Sync:syncNow(library, categories)
                 for k, v in pairs(a) do stats[k] = v end
             end
         else
-            local pushed, info, remote, merged, mstats = v1_round(self, library, categories, started)
+            local pushed, info, remote, merged, mstats, skipped = v1_round(self, library, categories, started)
             if not pushed and info == "conflict" then
                 log("upload conflict (412); another device synced, retrying once")
-                pushed, info, remote, merged, mstats = v1_round(self, library, categories, started)
+                pushed, info, remote, merged, mstats, skipped = v1_round(self, library, categories, started)
             end
+            stats.skipped_upload = skipped or nil
             for k, v in pairs(mstats or {}) do stats[k] = v end
             stats.pushed, stats.etag = pushed, pushed and info or nil
-            stats.uploaded = #(merged.backupManga or {})
+            stats.uploaded = skipped and 0 or #(merged.backupManga or {})
             if remote then
                 step("Updating the library on this device")
                 local a = Sync.apply(library, categories, merged, self.state, {

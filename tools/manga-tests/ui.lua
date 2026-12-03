@@ -229,11 +229,35 @@ do
     check(not ran, "no auto sync while a chapter is open")
     app.reading = nil
     app.last_sync_attempt = nil
+    local UIM = require("ui/uimanager")
+    local real_schedule, scheduled = UIM.scheduleIn, {}
+    UIM.scheduleIn = function(_, delay, fn) scheduled[#scheduled + 1] = { delay = delay, fn = fn } end
     app:autoSync("read")
-    check(ran, "auto sync after reading")
+    check(not ran, "auto sync after reading waits")
+    local first_timer = app.sync_read_timer
+    app:autoSync("read"); app:autoSync("read")
+    check(#scheduled == 3 and scheduled[3].delay == App.SYNC_READ_DELAY and app.sync_read_timer ~= first_timer,
+        "each chapter read restarts the wait")
+    app.reading = { key = key }
+    app.sync_read_timer()
+    check(not ran, "the wait ending while a chapter is open does not sync")
+    app.reading = nil
+    app:autoSync("read")
+    check(app.sync_read_timer ~= nil and not ran, "read again re-arms the single timer")
+    local timer = app.sync_read_timer
+    UIM.scheduleIn = real_schedule
+    timer()
+    check(ran, "one sync after the quiet period")
+    check(app.sync_read_pending == false, "pending read cleared by the sync")
     ran = false
     app:autoSync("network")
     check(not ran, "auto sync is throttled")
+    app.last_sync_attempt = os.time() - 300
+    app:autoSync("resume")
+    check(not ran, "wake/Wi-Fi syncs wait longer between runs")
+    app.last_sync_attempt = os.time() - 700
+    app:autoSync("resume")
+    check(ran, "wake sync after the gap")
     app.syncNow = real
     app.settings:delSetting("syncyomi")
 end

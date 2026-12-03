@@ -374,4 +374,37 @@ do
     check((cats.Fav.order or 0) == 0 and cats.Done.flags == 4, "and keeps them on the next sync")
 end
 
+
+-- Nothing changed anywhere: a sync downloads nothing and uploads nothing.
+do
+    local srv = mock_server()
+    local D = device(srv, "Device D")
+    D.library["mangadex:u1"] = md_entry("u1", "Unchanged", { "c1", "c2" }, { read = { c1 = true } })
+    D:run()
+    local puts = srv.n
+    local _, _, st = D:run()
+    check(srv.n == puts and st.skipped_upload and st.uploaded == 0, "unchanged library: second sync does not upload")
+    D:run()
+    check(srv.n == puts, "and the third neither")
+    D.library["mangadex:u1"].read.c2 = true
+    _, _, st = D:run()
+    check(srv.n == puts + 1 and not st.skipped_upload, "a chapter read afterwards uploads")
+    -- A failed upload is retried even though the stamp already saw the change.
+    D.library["mangadex:u1"].read.c1 = nil
+    local real_push = srv.before_put
+    srv.before_put = function() error("network down", 0) end
+    check(not pcall(D.run, D), "failing upload errors")
+    srv.before_put = nil
+    local n = srv.n
+    D:run()
+    check(srv.n == n + 1, "change is uploaded after a failed attempt")
+    -- Another device's upload is still downloaded and merged.
+    local E = device(srv, "Device E")
+    E:run()
+    E.library["mangadex:u1"].read.c2 = true
+    E:run()
+    D:run()
+    check(D.library["mangadex:u1"].read.c2, "other device's change still arrives")
+end
+
 print("sync: " .. count .. " checks passed")
