@@ -1,6 +1,8 @@
 #!/bin/sh
 # NickelMenu launches KOReader into the KomaHon screen directly.
-# KOReader takes several seconds to start: say so meanwhile.
-/mnt/onboard/.adds/koreader/fbink -q -c -m -M "Opening KomaHon..." >/dev/null 2>&1 || true
+# KOReader takes several seconds to start: show the logo meanwhile.
+KO=/mnt/onboard/.adds/koreader
+"$KO/fbink" -q -c -g "file=$KO/plugins/mangalibrary.koplugin/assets/sleep_logo.png,halign=CENTER,valign=CENTER" >/dev/null 2>&1 \
+  || "$KO/fbink" -q -c -m -M "Opening KomaHon..." >/dev/null 2>&1 || true
 export MANGA_LIBRARY_START=1
-exec /mnt/onboard/.adds/koreader/koreader.sh
+exec "$KO/koreader.sh"
