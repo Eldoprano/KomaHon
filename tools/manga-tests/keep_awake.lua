@@ -123,7 +123,7 @@ clock = clock + 120
 h.SleepCoverOpened()
 check(#slept == 0 and not KeepAwake.waiting(), "cover opened during the wait: awake, no more waiting")
 check(#app.messages == 1 and app.messages[1] == KeepAwake.STAYED_AWAKE, "the reader is told why it stayed awake")
-check(app.messages[1]:find("Settings → Download options → Finish downloads before sleeping", 1, true),
+check(app.messages[1]:find("Settings → Downloads and storage → Finish downloads before sleeping", 1, true),
     "the message names the setting")
 check(light == true and Device.is_cover_closed == false, "frontlight back on, cover open")
 check(#tasks == 0, "no check left scheduled")

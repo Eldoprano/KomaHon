@@ -32,7 +32,7 @@ local function check_page(screen, what)
     end
 end
 
-local kinds = { "settings", "library_updates", "download_options", "storage", "data", "trackers", "languages",
+local kinds = { "settings", "library_updates", "storage", "data", "trackers", "languages",
     "library_display", "library_badges" }
 local paged = 0
 for _, kind in ipairs(kinds) do

@@ -189,7 +189,7 @@ app.message = function() messaged = true end
 check(app:enqueue(source, entry.manga, entry.chapters[1]) == nil and messaged, "full queue shows a message")
 app.queue.enqueue, app.message = real, real_message
 -- Delete after read applies only to chapters finished in the reader.
-app:setPref("delete_after_read", true)
+app:setPref("keep_read_chapters", 0)
 local deleted = 0
 local real_delete = app.deleteDownloads
 app.deleteDownloads = function() deleted = deleted + 1 end
@@ -198,7 +198,7 @@ check(deleted == 0, "manual mark read keeps downloads")
 app:markRead(entry, { "2" }, true, { from_reader = true })
 check(deleted == 1, "reader mark read deletes")
 app.deleteDownloads = real_delete
-app:setPref("delete_after_read", false)
+app:setPref("keep_read_chapters", 3)
 -- SyncYomi results are applied into the live entry objects.
 do
     local key = app:entryKey(entry)

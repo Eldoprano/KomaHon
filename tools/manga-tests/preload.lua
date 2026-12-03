@@ -129,9 +129,9 @@ local function skipped(why_pattern, msg)
     check(n == 0 and why and why:find(why_pattern), msg .. ": " .. tostring(why))
     check(last_log():find("preload after Chapter 1: nothing queued, " .. why_pattern), msg .. ", logged: " .. last_log())
 end
-app:setPref("preload_next", false)
+app:setPref("download_ahead", 0)
 skipped("switched off", "switched off")
-app:setPref("preload_next", true)
+app:setPref("download_ahead", "auto")
 app.isOnline = function() return false end
 skipped("offline", "offline: never asks for Wi-Fi")
 app.isOnline = function() return true end

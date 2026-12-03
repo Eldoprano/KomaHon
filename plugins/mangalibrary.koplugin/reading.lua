@@ -88,10 +88,7 @@ function Reading.open(app, entry, chapter, record)
     end
     app:recordHistory(entry, chapter.id, entry.last_page and entry.last_page[tostring(chapter.id)])
     local ReaderUI = require("apps/reader/readerui")
-    local resume = entry.last_page and entry.last_page[tostring(chapter.id)]
-    -- A finished chapter starts at page 1 (a sync may bring the last page
-    -- of a chapter read on the phone).
-    if entry.read and entry.read[tostring(chapter.id)] then resume = nil end
+    local resume = app:resumePage(entry, chapter.id)
     if ReaderUI.instance then
         -- Seamless switch when already reading (next chapter).
         ReaderUI.instance:switchDocument(record.path, true, function(ui)
@@ -299,8 +296,19 @@ function Reading.showPages(app, ui)
         G_reader_settings:saveSetting("page_browser_nb_cols", 4)
         G_reader_settings:saveSetting("page_browser_nb_rows", 3)
     end
-    local browser = Reading.PageBrowser():new{ ui = ui }
     local reading = app.reading
+    -- A chapter still downloading: the preview shows placeholders for pages
+    -- that arrived after it was built. Bring them in first (reopens the
+    -- reader at this page), then show the grid.
+    local stream = reading and reading.stream
+    if stream and not stream.reopening and stream:hasNew() then
+        local ok = pcall(stream.build, stream)
+        if ok then
+            stream.after_reopen = function(new_ui) Reading.showPages(app, new_ui) end
+            return stream:reopen(ui, ui.paging and ui.paging.current_page or reading.page)
+        end
+    end
+    local browser = Reading.PageBrowser():new{ ui = ui }
     if reading then
         reading.page_browser = browser
         local onClose = browser.onClose
@@ -413,7 +421,6 @@ function Reading.endOfChapter(app, ui)
             app.reading = { key = reading.key, chapter_id = tostring(next_chapter.id), path = record.path }
             app.last_reading = app.reading
             app:recordHistory(entry, next_chapter.id, nil)
-            pcall(app.downloadAhead, app, entry, next_chapter)
             ui:switchDocument(record.path, true, function(new_ui)
                 Reading.configure(app, new_ui, nil)
             end)
@@ -461,7 +468,6 @@ function Reading.gotoChapter(app, ui, delta)
         app.reading = { key = reading.key, chapter_id = tostring(target.id), path = record.path }
         app.last_reading = app.reading
         app:recordHistory(entry, target.id, nil)
-        pcall(app.downloadAhead, app, entry, target)
         ui:switchDocument(record.path, true, function(new_ui)
             Reading.configure(app, new_ui, nil)
         end)

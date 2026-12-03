@@ -158,7 +158,17 @@ end
 
 Download.image_type = image_type
 
-function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
+-- The page to fetch next while the reader is on page `want`: that page, the
+-- next, the previous, then forward, then what is left before. nil = all done.
+function Download.nextPage(done, total, want)
+    for _, n in ipairs({ want, want + 1, want - 1 }) do
+        if n >= 1 and n <= total and not done[n] then return n end
+    end
+    for n = want + 2, total do if not done[n] then return n end end
+    for n = 1, total do if not done[n] then return n end end
+end
+
+function Download.run(http, source_id, manga, chapter, pages, root, progress_cb, start_page)
     local started = os.time()
     local function guard()
         assert(os.time() - started < Download.MAX_SECONDS,
@@ -190,17 +200,25 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
         end
     end
     local entries, total_bytes = {}, 0
-    -- Pages come in order, except that reading online can ask for a page
-    -- further on (Stream writes its number to .want): that page comes next,
-    -- then the ones after it, then whatever is left before it.
-    local done, done_count, cursor = {}, 0, 1
+    -- Pages come in order, except for a chapter read online: it has a page
+    -- the reader is on (start_page when it opens, then Stream writes the
+    -- page it turned to into .want). That page comes first, then the next,
+    -- then the one before it (so a turn back is ready), then the ones after,
+    -- and last whatever is left before it.
+    local done, done_count = {}, 0
     local direct_hosts, direct_pages = Download.direct_hosts or DirectHosts.new(), 0
     local want_path = working .. "/.want"
+    start_page = tonumber(start_page)
+    if start_page and start_page >= 1 and start_page <= #pages and not read_small(want_path) then
+        pcall(atomic_text, want_path, tostring(math.floor(start_page)) .. "\n")
+    end
     local function next_index()
         local want = tonumber((read_small(want_path) or ""):match("%d+"))
-        if want and want >= 1 and want <= #pages and not done[want] then cursor = want end
-        for n = cursor, #pages do if not done[n] then return n end end
-        for n = 1, #pages do if not done[n] then return n end end
+        if not want or want < 1 or want > #pages then
+            for n = 1, #pages do if not done[n] then return n end end
+            return nil
+        end
+        return Download.nextPage(done, #pages, want)
     end
     while true do
         local i = next_index()
@@ -300,7 +318,7 @@ function Download.run(http, source_id, manga, chapter, pages, root, progress_cb)
             path = path, name = string.format("%04d.%s", i, extension),
             size = size, crc = crc, max_bytes = Download.MAX_PAGE_BYTES,
         }
-        done[i], done_count, cursor = true, done_count + 1, i + 1
+        done[i], done_count = true, done_count + 1
         signal(progress_cb, done_count, #pages, valid and "Resumed verified page" or "Page saved")
     end
     -- The archive is a second copy of the pages until they are removed.

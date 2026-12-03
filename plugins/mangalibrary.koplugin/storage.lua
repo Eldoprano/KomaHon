@@ -1,6 +1,6 @@
 -- Where downloads can go and how much room is left: the device's own storage
 -- and, when one is in, an SD card. Each downloaded chapter keeps its full
--- path, so changing the place only affects new downloads.
+-- path; changing the place offers to move them (App:planMove).
 local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 
@@ -70,6 +70,65 @@ function Storage.space(path)
     return { total = d.total, free = d.available or 0 }
 end
 
+-- Every file and folder below root: { files = { { path, size } }, dirs = { path },
+-- bytes = total }. Symlinks are skipped.
+function Storage.tree(root)
+    local out = { files = {}, dirs = {}, bytes = 0 }
+    local function walk(dir)
+        for name in lfs.dir(dir) do
+            if name ~= "." and name ~= ".." then
+                local path = dir .. "/" .. name
+                local attr = lfs.symlinkattributes(path)
+                if attr and attr.mode == "directory" then
+                    out.dirs[#out.dirs + 1] = path
+                    walk(path)
+                elseif attr and attr.mode == "file" then
+                    out.files[#out.files + 1] = { path = path, size = attr.size or 0 }
+                    out.bytes = out.bytes + (attr.size or 0)
+                end
+            end
+        end
+    end
+    if lfs.attributes(root, "mode") == "directory" then walk(root) end
+    return out
+end
+
+-- mkdir -p
+function Storage.mkdirs(path)
+    local current = path:sub(1, 1) == "/" and "" or "."
+    for part in path:gmatch("[^/]+") do
+        current = current .. "/" .. part
+        if lfs.attributes(current, "mode") ~= "directory" then
+            local ok, err = lfs.mkdir(current)
+            if not ok then return false, err end
+        end
+    end
+    return true
+end
+
+-- Copy a file (the target appears whole or not at all); true or false, error.
+function Storage.copyFile(from, to)
+    local src, err = io.open(from, "rb")
+    if not src then return false, err end
+    local dst
+    dst, err = io.open(to .. ".part", "wb")
+    if not dst then src:close(); return false, err end
+    local ok = true
+    while true do
+        local chunk = src:read(256 * 1024)
+        if not chunk then break end
+        local wrote, werr = dst:write(chunk)
+        if not wrote then ok, err = false, werr; break end
+    end
+    src:close()
+    local closed, cerr = dst:close()
+    if ok and not closed then ok, err = false, cerr end
+    if ok and lfs.attributes(to .. ".part", "size") ~= lfs.attributes(from, "size") then ok, err = false, "size differs" end
+    if ok then ok, err = os.rename(to .. ".part", to) end
+    if not ok then os.remove(to .. ".part"); return false, err end
+    return true
+end
+
 -- The places available right now, each with its free space.
 function Storage.volumes()
     local mounts, out = nil, {}
@@ -98,6 +157,14 @@ function Storage.volumeOf(volumes, folder)
         end
     end
     return best
+end
+
+-- Where downloads go when nothing is chosen: the SD card when one is in,
+-- else the device (nil: not a device with known places).
+function Storage.defaultFolder()
+    local volumes = Storage.volumes()
+    for _, v in ipairs(volumes) do if v.id == "sd" then return v.folder end end
+    return volumes[1] and volumes[1].folder
 end
 
 function Storage.size(bytes)

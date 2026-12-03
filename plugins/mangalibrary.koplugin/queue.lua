@@ -263,9 +263,14 @@ function Queue:enqueue(source, manga, chapter, opts)
         "A source, manga and chapter are required")
     local temporary = opts and opts.temporary and true or nil
     local preload = opts and opts.preload and true or nil
+    local start_page = opts and tonumber(opts.start_page)
+    if start_page and start_page < 2 then start_page = nil end
     local key = identity(source.id, manga.id, chapter.id)
     for _, item in ipairs(self.items) do
         if item.key == key then
+            -- Read online from a saved page: that page first (a worker
+            -- already running only looks at it when it starts).
+            if start_page and item.status == "queued" then item.start_page = start_page; self:_save() end
             -- An explicit download keeps a chapter that was queued for reading
             -- online or preloaded. A preloaded one opened for reading stays a
             -- preload (kept longer than a chapter read online).
@@ -306,7 +311,7 @@ function Queue:enqueue(source, manga, chapter, opts)
         manga = copy_fields(manga, { "id", "title", "url", "suwayomi_id" }),
         chapter = copy_fields(chapter, { "id", "title", "number", "url", "suwayomi_id", "source_url" }),
         status = "queued", done = 0, total = 0, message = preload and "Preloading next" or "Waiting", error = nil,
-        temporary = temporary, preload = preload,
+        temporary = temporary, preload = preload, start_page = start_page,
     }
     self.items[#self.items + 1] = item
     self:_save()
@@ -593,7 +598,7 @@ function Queue:_spawn(item, source)
                         os.remove(progress_path .. ".part")
                     end
                     return true
-                end)
+                end, item.start_page)
         end)
         local prefix = ok and "OK\n" or "ERR\n"
         pcall(atomic, result_path, prefix .. tostring(result))
