@@ -372,7 +372,7 @@ function MangaScreen:buildHeader(y)
           cb = function() self:toggleFavorite() end },
         { icon = "tracking", label = self:trackingLabel(), cb = function() app:open("tracking", { entry = entry }) end },
         { icon = "label", label = "Categories", cb = function() app:open("categories", { assign = { entry } }) end },
-        { icon = entry.keep_updated and "updates" or "refresh", label = entry.keep_updated and "Kept updated" or "Keep updated",
+        { icon = entry.keep_updated and "check" or "refresh", label = entry.keep_updated and "Keeping updated" or "Keep updated",
           bold = entry.keep_updated and entry.favorite, cb = function() self:toggleKeepUpdated() end },
     }
     local aw = math.floor((m.w - 2 * m.pad) / #actions)
