@@ -42,6 +42,20 @@ local function choice(self, app, spec)
     end }
 end
 -- A row that opens another settings page.
+-- "KOReader in the Kobo menu": a row only where NickelMenu is installed.
+local function nickel_row()
+    local Nm = dofile(HERE .. "../nickelmenu.lua")
+    if not Nm.available() then return nil end
+    return { title = "KOReader in the Kobo menu",
+        subtitle = "Adds KOReader next to KomaHon in the home screen menu. Shows after a Kobo restart.",
+        check = function() return Nm.enabled() end,
+        cb = function()
+            local want = not Nm.enabled()
+            local ok, err = Nm.set(want)
+            if not ok then require("ui/uimanager"):show(require("ui/widget/infomessage"):new{
+                text = "Could not change the Kobo menu:\n" .. tostring(err) }) end
+        end }
+end
 local function page(app, title, subtitle, kind, icon)
     return { title = title, subtitle = subtitle, more = true, icon = icon,
         cb = function() app:open("options", { kind = kind }) end }
@@ -265,7 +279,7 @@ KINDS.settings = function(self, app)
     local set_mode = function(v) app:setPref("reader_mode", v) end
     local next_policy = function() return app:pref("open_next_at_end") == "always" and "always" or "transition" end
     local set_next = function(v) app:setPref("open_next_at_end", v) end
-    return "Settings", {
+    local rows = {
         header("General"),
         toggle(app, "start_in_manga", "Open KomaHon when KOReader starts"),
         toggle(app, "color_covers", "Colour covers",
@@ -328,6 +342,9 @@ KINDS.settings = function(self, app)
             dofile(HERE .. "about.lua").show(app)
         end, "info"),
     }
+    local nm = nickel_row()
+    if nm then table.insert(rows, #rows - 1, nm) end
+    return "Settings", rows
 end
 
 -- The sources of the manga kept updated, for "Sources": { id, source, count }.
