@@ -9,8 +9,9 @@ W=$("$FB" -e 2>/dev/null | sed -n "s/.*screenWidth='\{0,1\}\([0-9]*\).*/\1/p" | 
 echo "W=$W" >"$LOG"
 S=$(( ${W:-758} * 80 / 100 / 56 ))
 [ "$S" -lt 3 ] && S=3
-echo "S=$S" >>"$LOG"; cp "$LOG" /mnt/onboard/komahon-launcher.log 2>/dev/null
+echo "S=$S" >>"$LOG"
 "$FB" -q -c -m -M -F VEGGIE -S "$S" "KomaHon" >>"$LOG" 2>&1 || "$FB" -q -c -m -M "KomaHon" >>"$LOG" 2>&1 || true
 "$FB" -q -m -y 8 "Opening..." >/dev/null 2>&1 || true
+cp "$LOG" /mnt/onboard/komahon-launcher.log 2>/dev/null
 export MANGA_LIBRARY_START=1
 exec "$KO/koreader.sh"
