@@ -51,7 +51,7 @@ local DEFAULT_PREFS = {
     download_ahead = 0,            -- chapters to fetch ahead while reading
     preload_next = true,            -- have the next chapters ready while reading (App:preloadNext)
     update_only_ongoing = false, update_skip_unread = false,
-    update_on_open = false, last_library_update = 0,
+    update_on_open = true, last_library_update = 0,
     reader_mode = "ltr",            -- ltr | rtl | vertical | webtoon
     reader_fit = "page",            -- page | width (default; a manga's own entry.reader_fit wins)
     reader_rotate = false,          -- open manga in landscape (default; entry.reader_rotate wins)
@@ -1724,6 +1724,7 @@ function App:entryKey(entry) return App.key(entry.source, entry.manga.id) end
 
 function App:setFavorite(entry, value)
     entry.favorite = value and true or false
+    if not value then entry.keep_updated = nil end
     if value then
         -- The source's name stays known when the source is not installed
         -- some day (another server, a removed extension).
@@ -3202,34 +3203,34 @@ function App.fetchOnce(entry)
     return mihon ~= nil and tonumber(mihon.update_strategy) == 1
 end
 
--- Sources left out of library updates: the reader's choice per source
--- (setting "update_skip_sources", source id -> true/false). Without a choice,
--- each manga marked "fetch once" is left out once it has its chapters, so a
--- gallery source (every manga of it in the library marked so) counts as
--- left out. A source the reader chose to keep updates all its manga.
-function App:gallerySource(source_id)
-    local any = false
-    for _, entry in pairs(self.library) do
-        if entry.favorite and entry.source == source_id then
-            if not App.fetchOnce(entry) then return false end
-            any = true
-        end
-    end
-    return any
+-- Library updates cover the manga with "Keep updated" on (entry.keep_updated;
+-- off for new manga and for restored backups). The reader can leave whole
+-- sources out (setting "update_skip_sources", source id -> true). A manga its
+-- extension marks "fetch once" is left out once it has its chapters.
+function App:keepsUpdated(entry) return entry.keep_updated == true end
+function App:setKeepUpdated(entry, value)
+    entry.keep_updated = value and true or nil
+    self:save(entry)
 end
--- Returns whether the source is left out and whether the reader chose that.
+-- How many library manga are kept updated (in `category` when given).
+function App:keptUpdatedCount(category)
+    local n = 0
+    for _, entry in ipairs(self:favorites(category)) do
+        if entry.keep_updated then n = n + 1 end
+    end
+    return n
+end
+-- Returns whether the source is left out.
 function App:skipsSourceInUpdates(source_id)
-    local choice = (self.settings:readSetting("update_skip_sources") or {})[source_id]
-    if choice ~= nil then return choice, true end
-    return self:gallerySource(source_id), false
+    return (self.settings:readSetting("update_skip_sources") or {})[source_id] == true
 end
 function App:setSkipSourceInUpdates(source_id, skip)
     local choices = self.settings:readSetting("update_skip_sources") or {}
-    choices[source_id] = skip and true or false
+    choices[source_id] = skip and true or nil
     self.settings:saveSetting("update_skip_sources", choices)
 end
 
--- Why a library manga is left out of an update, or nil: "source" (the
+-- Why a manga kept updated is left out of an update, or nil: "source" (the
 -- reader left its source out), "gallery" (marked "fetch once" and its
 -- chapters are known), "completed", "unread", "missing" (source not
 -- available). `choices` is the "update_skip_sources" setting.
@@ -3243,9 +3244,8 @@ local SKIP_TEXT = {
 }
 function App:updateSkipReason(entry, choices)
     if not self.sources[entry.source] then return "missing" end
-    local choice = choices[entry.source]
-    if choice == true then return "source" end
-    if choice == nil and App.fetchOnce(entry) and entry.chapters and #entry.chapters > 0 then return "gallery" end
+    if choices[entry.source] == true then return "source" end
+    if App.fetchOnce(entry) and entry.chapters and #entry.chapters > 0 then return "gallery" end
     if self:pref("update_only_ongoing") and entry.manga.status == "completed" then return "completed" end
     if self:pref("update_skip_unread") and self:unreadCount(entry) > 0 then return "unread" end
 end
@@ -3263,17 +3263,28 @@ function App.updateSkipText(skipped)
     return "Skipped " .. total .. ": " .. table.concat(parts, ", ")
 end
 
-function App:updateLibrary(category, on_progress)
+-- Updates the manga kept updated. opts.auto: the automatic run (quiet when
+-- there is nothing to do).
+function App:updateLibrary(category, on_progress, opts)
     if self.update_job then return self:toast("Library update already running") end
     local entries, skipped = {}, {}
     local choices = self.settings:readSetting("update_skip_sources") or {}
     for _, entry in ipairs(self:favorites(category)) do
-        local reason = self:updateSkipReason(entry, choices)
-        if reason then skipped[reason] = (skipped[reason] or 0) + 1 else entries[#entries + 1] = entry end
+        if entry.keep_updated then
+            local reason = self:updateSkipReason(entry, choices)
+            if reason then skipped[reason] = (skipped[reason] or 0) + 1 else entries[#entries + 1] = entry end
+        end
     end
     self.last_update_skipped = skipped
     local skip_text = App.updateSkipText(skipped)
-    if #entries == 0 then return self:toast("Nothing to update" .. (skip_text and ("\n" .. skip_text) or "")) end
+    if #entries == 0 then
+        if opts and opts.auto then return end
+        if self:keptUpdatedCount(category) == 0 then
+            return self:toast("No manga kept updated.\nTurn on Keep updated on a manga page.")
+        end
+        return self:toast("Nothing to update" .. (skip_text and ("\n" .. skip_text) or ""))
+    end
+    if opts and opts.auto then self:setPref("last_library_update", now()) end
     local index, new_total, failures = 0, 0, {}
     local auto = self:pref("auto_download_new")
     local function step()
@@ -3289,7 +3300,7 @@ function App:updateLibrary(category, on_progress)
             return
         end
         local entry = entries[index]
-        self.update_status = string.format("Updating %d/%d: %s", index, #entries, entry.manga.title or "")
+        self.update_status = string.format("Updating %d of %d: %s", index, #entries, entry.manga.title or "")
         self:notifyTop()
         if on_progress then on_progress(index, #entries) end
         local key = self:entryKey(entry)
@@ -3322,6 +3333,15 @@ function App:updateLibrary(category, on_progress)
         if self.update_job then self.update_job.key = key end
     end
     self:online(step)
+end
+-- The automatic check: when the app opens, at most once a day, on Wi-Fi that
+-- is already on (never asks to turn it on).
+App.UPDATE_EVERY = 24 * 3600
+function App:autoUpdateLibrary()
+    if not self:pref("update_on_open") or self.update_job then return end
+    if now() - (self:pref("last_library_update") or 0) < App.UPDATE_EVERY then return end
+    if not self:isOnline() then return end
+    self:updateLibrary(nil, nil, { auto = true })
 end
 function App:cancelUpdate()
     if self.update_job and self.update_job.cancel then self.update_job:cancel() end
@@ -3757,6 +3777,16 @@ function App:pop()
     local prev = self:top()
     if prev then self:_show(prev)
     else self:onExitApp() end
+end
+
+-- Closes the screens above stack depth `n` without showing any of them: the
+-- next screen pushed then has the one at depth n to go back to.
+function App:unwind(n)
+    for i = #self.stack, n + 1, -1 do
+        local screen = table.remove(self.stack)
+        screen.hidden_by_push = false -- its jobs stop with it
+        UIManager:close(screen)
+    end
 end
 
 function App:closeAll()

@@ -17,8 +17,9 @@ function Global:setup()
     self.hidden_nsfw = {} -- 18+ sources left out (see showHidden)
     for _, source in ipairs(self.app:sourceList()) do
         local lang_ok = next(langs) == nil or langs[source.lang or "en"]
+        if self.only_sources then lang_ok = self.only_sources[source.id] and true or false end
         if (lang_ok or self.all_langs) and source.id ~= self.exclude_source then
-            if self.app:pref("show_nsfw") or not source.nsfw then
+            if self.only_sources or self.app:pref("show_nsfw") or not source.nsfw then
                 self.order[#self.order + 1] = source
                 self.results[source.id] = { state = "waiting" }
             else
@@ -108,7 +109,8 @@ function Global:build()
                     t = t:match("^%s*(.-)%s*$")
                     if t ~= "" then
                         app:replace(Global:new{ app = app, query = t, migrate_from = self.migrate_from,
-                            on_pick = self.on_pick, exclude_source = self.exclude_source })
+                            on_pick = self.on_pick, exclude_source = self.exclude_source,
+                            only_sources = self.only_sources })
                     end
                 end)
             end },

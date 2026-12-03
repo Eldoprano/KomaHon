@@ -1,9 +1,9 @@
--- Library update leaves out sources and galleries (app.lua updateLibrary,
--- updateSkipReason, skipsSourceInUpdates; suwayomi.lua updateStrategy;
--- ui/options.lua "Sources to skip"; ui/browse.lua source menu): manga their
--- extension marks "fetch once" are skipped once they have chapters, a source
--- the reader leaves out is skipped whole, a source the reader keeps updates
--- everything, and the summary says how many were skipped and why.
+-- Library update covers manga with Keep updated on, leaves out sources and
+-- galleries (app.lua updateLibrary, updateSkipReason, skipsSourceInUpdates;
+-- suwayomi.lua updateStrategy; ui/options.lua "Sources"; ui/browse.lua source
+-- menu): manga their extension marks "fetch once" are skipped once they have
+-- chapters, a source the reader leaves out is skipped whole, and the summary
+-- says how many were skipped and why.
 -- Run via run.py.
 local root = assert(arg[1], "Pass repository root")
 local H = dofile(root .. "/tools/manga-tests/harness.lua")(root, "update-skip")
@@ -35,7 +35,7 @@ local function fav(source, id, opts)
     local chapters = opts.chapters or { { id = id .. "-c1", number = 1 } }
     local e = { source = source, favorite = true, chapters = chapters, fetched = {}, read = {},
         manga = { id = id, title = id, status = opts.status or "ongoing", update_strategy = opts.strategy },
-        mihon = opts.mihon, details_update = os.time() }
+        mihon = opts.mihon, details_update = os.time(), keep_updated = opts.keep ~= false or nil }
     for _, c in ipairs(chapters) do e.fetched[c.id] = 0 end
     app.library[source .. ":" .. id] = e
     return e
@@ -48,11 +48,6 @@ fav("gallery", "g3", { mihon = { update_strategy = 1 } })
 fav("gallery", "g-new", { strategy = "fetch_once", chapters = {} })
 fav("mixed", "m-series"); fav("mixed", "m-gallery", { strategy = "fetch_once" })
 fav("gone", "old")
-
-check(app:gallerySource("gallery") and not app:gallerySource("mixed") and not app:gallerySource("comics"),
-    "a gallery source is one whose library manga are all marked fetch once")
-check(app:skipsSourceInUpdates("gallery") and not app:skipsSourceInUpdates("mixed"),
-    "a gallery source is left out without a choice")
 
 -- Runs an update with chapter lists counted per manga; returns the summary.
 local function update()
@@ -86,52 +81,94 @@ check(fetched == "g-new m-series series-a series-b", "galleries with chapters ar
 check(said and said:find("Skipped 5: 4 complete galleries, 1 source not available", 1, true),
     "the summary says what was skipped and why: " .. tostring(said))
 
--- The reader leaves a source out: none of its manga are updated. The new
--- gallery has its chapter now and is not fetched again.
+-- Manga without Keep updated are not touched.
+fav("comics", "series-off", { keep = false })
+fetched = update()
+check(not fetched:find("series-off", 1, true), "only manga kept updated are updated: " .. fetched)
+check(app:keptUpdatedCount() == 9, "kept updated are counted")
+
+-- The reader leaves a source out: none of its manga are updated.
 app:setSkipSourceInUpdates("comics", true)
 fetched, said = update()
 check(fetched == "m-series", "a source left out is skipped whole: " .. fetched)
 check(said:find("2 from sources left out", 1, true), "the summary names the left-out source: " .. said)
--- The reader keeps a gallery source: everything of it is updated.
-app:setSkipSourceInUpdates("gallery", false)
-check(not app:skipsSourceInUpdates("gallery"), "the reader's choice wins over the gallery default")
-fetched = update()
-check(fetched == "g-new g1 g2 g3 m-series", "a source the reader keeps updates its galleries too: " .. fetched)
+app:setSkipSourceInUpdates("comics", false)
 
 -- With the other skip settings, every reason is counted.
 app:setSkipSourceInUpdates("comics", false)
 app.library["mixed:m-series"].manga.status = "completed"
 app:setPref("update_only_ongoing", true)
 fetched, said = update()
-check(said:find("1 completed", 1, true) and said:find("1 complete gallery,", 1, true),
-    "completed series and one gallery are counted: " .. said)
+check(said:find("1 completed", 1, true) and said:find("5 complete galleries", 1, true),
+    "completed series and galleries are counted: " .. said)
 app:setPref("update_only_ongoing", false)
 app.library["mixed:m-series"].manga.status = "ongoing"
 
 -- Everything skipped: nothing to update, and why.
-local all = {}
-for _, id in ipairs({ "comics", "gallery", "mixed" }) do all[id] = app:skipsSourceInUpdates(id); app:setSkipSourceInUpdates(id, true) end
+for _, id in ipairs({ "comics", "gallery", "mixed" }) do app:setSkipSourceInUpdates(id, true) end
 fetched, said = update()
 check(fetched == "" and said:find("Nothing to update", 1, true) and said:find("Skipped 9", 1, true),
     "nothing to update says why: " .. said)
 app.settings:saveSetting("update_skip_sources", nil)
+-- Nothing kept updated: say how to turn it on.
+for _, e in pairs(app.library) do e.keep_updated = nil end
+fetched, said = update()
+check(fetched == "" and said:find("Keep updated", 1, true), "none kept updated says where to turn it on: " .. said)
 
--- Settings → Library updates → Sources to skip.
+-- The automatic check: once a day, on Wi-Fi, when the app opens.
+for _, e in pairs(app.library) do if e.manga.id == "series-a" then e.keep_updated = true end end
+local ran = 0
+local real_update, real_online = app.updateLibrary, app.isOnline
+app.updateLibrary = function() ran = ran + 1 end
+app:setPref("last_library_update", 0)
+app.isOnline = function() return false end
+app:autoUpdateLibrary()
+check(ran == 0, "no automatic update without Wi-Fi")
+app.isOnline = function() return true end
+app:autoUpdateLibrary()
+check(ran == 1, "an automatic update when a day has passed")
+app:setPref("last_library_update", os.time() - 3600)
+app:autoUpdateLibrary()
+check(ran == 1, "not twice in a day")
+app:setPref("last_library_update", os.time() - 25 * 3600)
+app:setPref("update_on_open", false)
+app:autoUpdateLibrary()
+check(ran == 1, "not when turned off")
+app.updateLibrary, app.isOnline = real_update, real_online
+app:setPref("update_on_open", true)
+
+-- Keep updated on the manga page replaces the reading direction button.
+app:showTab("library")
+app:open("manga", { entry = app.library["comics:series-b"] })
+local mp = app:top()
+local text = H.strings(mp)
+check(text:find("Keep updated", 1, true) and not text:find("Left to right", 1, true), "manga page offers Keep updated:\n" .. text)
+H.tap(mp, "Keep updated")
+check(app.library["comics:series-b"].keep_updated == true, "a tap turns it on")
+check(H.strings(app:top()):find("Kept updated", 1, true), "the button shows it is on")
+app:setFavorite(app.library["comics:series-b"], false)
+check(app.library["comics:series-b"].keep_updated == nil, "leaving the library clears it")
+app:pop()
+
+-- Settings → Library updates → Sources.
+app.library["comics:series-a"].keep_updated = true
+app.library["gallery:g1"].keep_updated = true
+app:setSkipSourceInUpdates("mixed", true)
 app:showTab("more")
 app:open("options", { kind = "library_updates" })
 local page = app:top()
-check(H.strings(page):find("Sources to skip", 1, true) and H.strings(page):find("1 source", 1, true),
-    "Library updates settings count the skipped sources:\n" .. H.strings(page))
-H.tap(page, "Sources to skip")
+check(H.strings(page):find("Sources", 1, true) and H.strings(page):find("No manga kept updated", 1, true) == nil,
+    "Library updates settings list the sources:\n" .. H.strings(page))
+H.tap(page, "Sources")
 local list = app:top()
-local text = H.strings(list)
-check(text:find("Stub gallery", 1, true) and text:find("galleries, no new chapters", 1, true)
-    and text:find("Stub comics", 1, true) and text:find("Stub mixed", 1, true) and not text:find("gone", 1, true),
-    "the page lists the library's sources and marks the gallery one:\n" .. text)
+text = H.strings(list)
+check(text:find("Stub gallery", 1, true) and text:find("Stub comics", 1, true) and not text:find("Stub mixed", 1, true),
+    "only the sources of manga kept updated are listed:\n" .. text)
 H.tap(list, "Stub comics")
 check(app:skipsSourceInUpdates("comics"), "a tap on a source leaves it out")
-H.tap(app:top(), "Stub gallery")
-check(not app:skipsSourceInUpdates("gallery"), "a tap on the gallery source keeps it")
+H.tap(app:top(), "Stub comics")
+check(not app:skipsSourceInUpdates("comics"), "and again includes it")
+app:setSkipSourceInUpdates("mixed", false)
 
 -- The source's long-press menu in Browse.
 local shown

@@ -365,20 +365,21 @@ function MangaScreen:buildHeader(y)
         self:text(string.format("%d unread • %d downloaded", unread, dl), tx, ty, tw, { size = 13, color = Kit.DARK })
     end
     local by = cy + cover_h + m.pad
-    -- Action buttons: library, tracking, categories, reader mode.
+    -- Action buttons: library, tracking, categories, keep updated.
     local bh = S(56)
     local actions = {
         { icon = entry.favorite and "heart" or "heart_border", label = entry.favorite and "In library" or "Add to library",
           cb = function() self:toggleFavorite() end },
         { icon = "tracking", label = self:trackingLabel(), cb = function() app:open("tracking", { entry = entry }) end },
         { icon = "label", label = "Categories", cb = function() app:open("categories", { assign = { entry } }) end },
-        { icon = "book", label = self:modeLabel(), cb = function() self:readerModeMenu() end },
+        { icon = entry.keep_updated and "updates" or "refresh", label = entry.keep_updated and "Kept updated" or "Keep updated",
+          bold = entry.keep_updated and entry.favorite, cb = function() self:toggleKeepUpdated() end },
     }
     local aw = math.floor((m.w - 2 * m.pad) / #actions)
     for i, a in ipairs(actions) do
         local ax = m.pad + (i - 1) * aw
         self:icon(a.icon, ax + math.floor((aw - S(24)) / 2), by + S(4), S(24))
-        self:text(a.label, ax, by + S(32), aw, { size = 11, bold = i == 1 and entry.favorite, align = "center" })
+        self:text(a.label, ax, by + S(32), aw, { size = 11, bold = (i == 1 and entry.favorite) or a.bold, align = "center" })
         self:hit(ax, by, aw, bh, a.cb)
     end
     by = by + bh + S(4)
@@ -442,9 +443,12 @@ function MangaScreen:trackingLabel()
     for _ in pairs(self.entry.trackers or {}) do n = n + 1 end
     return n > 0 and (n .. " tracker" .. (n > 1 and "s" or "")) or "Tracking"
 end
-function MangaScreen:modeLabel()
-    local mode = self.entry.viewer or self.app:pref("reader_mode")
-    return ({ ltr = "Left to right", rtl = "Right to left", vertical = "Vertical", webtoon = "Webtoon" })[mode] or "Reader"
+function MangaScreen:toggleKeepUpdated()
+    local app, entry = self.app, self.entry
+    if not entry.favorite then return app:toast("Add it to the library first") end
+    app:setKeepUpdated(entry, not entry.keep_updated)
+    app:toast(entry.keep_updated and "New chapters are fetched with library updates" or "Not updated with the library")
+    self:refresh()
 end
 
 function MangaScreen:chapterRow(chapter, y, h)
@@ -724,22 +728,6 @@ function MangaScreen:deleteRead()
         app:toast(n .. " downloaded chapter" .. (n == 1 and "" or "s") .. " deleted")
         if not self.closed then self:refresh() end
     end)
-end
-
-function MangaScreen:readerModeMenu()
-    local app, entry = self.app, self.entry
-    local function set(mode)
-        entry.viewer = mode
-        app:save(entry)
-        self:refresh()
-    end
-    app:menu("Reading mode for this manga", {
-        { text = "Default (" .. app:pref("reader_mode") .. ")", callback = function() set(nil) end },
-        { text = "Left to right (paged)", callback = function() set("ltr") end },
-        { text = "Right to left (manga)", callback = function() set("rtl") end },
-        { text = "Vertical (paged scroll)", callback = function() set("vertical") end },
-        { text = "Webtoon (continuous, fit width)", callback = function() set("webtoon") end },
-    })
 end
 
 function MangaScreen:overflow()

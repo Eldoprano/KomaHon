@@ -133,7 +133,7 @@ function Library:build()
             } }
     else
         y = self:topBar{ title = self.query and ('"' .. self.query .. '"') or "Library",
-            subtitle = app.update_status,
+            subtitle = app.update_status or (not app:queueStatus() and self:keptText() or nil),
             back = self.query and function() self.query = nil; self.page = 1; self:refresh() end or nil,
             actions = {
                 { icon = "search", cb = function() self:search() end },
@@ -273,10 +273,13 @@ end
 
 function Library:onShown()
     if self.visible then self.app.covers:start(self.visible) end
-    if self.app:pref("update_on_open") and not self.app.update_job
-        and os.time() - (self.app:pref("last_library_update") or 0) > 12 * 3600 then
-        self.app:updateLibrary()
-    end
+    self.app:autoUpdateLibrary()
+end
+-- Under the title: how many manga the library update covers.
+function Library:keptText()
+    if self.query then return nil end
+    local n = self.app:keptUpdatedCount()
+    return n == 0 and "None kept updated" or (n .. " kept updated")
 end
 function Library:onCoversUpdated() self:refresh() end
 function Library:onAppChanged(reason)

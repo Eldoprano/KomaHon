@@ -157,7 +157,7 @@ check(ms.name == "mangalibrary_manga" and not ms.loading and jobs == 0, "manga p
 check(find(ms, "Source not available") and find(ms, "Migrate") and find(ms, "WeebCentral"), "manga page: Source not available + Migrate")
 check(find(ms, "Chapter 1") and find(ms, "Chapter 2"), "its chapters are listed")
 tap(ms, "Migrate")
-check(app:top().name == "mangalibrary_globalsearch" or app:top().name == "mangalibrary_migrate", "Migrate opens the migrate flow")
+check(app:top().name == "mangalibrary_migrate_sources" or app:top().name == "mangalibrary_migrate", "Migrate opens the migrate flow")
 while app:top() ~= ms do app:pop() end
 app:pop()
 -- A Suwayomi manga whose source the server does not run.

@@ -417,7 +417,7 @@ do
     for k, e in pairs(app.library) do saved_lib[k] = e; app.library[k] = nil end
     local function fav(id, list)
         local e = { source = "stub", favorite = true, manga = { id = id, title = id },
-            chapters = list, fetched = {}, read = {} }
+            chapters = list, fetched = {}, read = {}, keep_updated = true }
         for _, c in ipairs(list) do e.fetched[c.id] = 0 end
         app.library["stub:" .. id] = e
         return e

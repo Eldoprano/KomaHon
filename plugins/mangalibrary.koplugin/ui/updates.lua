@@ -56,7 +56,9 @@ function Updates:build()
     self.total_pages = math.max(1, #pages)
     self.page = math.max(1, math.min(self.page, self.total_pages))
     if #rows == 0 then
-        self:centerMessage("No recent updates.\nTap refresh to check your library for new chapters.", y, bottom - y,
+        self:centerMessage(app:keptUpdatedCount() == 0
+                and "No manga kept updated.\nTurn on Keep updated on a manga page."
+                or "No recent updates.\nTap refresh to check the manga you keep updated.", y, bottom - y,
             { icon = "updates", button = "Update library", cb = function() app:updateLibrary() end })
     end
     local ry = y

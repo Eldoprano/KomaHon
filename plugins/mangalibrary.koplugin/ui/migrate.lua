@@ -108,10 +108,13 @@ function Migrate:build()
     end)
 end
 
+-- First the sources to search (remembered), then the search.
 function Migrate:search(entry)
     local app = self.app
-    app:open("globalsearch", { query = entry.manga.title or "", migrate_from = entry, exclude_source = entry.source,
-        on_pick = function(source, item) self:confirm(entry, source, item) end })
+    app:open("migrate_sources", { entry = entry, on_search = function(ids)
+        app:open("globalsearch", { query = entry.manga.title or "", migrate_from = entry, exclude_source = entry.source,
+            only_sources = ids, on_pick = function(source, item) self:confirm(entry, source, item) end })
+    end })
 end
 
 function Migrate:confirm(old, source, item)
@@ -146,6 +149,7 @@ function Migrate:run(old, source, item, remove_old)
         entry.categories = old.categories
         entry.trackers = old.trackers
         entry.viewer = old.viewer
+        entry.keep_updated = old.keep_updated
         entry.fetched = entry.fetched or {}
         for _, c in ipairs(entry.chapters or {}) do entry.fetched[tostring(c.id)] = 0 end
         app:setFavorite(entry, true)
@@ -153,9 +157,20 @@ function Migrate:run(old, source, item, remove_old)
             for _, from in ipairs(olds) do app:setFavorite(from, false) end
         end
         app:save()
-        app:message("Migrated: " .. #ids .. " read chapter(s) carried over.")
-        -- Back to the migrate list / manga page.
-        app:pop()
+        -- Back to where the migration began (the list, or what the manga page
+        -- was opened from), never the old manga; the new manga opens.
+        local base
+        for i, screen in ipairs(app.stack) do if screen == self then base = i end end
+        if base then
+            if self.entry then
+                base = base - 1
+                local before = app.stack[base]
+                if before and before.name == "mangalibrary_manga" and before.key == app:entryKey(old) then base = base - 1 end
+            end
+            app:unwind(math.max(1, base))
+        end
+        app:open("manga", { entry = entry })
+        app:toast("Migrated · " .. #ids .. " read chapter(s) carried over")
     end)
 end
 
