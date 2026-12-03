@@ -224,9 +224,14 @@ end
 -- Device side ------------------------------------------------------------------------
 local function ui() return require("ui/uimanager"), require("ui/widget/infomessage") end
 
+-- Every message here hides on a tap or back and goes by itself after at
+-- most Wifi.MESSAGE_TIMEOUT seconds; hiding one never stops a connection.
+Wifi.MESSAGE_TIMEOUT = 60
+-- A note while a call that cannot be interrupted runs (a scan, joining a
+-- network, a few seconds): a toast, not a modal message.
 local function show_info(text)
     local UIManager, InfoMessage = ui()
-    local info = InfoMessage:new{ text = text, timeout = 60 } -- never stays
+    local info = InfoMessage:new{ text = text, timeout = 5, toast = true, dismissable = true }
     UIManager:show(info)
     pcall(UIManager.forceRePaint, UIManager)
     return function() UIManager:close(info) end
@@ -263,11 +268,19 @@ function Wifi.scan(nm)
     return Wifi.unique(list)
 end
 
+Wifi.PENDING = "pending"
+-- How often the wait for a configured network looks at wpa_supplicant.
+Wifi.POLL = 0.25
+
 --- Networks wpa_supplicant has in its own configuration and that are in
 -- range: enabled (the Kobo software may leave them disabled) and given
 -- Wifi.CONFIGURED_WAIT seconds. Returns the SSID it joined, and the SSIDs
--- it was given (not tried again).
-function Wifi.tryConfigured(nm, list)
+-- it was given (not tried again). When it has to wait it returns
+-- Wifi.PENDING at once and calls `later(ssid, given)` when the wait is
+-- over: the wait polls on the UI loop (it does not block it), a dialog
+-- says so and hides on a tap or back without ending the wait. `alive()`
+-- (optional) false stops the wait without calling `later`.
+function Wifi.tryConfigured(nm, list, later, alive)
     local ok, configured = pcall(nm.getConfiguredNetworks, nm)
     if not ok or type(configured) ~= "table" or #configured == 0 then return nil, {} end
     local in_range = {}
@@ -289,16 +302,25 @@ function Wifi.tryConfigured(nm, list)
         end
     end
     log("waiting for a network the device knows")
-    local close = show_info("Connecting…")
-    local ffiutil = require("ffi/util")
-    local ssid
-    for _ = 1, Wifi.CONFIGURED_WAIT * 4 do
-        ssid = Wifi.connectedSSID(nm)
-        if ssid then break end
-        ffiutil.usleep(250 * 1000)
+    local ssid = Wifi.connectedSSID(nm)
+    if ssid or not later then return ssid, given end
+    local UIManager, InfoMessage = ui()
+    local info = InfoMessage:new{ text = "Connecting…\n\nTap to hide this; it keeps connecting.",
+        dismissable = true, timeout = Wifi.CONFIGURED_WAIT + 2 }
+    UIManager:show(info)
+    local polls = 0
+    local function step()
+        if alive and not alive() then return UIManager:close(info) end
+        polls = polls + 1
+        local joined = Wifi.connectedSSID(nm)
+        if joined or polls >= Wifi.CONFIGURED_WAIT / Wifi.POLL then
+            UIManager:close(info)
+            return later(joined, given)
+        end
+        UIManager:scheduleIn(Wifi.POLL, step)
     end
-    close()
-    return ssid, given
+    UIManager:scheduleIn(Wifi.POLL, step)
+    return Wifi.PENDING
 end
 
 --- Join `n` (a scanned network): with its KOReader password or with the key
@@ -313,7 +335,9 @@ function Wifi.join(nm, n, device)
         net = { ssid = n.ssid, bssid = n.bssid, flags = n.flags }
         if key == "" then net.password = "" else net.psk = key end
     end
+    local close = show_info("Connecting to " .. tostring(n.ssid) .. "…")
     local ok, success, msg = pcall(nm.authenticateNetwork, nm, net)
+    close()
     if ok and success then
         n.connected = true
         n.wpa_supplicant_id = net.wpa_supplicant_id
@@ -330,7 +354,7 @@ function Wifi.finish(nm, ssid, complete_callback, quiet)
     if complete_callback then complete_callback() end
     if not quiet then
         local UIManager, InfoMessage = ui()
-        UIManager:show(InfoMessage:new{ text = "Connected to " .. tostring(ssid or "Wi-Fi"), timeout = 2 })
+        UIManager:show(InfoMessage:new{ text = "Connected to " .. tostring(ssid or "Wi-Fi"), timeout = 2, toast = true })
     end
     return true
 end
@@ -342,7 +366,7 @@ function Wifi.reconnect(app, nm, complete_callback, interactive)
     local list, err = Wifi.scan(nm)
     if not list then
         local UIManager, InfoMessage = ui()
-        UIManager:show(InfoMessage:new{ text = tostring(err), timeout = 5 })
+        UIManager:show(InfoMessage:new{ text = tostring(err), timeout = 5, dismissable = true })
         return false
     end
     for _, n in ipairs(list) do
@@ -351,17 +375,27 @@ function Wifi.reconnect(app, nm, complete_callback, interactive)
     local device = Wifi.deviceNetworks()
     Wifi.markKnown(list, device)
     Wifi.order(list)
-    local ssid, given = Wifi.tryConfigured(nm, list)
-    if ssid then return Wifi.finish(nm, ssid, complete_callback) end
-    for _, n in ipairs(list) do
-        -- The device's own entries had their chance in tryConfigured.
-        if n.known == "koreader" or (n.known and not given[n.ssid]) then
-            if Wifi.join(nm, n, device) then return Wifi.finish(nm, n.ssid, complete_callback) end
+    local function rest(ssid, given)
+        if ssid then return Wifi.finish(nm, ssid, complete_callback) end
+        for _, n in ipairs(list) do
+            -- The device's own entries had their chance in tryConfigured.
+            if n.known == "koreader" or (n.known and not given[n.ssid]) then
+                if Wifi.join(nm, n, device) then return Wifi.finish(nm, n.ssid, complete_callback) end
+            end
         end
+        if not interactive then return false end
+        Wifi.showList(app, nm, list, complete_callback, device)
+        return nil
     end
-    if not interactive then return false end
-    Wifi.showList(app, nm, list, complete_callback, device)
-    return nil
+    -- The wait for a configured network does not block: `rest` goes on
+    -- when it is over (and `app.wifi_resume` hears how it ended).
+    local net = app and app.net
+    local ssid, given = Wifi.tryConfigured(nm, list, function(s_ssid, s_given)
+        local result = rest(s_ssid, s_given)
+        if app and app.wifiResumed then app:wifiResumed(net, result) end
+    end, function() return not app or app.net == net end)
+    if ssid == Wifi.PENDING then return Wifi.PENDING end
+    return rest(ssid, given)
 end
 
 function Wifi.showList(app, nm, list, complete_callback, device)
