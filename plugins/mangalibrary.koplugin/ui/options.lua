@@ -13,6 +13,7 @@ function Options:setup() self.page = 1 end
 local KINDS = {}
 
 -- Row helpers ----------------------------------------------------------------
+local UIManager = require("ui/uimanager")
 local function header(text) return { header = text } end
 local function toggle(app, key, title, subtitle, on_change)
     return { title = title, subtitle = subtitle, check = function() return app:pref(key) and true or false end,
@@ -270,8 +271,6 @@ KINDS.settings = function(self, app)
         toggle(app, "color_covers", "Colour covers",
             "For colour screens. Off: saved covers are grayscale and smaller. Applies to newly saved covers.",
             function() app:applyColorCovers() end),
-        page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
-            "storage", "folder"),
         header("Library"),
         page(app, "Library updates", (app:pref("update_on_open") and "Daily" or "Manual") ..
             " · " .. app:keptUpdatedCount() .. " kept updated" ..
@@ -304,10 +303,8 @@ KINDS.settings = function(self, app)
                 { value = "name", label = "Name only" },
                 { value = "text", label = "Text only", sub = "A white screen with the sleep message" } } }),
         header("Downloads"),
-        page(app, "Download options", (app:pref("delete_after_read") and "Delete after reading"
-            or tonumber(app:pref("keep_read_chapters")) and ("Keep last " .. app:pref("keep_read_chapters") .. " read")
-            or "Keep after reading") ..
-            ((app:pref("download_ahead") or 0) > 0 and (" · ahead " .. app:pref("download_ahead")) or ""), "download_options", "download"),
+        page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
+            "storage", "download"),
         action("Download queue", nil, function() app:open("downloads") end, "download"),
         header("Sources and tracking"),
         action("Tracking services", app:pref("tracker_auto_update") and "AniList, MyAnimeList, Kitsu, MangaUpdates · updates after reading"
@@ -319,7 +316,7 @@ KINDS.settings = function(self, app)
             function() app:open("options", { kind = "suwayomi" }) end, "sync"),
         toggle(app, "show_nsfw", "Show 18+ sources"),
         header("Data and help"),
-        action("Backup, restore, sync and storage", "Mihon .tachibk, SyncYomi, cover cache", function()
+        action("Backup, restore and sync", "Mihon .tachibk, SyncYomi", function()
             app:open("options", { kind = "data" }) end, "storage"),
         action("KOReader settings and file browser", nil, function()
             app:closeAll()
@@ -382,50 +379,6 @@ KINDS.update_sources = function(self, app)
     end
     if #rows == 1 then rows[1] = header("No manga kept updated") end
     return "Sources", rows
-end
-
-KINDS.download_options = function(self, app)
-    local rows = {
-        toggle(app, "delete_after_read", "Delete chapters after reading", "The open chapter is deleted when you leave it"),
-        choice(self, app, { title = "Keep read chapters", get = function() return app:pref("keep_read_chapters") end,
-            set = function(v) app:setPref("keep_read_chapters", v) end, options = {
-                { value = false, label = "All", sub = "Read chapters stay downloaded" },
-                { value = 1, label = "Last 1" }, { value = 2, label = "Last 2" },
-                { value = 3, label = "Last 3", sub = "When you finish a chapter, older read chapters are deleted" },
-                { value = 5, label = "Last 5" }, { value = 10, label = "Last 10" } } }),
-        toggle(app, "preload_next", "Preload next chapters while reading",
-            "The next 1 to 3 chapters, fewer when they are long. Removed a day after reading"),
-        choice(self, app, { title = "Download ahead while reading", get = function() return app:pref("download_ahead") or 0 end,
-            set = function(v) app:setPref("download_ahead", v) end, options = {
-                { value = 0, label = "Off" }, { value = 2, label = "2 chapters" }, { value = 3, label = "3 chapters" },
-                { value = 5, label = "5 chapters" }, { value = 10, label = "10 chapters" } } }),
-        toggle(app, "finish_downloads_before_sleep", "Finish downloads before sleeping",
-            "Closing the cover waits until the downloads are done (at most 30 min, only online). The power button sleeps at once"),
-        toggle(app, "wifi_after_sleep", "Turn Wi-Fi back on after sleep",
-            "When it was on before the Kobo slept while KomaHon was in use"),
-        choice(self, app, { title = "Parallel downloads", get = function() return app:pref("parallel_downloads") end,
-            set = function(v) app:setPref("parallel_downloads", v) end, options = {
-                { value = 1, label = "1 chapter at a time" },
-                { value = 2, label = "2 chapters at a time", sub = "More at once loads the shared server" },
-                { value = 3, label = "3 chapters at a time", sub = "More at once loads the shared server" } } }),
-    }
-    if require("device"):isKobo() then rows[#rows + 1] = {
-            title = "Show downloads in the Kobo library",
-            subtitle = app:pref("show_in_kobo_library") and "On: Kobo lists them as books"
-                or "Off: stored in the hidden folder .Manga",
-            check = function() return app:pref("show_in_kobo_library") and true or false end,
-            cb = function()
-                local want = not app:pref("show_in_kobo_library")
-                app:setPref("show_in_kobo_library", want)
-                local ok, err = app:applyDownloadFolder()
-                if not ok then
-                    app:setPref("show_in_kobo_library", not want)
-                    app:message("Could not move the downloads:\n" .. tostring(err))
-                end
-                self:refresh()
-            end }
-    end
-    return "Download options", rows
 end
 
 -- Where extensions come from: the Mihon repos of the Suwayomi server (Mihon
@@ -627,26 +580,93 @@ KINDS.trackers = function(self, app)
     return "Tracking", rows
 end
 
--- Where new downloads go, with the free space of each place.
+-- Downloads and storage: where chapters go (and moving them), the Kobo
+-- library, parallel downloads, what happens after reading and while reading.
+local function ahead_text(app)
+    local v = app:pref("download_ahead")
+    if v == 0 or v == false then return "Off" end
+    if tonumber(v) then return v .. (v == 1 and " chapter" or " chapters") end
+    return "Automatic"
+end
+local function after_text(app)
+    local v = app:pref("keep_read_chapters")
+    if v == false or v == nil then return "Keep all" end
+    if tonumber(v) == 0 then return "Delete when I leave the chapter" end
+    return "Keep the last " .. v .. " read"
+end
+
+-- Change where new downloads go; with chapters already downloaded, offer to
+-- move them there (App:planMove / App:moveStep).
+local function change_folder(self, app, path)
+    local current = app:downloadDir():gsub("/+$", "")
+    path = app.koboFolder(path, app:pref("show_in_kobo_library") == true)
+    if path == current then return end
+    if app.queue and app.queue:running() > 0 then
+        return app:message("Downloads are running.\nPause or wait for them, then change the place.")
+    end
+    local function just_set()
+        app.settings:saveSetting("download_dir", path); app:saveSettings()
+        app:message("New downloads go to " .. path .. ".\nChapters already downloaded stay where they are and still open.")
+        if not self.closed then self:refresh() end
+    end
+    local plan = app:planMove(path)
+    if not plan or #plan.files == 0 then
+        app.settings:saveSetting("download_dir", path); app:saveSettings()
+        app:toast("New downloads go to " .. path)
+        if not self.closed then self:refresh() end
+        return
+    end
+    local size = Storage.size(plan.bytes)
+    local function move()
+        if plan.missing then
+            return app:message("Not enough room on the new place.\nMoving needs " .. Storage.size(plan.bytes) ..
+                "; " .. Storage.size(plan.missing) .. " more is needed. Nothing was moved.")
+        end
+        local Popup = dofile(app.HERE .. "ui/progresspopup.lua")
+        local popup = Popup.show{ title = "Moving downloads", detail = "0 of " .. #plan.files .. " files" }
+        local function step()
+            local ok, done, err = pcall(app.moveStep, app, plan)
+            if not ok then done, err = false, done end
+            if err then
+                popup:dismiss()
+                app.settings:saveSetting("download_dir", plan.old); app:saveSettings()
+                for entry in pairs(plan.touched or {}) do app:save(entry) end
+                if plan.queue_changed then app.queue:_save() end
+                return app:message("Could not move everything:\n" .. tostring(err) ..
+                    "\nWhat was moved opens from its new place; the rest is still in " .. plan.old .. ".")
+            end
+            if done then
+                popup:dismiss()
+                app.settings:saveSetting("download_dir", path); app:saveSettings()
+                app:message("Moved " .. #plan.files .. " files (" .. size .. ") to " .. path .. ".")
+                if not self.closed then self:refresh() end
+                return
+            end
+            popup:update(plan.index .. " of " .. #plan.files .. " files", plan.index / #plan.files)
+            UIManager:nextTick(step)
+        end
+        UIManager:nextTick(step)
+    end
+    app:menu("Move the " .. plan.chapters .. " downloaded chapter" .. (plan.chapters == 1 and "" or "s") ..
+        " (" .. size .. ") to " .. path .. "?", {
+        { text = "Move them (" .. size .. ")", callback = move },
+        { text = "Leave them, new downloads only", callback = just_set },
+        { text = "Cancel" },
+    })
+end
+
 KINDS.storage = function(self, app)
     local current = app:downloadDir():gsub("/+$", "")
     local volumes = Storage.volumes()
     local here = Storage.volumeOf(volumes, current)
-    local function set_folder(path)
-        path = app.koboFolder(path, app:pref("show_in_kobo_library") == true)
-        if path == current then return end
-        app.settings:saveSetting("download_dir", path); app:saveSettings()
-        app:message("New downloads go to " .. path .. ".\nChapters already downloaded stay where they are and still open.")
-        self:refresh()
-    end
-    local rows = { header("Save new downloads to") }
+    local rows = { header("Save downloads to") }
     for _, v in ipairs(volumes) do
         local on_it = here == v
         rows[#rows + 1] = {
             title = v.label,
             subtitle = Storage.freeText(v) .. " · " .. (on_it and current or v.folder),
             radio = function() return on_it end,
-            cb = function() if not on_it then set_folder(v.folder) end end,
+            cb = function() if not on_it then change_folder(self, app, v.folder) end end,
         }
     end
     if #volumes < 2 and #Storage.candidates() > 1 then
@@ -658,13 +678,75 @@ KINDS.storage = function(self, app)
             if path:sub(1, 1) ~= "/" or path == "" or path:find("/%.%./") or path:find("/%.%.$") then
                 return app:message("Choose an absolute path to a dedicated manga folder.")
             end
-            set_folder(path)
+            change_folder(self, app, path)
         end)
     end, "folder")
     if not here then
-        rows[#rows + 1] = header("Free space")
         rows[#rows + 1] = { title = current, subtitle = Storage.freeText(Storage.space(current)) }
     end
+    if require("device"):isKobo() then
+        local shown = app:pref("show_in_kobo_library") and true or false
+        rows[#rows + 1] = {
+            title = "Kobo library",
+            subtitle = shown and "Shown in the Kobo library" or "Hidden from the Kobo library",
+            check = function() return app:pref("show_in_kobo_library") and true or false end,
+            cb = function()
+                local want = not app:pref("show_in_kobo_library")
+                app:setPref("show_in_kobo_library", want)
+                local ok, err = app:applyDownloadFolder()
+                if not ok then
+                    app:setPref("show_in_kobo_library", not want)
+                    app:message("Could not move the downloads:\n" .. tostring(err))
+                end
+                self:refresh()
+            end }
+    end
+    rows[#rows + 1] = header("Downloading")
+    rows[#rows + 1] = choice(self, app, { title = "Parallel downloads", get = function() return app:pref("parallel_downloads") end,
+        set = function(v) app:setPref("parallel_downloads", v) end, options = {
+            { value = 1, label = "1 chapter at a time" },
+            { value = 2, label = "2 chapters at a time", sub = "More at once loads the shared server" },
+            { value = 3, label = "3 chapters at a time", sub = "More at once loads the shared server" } } })
+    rows[#rows + 1] = toggle(app, "finish_downloads_before_sleep", "Finish downloads before sleeping",
+        "Closing the cover waits until they are done (30 min at most, online). The power button sleeps at once")
+    rows[#rows + 1] = toggle(app, "wifi_after_sleep", "Wi-Fi back on after sleep",
+        "Only if it was on before sleeping")
+    rows[#rows + 1] = header("Chapters")
+    rows[#rows + 1] = { title = "After reading", subtitle = after_text(app), more = true, cb = function()
+        app:open("options", { kind = "choice", on_change = self.on_change, spec = { title = "After reading",
+            get = function() return app:pref("keep_read_chapters") end,
+            set = function(v) app:setPref("keep_read_chapters", v) end, options = {
+                { value = false, label = "Keep all", sub = "Read chapters stay downloaded" },
+                { value = 0, label = "Delete when I leave the chapter" },
+                { value = 1, label = "Keep the last 1 read", sub = "Older read chapters are deleted when you finish one" },
+                { value = 2, label = "Keep the last 2 read" }, { value = 3, label = "Keep the last 3 read" },
+                { value = 5, label = "Keep the last 5 read" }, { value = 10, label = "Keep the last 10 read" } } } })
+    end }
+    rows[#rows + 1] = { title = "Download ahead", subtitle = ahead_text(app), more = true, cb = function()
+        app:open("options", { kind = "choice", on_change = self.on_change, spec = { title = "Download ahead",
+            get = function() return app:pref("download_ahead") end,
+            set = function(v) app:setPref("download_ahead", v) end, options = {
+                { value = 0, label = "Off" },
+                { value = "auto", label = "Automatic", sub = "The next 1 to 3 chapters by length; removed a day after reading" },
+                { value = 1, label = "1 chapter" }, { value = 2, label = "2 chapters" }, { value = 3, label = "3 chapters" },
+                { value = 4, label = "4 chapters" }, { value = 5, label = "5 chapters" } } } })
+    end }
+    rows[#rows + 1] = header("Storage")
+    rows[#rows + 1] = page(app, "Clean up storage", "Downloaded manga by size · delete read chapters", "cleanup", "delete")
+    rows[#rows + 1] = action("Clear cover cache", nil, function()
+            app:confirm("Delete cached cover images? Library covers download again when shown.", "Clear", function()
+                local lfs = require("libs/libkoreader-lfs")
+                local dir = app.covers.dir
+                local n = 0
+                for f in lfs.dir(dir) do
+                    if f:match("^[0-9a-f]+%.%a+$") then os.remove(dir .. "/" .. f); n = n + 1 end
+                end
+                os.remove(dir .. "/fail-log.json")
+                app.covers.fail_log, app.covers.failed = nil, {}
+                app.cover_repair_tried = nil
+                app:toast(n .. " file(s) removed")
+            end)
+        end, "delete")
     return "Downloads and storage", rows
 end
 
@@ -835,24 +917,6 @@ KINDS.data = function(self, app)
                 "Anyone who gets it can use them. Keep it private and delete it after moving it.",
                 "Export", function() app:open("backup", { mode = "export_config" }) end)
         end, "storage"),
-        header("Storage"),
-        page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
-            "storage", "folder"),
-        page(app, "Clean up storage", "Downloaded manga by size · delete read chapters", "cleanup", "delete"),
-        action("Clear cover cache", nil, function()
-            app:confirm("Delete cached cover images? Library covers download again when shown.", "Clear", function()
-                local lfs = require("libs/libkoreader-lfs")
-                local dir = app.covers.dir
-                local n = 0
-                for f in lfs.dir(dir) do
-                    if f:match("^[0-9a-f]+%.%a+$") then os.remove(dir .. "/" .. f); n = n + 1 end
-                end
-                os.remove(dir .. "/fail-log.json")
-                app.covers.fail_log, app.covers.failed = nil, {}
-                app.cover_repair_tried = nil
-                app:toast(n .. " file(s) removed")
-            end)
-        end, "delete"),
         header("Sync (SyncYomi server)"),
         action("Server URL", sync_cfg.url or "Not set", function()
             app:input("SyncYomi URL", sync_cfg.url or "https://", function(t)

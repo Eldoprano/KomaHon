@@ -21,7 +21,7 @@ local KeepAwake = {}
 KeepAwake.MAX_SECONDS = 30 * 60
 KeepAwake.CHECK_SECONDS = 5
 KeepAwake.STAYED_AWAKE = "The Kobo stayed awake because chapters were downloading.\n\n" ..
-    "You can change this in Settings → Download options → Finish downloads before sleeping."
+    "You can change this in Settings → Downloads and storage → Finish downloads before sleeping."
 
 -- Process-wide state (the plugin file is loaded again for every FileManager
 -- and ReaderUI; the wrapped handlers must not be wrapped twice).

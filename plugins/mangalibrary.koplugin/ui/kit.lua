@@ -337,7 +337,7 @@ function Kit.Screen:topBar(opts)
     local actions_w = #actions * (m.icon + m.pad * 1.6)
     -- Incognito mode on: its icon sits before the actions on every screen.
     local incognito = not opts.selection and self.app and self.app.pref and self.app:pref("incognito")
-    if incognito then actions_w = actions_w + m.icon + m.pad * 0.6 end
+    if incognito then actions_w = actions_w + m.icon + m.pad * 1.6 end
     local tw = m.w - x - actions_w - m.pad
     local color = opts.selection and Kit.WHITE or Kit.BLACK
     -- Root screens opened with `queue_status_line` (the library, App:showTab)
@@ -375,10 +375,15 @@ function Kit.Screen:topBar(opts)
         ax = ax - m.icon - m.pad * 1.6
     end
     if incognito then
-        local ix = ax + m.pad * 0.6
-        self:icon("incognito", ix, math.floor((h - m.icon) / 2), m.icon)
-        self:hit(ix - m.pad / 2, 0, m.icon + m.pad, h, function()
-            self.app:toast("Incognito mode is on: no history, no search terms, neutral sleep screen")
+        -- Same slot and spacing as the action icons; tapping offers to turn it off.
+        self:icon("incognito", ax, math.floor((h - m.icon) / 2), m.icon)
+        self:hit(ax - m.pad * 0.8, 0, m.icon + m.pad * 1.6, h, function()
+            self.app:confirm("Incognito mode is on: no history, no search terms, neutral sleep screen.\nTurn it off?",
+                "Turn off", function()
+                    self.app:setPref("incognito", false)
+                    local top = self.app:top()
+                    if top and top.refresh then top:refresh() end
+                end)
         end)
     end
     if not opts.selection and not opts.no_line then self:rect(0, h - 1, m.w, 1, Kit.GRAY) end

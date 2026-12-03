@@ -69,15 +69,19 @@ function Stream:want(page)
     os.rename(path .. ".part", path)
 end
 
--- Pages 1..n that are checkpointed in the working folder, in order.
-function Stream:countReady()
-    local n = 0
-    while true do
-        local page = self.working .. "/" .. string.format("%04d", n + 1)
-        if lfs.attributes(page .. ".ok", "mode") ~= "file" or lfs.attributes(page, "mode") ~= "file" then break end
-        n = n + 1
+-- Is there a page on disk that the preview shows as a placeholder?
+function Stream:hasNew()
+    for i = 1, self.total do
+        if not self:shows(i) and self:isReady(i) then return true end
     end
-    return n
+    return false
+end
+
+-- The pages the reader opens at are in: the start page and the next one.
+function Stream.canOpen(app, entry, chapter, job, start)
+    local stream = Stream.new(app, entry, chapter, job)
+    start = math.max(1, math.min(tonumber(start) or 1, math.max(stream.total, 1)))
+    return stream:isReady(start) and (start >= stream.total or stream:isReady(start + 1))
 end
 
 function Stream.ready(job)
@@ -159,9 +163,7 @@ end
 function Stream.open(app, entry, chapter, job)
     local stream = Stream.new(app, entry, chapter, job)
     local ok, err = pcall(function()
-        local n = stream:countReady()
-        assert(n >= math.min(Stream.FIRST_PAGES, stream.total), "pages not on disk yet")
-        stream:build(n)
+        stream:build()
     end)
     if not ok then
         logger.warn("mangalibrary stream: could not start:", err)
@@ -199,6 +201,9 @@ function Stream:_reopen(ui, page, path)
     local function after(new_ui)
         self.reopening = false
         Reading.configure(app, new_ui, page)
+        local follow = self.after_reopen
+        self.after_reopen = nil
+        if follow then pcall(follow, new_ui) end
         logger.info(string.format("mangalibrary stream: reopened at page %s in %d ms", tostring(page),
             math.floor((gettime() - started) * 1000)))
     end
@@ -224,6 +229,11 @@ end
 -- The reader turned to `page`.
 function Stream:onPage(ui, page)
     if self.reopening then return end
+    -- The download follows the reader: this page, the next, the one before.
+    if page ~= self.wanted_page and not self.final_ready then
+        self.wanted_page = page
+        self:want(page)
+    end
     -- A page the preview has is shown as it is: reopening takes seconds on
     -- an e-reader, so it happens only for a page that is missing.
     if self:shows(page) then return end

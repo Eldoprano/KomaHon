@@ -106,7 +106,7 @@ local reopened, wanted = {}, nil
 stream.reopen = function(_, _, page, path) reopened[#reopened + 1] = { page = page, path = path } end
 stream.want = function(_, page) wanted = page end
 stream:onPage({}, 2)
-check(#reopened == 0 and wanted == nil, "a page that is there: nothing happens")
+check(#reopened == 0 and wanted == 2, "a page that is there: no reopen; the download follows the reader")
 stream:onPage({}, 5)
 check(#reopened == 0 and wanted == 5 and stream.waiting == 5, "a page still downloading: asked for next, no reopen, no wait")
 arrive(4)

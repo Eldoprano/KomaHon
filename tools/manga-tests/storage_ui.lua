@@ -66,7 +66,7 @@ check(sd and not sd.radio() and sd.subtitle:find(TMP .. "/sd/Manga", 1, true), "
 check(not row(s, "No SD card found"), "no 'not found' note with a card in")
 sd.cb()
 check(app:downloadDir() == TMP .. "/sd/Manga", "SD card picked: new downloads go there")
-check(messages[#messages]:find("already downloaded stay where they are", 1, true), "says old downloads stay")
+check(app.settings:readSetting("download_dir") == TMP .. "/sd/Manga", "setting saved (nothing downloaded: no move offered)")
 s = app:top()
 check(row(s, "SD card").radio() and not row(s, "Device").radio(), "SD card now ticked")
 local before = #messages
@@ -85,8 +85,8 @@ check(not row(s, "Device").radio() and not row(s, "SD card").radio(), "neither p
 check(row(s, TMP .. "/elsewhere") and row(s, TMP .. "/elsewhere").subtitle:find(" free of ", 1, true), "own folder shows its free space")
 app:pop()
 
--- Reachable from Settings and from Data and storage.
-for _, kind in ipairs({ "settings", "data" }) do
+-- Reachable from Settings; Data and storage no longer lists it.
+for _, kind in ipairs({ "settings" }) do
     app:open("options", { kind = kind })
     local r = row(app:top(), "Downloads and storage")
     check(r and r.subtitle:find(TMP .. "/elsewhere", 1, true) and r.subtitle:find(" free of ", 1, true),
@@ -96,6 +96,9 @@ for _, kind in ipairs({ "settings", "data" }) do
     app:pop(); app:pop()
 end
 
+app:open("options", { kind = "data" })
+check(not row(app:top(), "Downloads and storage") and not row(app:top(), "Clean up storage"), "Data and storage: backup only")
+app:pop()
 app:closeAll()
 app.queue:stop()
 print("Storage page tests passed: " .. count .. " checks")

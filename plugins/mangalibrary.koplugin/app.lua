@@ -46,10 +46,8 @@ local DEFAULT_PREFS = {
     show_continue_button = true,    -- play button on library covers
     sync_auto = true,               -- SyncYomi: sync on open, after reading, on Wi-Fi
     auto_download_new = false, auto_download_limit = 5,
-    delete_after_read = false,
-    keep_read_chapters = 3,         -- downloads of read chapters kept behind the one finished (false: all)
-    download_ahead = 0,            -- chapters to fetch ahead while reading
-    preload_next = true,            -- have the next chapters ready while reading (App:preloadNext)
+    keep_read_chapters = 3,         -- after reading: false keep all, 0 delete when left, N keep the last N read
+    download_ahead = "auto",        -- chapters fetched ahead while reading: "auto" (1-3 by length), 0 off, 1-5
     update_only_ongoing = false, update_skip_unread = false,
     update_on_open = true, last_library_update = 0,
     reader_mode = "ltr",            -- ltr | rtl | vertical | webtoon
@@ -746,7 +744,7 @@ function App:downloadDir()
     local configured = self.settings:readSetting("download_dir")
     local path
     if configured then path = configured
-    elseif Device:isKobo() then path = "/mnt/onboard/Manga"
+    elseif Device:isKobo() then path = dofile(HERE .. "storage.lua").defaultFolder() or "/mnt/onboard/Manga"
     elseif Device:isKindle() then return "/mnt/us/manga"
     elseif Device:isPocketBook() then return "/mnt/ext1/Manga"
     elseif Device:isAndroid() then
@@ -823,6 +821,93 @@ function App:applyDownloadFolder()
     end
     if queue_changed then self.queue:_save() end
     return true
+end
+
+--- Move every download to another folder: the plan first (what and how big,
+-- whether it fits), then one file per App:moveStep call. Stored paths (library,
+-- queue) follow each file as it moves, so an interrupted move leaves
+-- everything openable. Returns plan or nil, error_text; plan.missing > 0
+-- means the target is too small.
+function App:planMove(new_dir)
+    local Storage = dofile(HERE .. "storage.lua")
+    local old = self:downloadDir():gsub("/+$", "")
+    new_dir = new_dir:gsub("/+$", "")
+    if self.queue and self.queue:running() > 0 then return nil, "Downloads are running" end
+    if new_dir == old then return nil, "Same folder" end
+    if new_dir:sub(1, #old + 1) == old .. "/" or old:sub(1, #new_dir + 1) == new_dir .. "/" then
+        return nil, "One folder is inside the other"
+    end
+    local tree = Storage.tree(old)
+    local plan = { old = old, new = new_dir, files = tree.files, dirs = tree.dirs, bytes = tree.bytes, index = 0, moved = 0 }
+    local to = Storage.space(new_dir)
+    local same = false
+    do
+        -- Same volume: files are renamed, nothing is copied.
+        local vols = Storage.volumes()
+        local a, b = Storage.volumeOf(vols, old), Storage.volumeOf(vols, new_dir)
+        same = a ~= nil and a == b
+    end
+    plan.same_volume = same
+    if not same and tree.bytes > 0 then
+        local need = tree.bytes + dofile(HERE .. "download.lua").RESERVE_BYTES
+        local free = to and to.free
+        if free and free < need then plan.missing = need - free end
+    end
+    -- Stored paths by file.
+    plan.records = {}
+    for _, entry in pairs(self.library) do
+        for _, record in pairs(entry.downloads or {}) do
+            if type(record) == "table" and record.path then plan.records[record.path] = plan.records[record.path] or {}
+                table.insert(plan.records[record.path], { record = record, entry = entry }) end
+        end
+    end
+    plan.chapters = 0
+    for path in pairs(plan.records) do if path:sub(1, #old + 1) == old .. "/" then plan.chapters = plan.chapters + 1 end end
+    return plan
+end
+
+--- One file. Returns done, error_text (done = nothing left to move).
+function App:moveStep(plan)
+    local Storage = dofile(HERE .. "storage.lua")
+    plan.touched = plan.touched or {}
+    local item = plan.files[plan.index + 1]
+    if not item then
+        -- Finish: the target has every file; remove the emptied folders.
+        for i = #plan.dirs, 1, -1 do lfs.rmdir(plan.dirs[i]) end
+        lfs.rmdir(plan.old)
+        for entry in pairs(plan.touched) do self:save(entry) end
+        if plan.queue_changed then self.queue:_save() end
+        plan.finished = true
+        return true
+    end
+    local rel = item.path:sub(#plan.old + 1)
+    local target = plan.new .. rel
+    local ok, err = Storage.mkdirs(target:match("^(.*)/[^/]+$"))
+    if ok then
+        if lfs.attributes(target, "mode") then
+            ok, err = false, "already exists: " .. target
+        elseif plan.same_volume then
+            ok, err = os.rename(item.path, target)
+        else
+            ok, err = Storage.copyFile(item.path, target)
+            if ok then os.remove(item.path) end
+        end
+    end
+    if not ok then return false, tostring(err) end
+    for _, r in ipairs(plan.records[item.path] or {}) do
+        r.record.path = target
+        plan.touched[r.entry] = true
+    end
+    for _, q in ipairs(self.queue and self.queue.items or {}) do
+        if q.path == item.path then q.path = target; plan.queue_changed = true end
+    end
+    plan.index, plan.moved = plan.index + 1, plan.moved + item.size
+    if plan.index % 20 == 0 then
+        for entry in pairs(plan.touched) do self:save(entry) end
+        plan.touched = {}
+        if plan.queue_changed then self.queue:_save(); plan.queue_changed = false end
+    end
+    return false
 end
 
 -- Sources ------------------------------------------------------------------
@@ -2141,7 +2226,7 @@ function App:onChaptersRead(entry, ids, opts)
         if highest then self:updateTrackers(entry, highest) end
     end
     -- Only chapters finished in the reader are deleted (never bulk mark-read).
-    if self:pref("delete_after_read") and opts and opts.from_reader then
+    if tonumber(self:pref("keep_read_chapters")) == 0 and opts and opts.from_reader then
         -- Never delete the file that is open in the reader; do it on close.
         local now_ids = {}
         for _, id in ipairs(ids) do
@@ -2164,7 +2249,7 @@ end
 function App:pruneReadBacklog(entry, chapter_id)
     local keep = self:pref("keep_read_chapters")
     keep = tonumber(keep)
-    if not keep or keep < 0 or not entry.downloads or not next(entry.downloads) then return 0 end
+    if not keep or keep < 1 or not entry.downloads or not next(entry.downloads) then return 0 end
     keep = math.max(1, math.floor(keep)) -- the chapter just finished always stays
     chapter_id = tostring(chapter_id)
     local list = App.sortChapters(entry.chapters or {}, false)
@@ -2311,7 +2396,7 @@ function App:onStorageFull(free)
         "the stopped one goes on where it was once you free up space and resume the download queue."
     if self.reading then
         -- Not over the reader: say where the cleanup page is.
-        return self:message(text .. "\n\nMore → Data and storage → Clean up storage.")
+        return self:message(text .. "\n\nSettings → Downloads and storage → Clean up storage.")
     end
     logger.warn("mangalibrary: message:", (text:gsub("\n+", " / ")))
     self.recent_messages = self.recent_messages or {}
@@ -3450,7 +3535,8 @@ function App:onQueueChange(items)
             if p.dialog then p.dialog:update("Opening…", 1); p.dialog:dismiss() end
             local chapter = self:chapterById(entry, p.chapter_id) or { id = p.chapter_id }
             UIManager:nextTick(function() self:openChapter(entry, chapter) end)
-        elseif job and Stream.ready(job) and not p.stream_failed then
+        elseif job and Stream.ready(job) and not p.stream_failed
+            and Stream.canOpen(self, entry, self:chapterById(entry, p.chapter_id) or { id = p.chapter_id }, job, p.start_page) then
             -- Enough pages to start reading; the rest arrive while reading.
             self.pending_open = nil
             if p.dialog then p.dialog:update("Opening…", 1); p.dialog:dismiss() end
@@ -3536,22 +3622,6 @@ function App:flushPendingDeletes()
     end
 end
 
--- Mihon's "Download ahead": queue the next unread chapters while reading.
-function App:downloadAhead(entry, chapter)
-    local n = tonumber(self:pref("download_ahead")) or 0
-    if n <= 0 then return end
-    local list, found = {}, false
-    for _, c in ipairs(App.sortChapters(entry.chapters or {}, false)) do
-        if found and #list < n and not (entry.read and entry.read[tostring(c.id)])
-            and not self:isDownloaded(entry, c.id) then list[#list + 1] = c end
-        if tostring(c.id) == tostring(chapter.id) then found = true end
-    end
-    if #list > 0 then
-        local source = self.sources[entry.source]
-        if source then for _, c in ipairs(list) do self:enqueue(source, entry.manga, c) end end
-    end
-end
-
 -- Preloading: while a chapter is read, the next ones are downloaded in the
 -- background (the download queue's worker), so turning past the last page
 -- opens the next chapter at once. How many depends on their length:
@@ -3594,7 +3664,8 @@ function App:preloadNext(entry, chapter, current_pages)
         logger.info("mangalibrary: preload after", after .. ": nothing queued,", why)
         return 0, why
     end
-    if self:pref("preload_next") == false then return skip("switched off in the settings") end
+    local ahead = self:pref("download_ahead")
+    if ahead == 0 or ahead == false then return skip("switched off in the settings") end
     local source = self.sources[entry.source]
     -- A manga whose source is gone (or not on the server): nothing can
     -- download it, and nothing is said on screen.
@@ -3610,7 +3681,7 @@ function App:preloadNext(entry, chapter, current_pages)
     local following = list[index + 1]
     if not following then return skip("this is the last chapter") end
     local pages = self:chapterPages(entry, following) or tonumber(current_pages) or self:chapterPages(entry, chapter)
-    local count = App.preloadCount(pages)
+    local count = tonumber(ahead) and math.floor(ahead) or App.preloadCount(pages)
     if count == 0 then
         return skip(pages and ("the next chapter is long (" .. pages .. " pages)") or "the chapter length is unknown")
     end
@@ -3667,8 +3738,15 @@ function App:cancelPreloads(entry, keep_after)
     return self.queue:cancelPreloads(entry.source, entry.manga.id, keep)
 end
 
+-- The page a chapter opens at: where it was left; a finished chapter starts
+-- at page 1 (a sync may bring the last page of a chapter read on the phone).
+function App:resumePage(entry, chapter_id)
+    local id = tostring(chapter_id)
+    if entry.read and entry.read[id] then return nil end
+    return tonumber(entry.last_page and entry.last_page[id]) or nil
+end
+
 function App:openChapter(entry, chapter)
-    pcall(self.downloadAhead, self, entry, chapter)
     local record = self:isDownloaded(entry, chapter.id)
     if record then
         local Reading = dofile(HERE .. "reading.lua")
@@ -3700,7 +3778,8 @@ function App:openChapter(entry, chapter)
         end)
     end
     -- Read online: a temporary download that opens once its first pages are in.
-    local job = self:enqueue(source, entry.manga, chapter, { temporary = true })
+    local start_page = self:resumePage(entry, chapter.id)
+    local job = self:enqueue(source, entry.manga, chapter, { temporary = true, start_page = start_page })
     if not job then return end
     self:wantNetworkForQueue()
     if self.queue.prioritize then self.queue:prioritize(job.id) end
@@ -3710,7 +3789,7 @@ function App:openChapter(entry, chapter)
         end)
     end
     local Popup = dofile(HERE .. "ui/progresspopup.lua")
-    local pending = { key = self:entryKey(entry), chapter_id = tostring(chapter.id) }
+    local pending = { key = self:entryKey(entry), chapter_id = tostring(chapter.id), start_page = start_page }
     pending.dialog = Popup.show{
         title = "Downloading " .. (chapter.title or "chapter"),
         detail = "Starting… it opens with the first pages",

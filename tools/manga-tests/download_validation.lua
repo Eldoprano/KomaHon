@@ -150,7 +150,7 @@ local two = run("same?title")
 check(one ~= two, "Different chapter IDs do not collide after sanitisation")
 
 -- Reading online can ask for a page further on: it comes next, then the
--- pages after it, then the ones skipped before it.
+-- page after it, the one before it, the pages after, then the rest.
 do
     local six = {}
     for n = 1, 6 do six[n] = { url = "https://example.test/w" .. n .. ".png", headers = { Referer = "https://example.test/" } } end
@@ -172,7 +172,7 @@ do
         end)
     check(lfs.attributes(result, "mode") == "file", "jump-ahead chapter published")
     os.remove(result) -- not one of the two-page archives download_zip.py checks
-    check(table.concat(order, ",") == "1,4,5,6,2,3", "wanted page next, then on, then the rest: " .. table.concat(order, ","))
+    check(table.concat(order, ",") == "1,4,5,3,6,2", "wanted page, the next, the one before, then on, then the rest: " .. table.concat(order, ","))
     check(table.concat(seen, ",") == "1,2,3,4,5,6", "progress counts pages done: " .. table.concat(seen, ","))
     local _, _, working = Download.paths(root, "source", manga, { id = "jump", title = "Jump" })
     check(lfs.attributes(working, "mode") == nil, "working folder (with .want) removed after publishing")

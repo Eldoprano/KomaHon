@@ -161,12 +161,12 @@ local big = make("h", "Huge", { 300, 200, 100 }, { read = { [1] = true, [2] = tr
 local small = make("i", "Small", { 20, 20 }, { read = { [1] = true } })
 local loose = make("j", "Browsed", { 150 }, { favorite = false })
 app:showTab("more")
-app:open("options", { kind = "data" })
+app:open("options", { kind = "storage" })
 local function row(screen, title)
     for _, r in ipairs(screen.rows or {}) do if r.title == title then return r end end
 end
 local link = row(app:top(), "Clean up storage")
-check(link, "Data and storage links to the cleanup page")
+check(link, "Downloads and storage links to the cleanup page")
 link.cb()
 local s = app:top()
 check(s.kind == "cleanup" and row(s, "Used by downloads").subtitle:find("Measuring", 1, true), "measures first")

@@ -236,12 +236,19 @@ library is kept small:
 - Fork with `Memory.fork` (it frees caches when memory is short and tries
   once more after a failure). `Memory.log(where)` writes the memory line.
 
-**Preloading** (`App:preloadNext`): queue items with `preload = true`,
+**Preloading** (`App:preloadNext`, pref `download_ahead`: `"auto"`, 0 or 1-5 chapters): queue items with `preload = true`,
 started from `Reading.onReaderReady` (when a chapter opens), dropped by
 `App:cancelPreloads` when the reader closes the manga, except the chapter
 right after the one read. Each run logs at INFO what it queued or why it
 queued nothing (`mangalibrary: preload after …`). Their download records carry `preloaded` and
 `expires` (`App:pruneTemporary` removes them).
+
+**Reading online**: the queue item carries `start_page` (the saved page);
+`Download.nextPage` fetches that page, the next, the one before, then
+forward, then the rest. `Stream` writes the page the reader is on to `.want`
+on every turn. The page grid rebuilds the preview first when pages arrived.
+Moving downloads to another place: `App:planMove` / `App:moveStep` (one file
+per step, stored paths follow each file).
 
 **Kit UI is immediate mode.** A screen's `build()` appends draw ops and hit
 rectangles; `refresh()` rebuilds everything. Hit-testing walks the list
