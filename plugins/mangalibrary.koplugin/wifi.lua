@@ -226,7 +226,7 @@ local function ui() return require("ui/uimanager"), require("ui/widget/infomessa
 
 local function show_info(text)
     local UIManager, InfoMessage = ui()
-    local info = InfoMessage:new{ text = text }
+    local info = InfoMessage:new{ text = text, timeout = 60 } -- never stays
     UIManager:show(info)
     pcall(UIManager.forceRePaint, UIManager)
     return function() UIManager:close(info) end
@@ -342,7 +342,7 @@ function Wifi.reconnect(app, nm, complete_callback, interactive)
     local list, err = Wifi.scan(nm)
     if not list then
         local UIManager, InfoMessage = ui()
-        UIManager:show(InfoMessage:new{ text = tostring(err) })
+        UIManager:show(InfoMessage:new{ text = tostring(err), timeout = 5 })
         return false
     end
     for _, n in ipairs(list) do
@@ -369,6 +369,7 @@ function Wifi.showList(app, nm, list, complete_callback, device)
     local Screen = dofile(HERE .. "ui/wifi.lua")
     local screen = Screen:new{ app = app, nm = nm, list = list, device = device or {},
         complete_callback = complete_callback, wifi = Wifi }
+    app.wifi_list = screen -- closed again when the attempt times out
     require("ui/uimanager"):show(screen)
     return screen
 end

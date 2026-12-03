@@ -4,8 +4,9 @@
 --    resumes a queue that paused itself for a full storage once there is
 --    room, leaves a queue the reader paused alone, never asks for Wi-Fi;
 --  * the library's status line (App:queueStatus) that opens the queue;
---  * Connect (App:online): KOReader's interactive Wi-Fi turn-on (network list
---    when no known network answers), the "Wi-Fi is off" line when it fails;
+--  * Connect (App:online): KOReader's interactive Wi-Fi turn-on in the
+--    background (network list when no known network answers), a toast when it
+--    fails;
 --  * Wi-Fi back on after sleep when it was on (App:onDeviceResume);
 --  * the memory log timer stops while the plugin is idle.
 -- Run via run.py.
@@ -159,39 +160,44 @@ local toasted = {}
 app.toast = function(_, t) toasted[#toasted + 1] = t end
 offline()
 app:online(work)
-check(#confirms == 0 and #enabled == 1 and enabled[1].interactive == true,
-    "Wi-Fi off: no question, KOReader's interactive turn-on (network list on failure)")
-check(toasted[#toasted] == "Wi-Fi is off. Connecting…", "it says it is connecting")
+check(#confirms == 0 and #enabled == 0 and toasted[#toasted] == "Wi-Fi is off. Connecting…",
+    "Wi-Fi off: no question, nothing blocks, it says it is connecting")
+H.pump()
+check(#enabled == 1 and enabled[1].interactive == true,
+    "KOReader's interactive turn-on in the background (network list on failure)")
 online(); enabled[1].cb()
-check(ran == 2, "the work runs once connected")
+check(ran == 2 and toasted[#toasted] == "Wi-Fi connected", "the work runs once connected")
 offline()
-app:online(work, { asked = true })
+app:online(work, { asked = true }); H.pump()
 check(#confirms == 0 and #enabled == 2 and enabled[2].interactive == true, "asked = true: the same, no question")
+app:netFail(app.net)
 G_reader_settings:saveSetting("wifi_enable_action", "turn_on")
-app:online(work)
+app:online(work); H.pump()
 check(#confirms == 0 and #enabled == 3, "KOReader set to turn on: no question")
--- Turning on failed outright: the reader is told what to do.
+app:netFail(app.net)
+-- Turning on failed outright: a toast, no modal, nothing left behind.
 said = {}
 enabled.result = false
-app:online(work)
-check(said[#said] == app.WIFI_OFF_TEXT, "failed: 'Wi-Fi is off. Turn it on in KOReader's top menu (Network) or leave the app.'")
-check(app.WIFI_OFF_TEXT == "Wi-Fi is off. Turn it on in KOReader's top menu (Network) or leave the app.", "exact wording")
+app:online(work); H.pump()
+check(toasted[#toasted] == "Could not connect to Wi-Fi" and #said == 0 and app.net == nil,
+    "failed: 'Could not connect to Wi-Fi' toast, no message box, state dropped")
 enabled.result = nil
 -- Wi-Fi on without an address: KOReader's Connect / Turn off choice, interactive.
 wifi, connected = true, false
-app:online(work)
+app:online(work); H.pump()
 check(#prompted == 1 and prompted[1].interactive == true and #enabled == 4, "on, not connected: KOReader's interactive prompt")
+app:netFail(app.net)
 -- KOReader still connecting (after wake-up): the work waits for it.
 offline()
 NetworkMgr.pending_connectivity_check = true
 local before = #enabled
-app:online(work)
-check(#enabled == before and app.after_connect == work, "already connecting: waits instead of starting another attempt")
+app:online(work); H.pump()
+check(#enabled == before and app.net ~= nil, "already connecting: waits instead of starting another attempt")
 NetworkMgr.pending_connectivity_check = nil
 online()
 local ran_before = ran
 app:onNetworkConnected()
-check(ran == ran_before + 1 and app.after_connect == nil, "runs when the connection came")
+check(ran == ran_before + 1 and app.net == nil, "runs when the connection came")
 -- KOReader set to "ignore" (Wi-Fi managed elsewhere): KOReader's own way.
 G_reader_settings:saveSetting("wifi_enable_action", "ignore")
 offline()
@@ -199,6 +205,7 @@ local own = 0
 NetworkMgr.runWhenConnected = function() own = own + 1 end
 app:online(work)
 check(own == 1, "'ignore': KOReader's runWhenConnected")
+app:netFail(app.net)
 G_reader_settings:delSetting("wifi_enable_action")
 UIManager.forceRePaint = real_repaint
 

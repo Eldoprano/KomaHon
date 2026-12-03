@@ -6,7 +6,13 @@ local S = Kit.S
 
 local Downloads = Kit.Screen:extend{ name = "mangalibrary_downloads", swipe_back = true, keep_on_push = true }
 
-function Downloads:setup() self.page = 1 end
+-- Opening the queue starts waiting downloads when Wi-Fi is on and the reader
+-- did not pause it (a pause stays until Play). Offline nothing happens: only
+-- Play connects.
+function Downloads:setup()
+    self.page = 1
+    self.app:autoStartQueue("queue opened")
+end
 
 local ACTIVE = { queued = true, downloading = true, building = true }
 
@@ -24,13 +30,16 @@ function Downloads:build()
         elseif ACTIVE[job.status] then active[#active + 1] = job else finished[#finished + 1] = job end
     end
     local paused = queue:isPaused()
+    local running = app:queueRunning()
     local y = self:topBar{ title = "Download queue",
         subtitle = (#active > 0 and (#active .. " remaining" .. (app:pref("finish_downloads_before_sleep") and " · closing the cover waits" or ""))
             or "Nothing downloading") .. (paused and " · paused" or ""),
         back = function() app:pop() end,
         actions = {
-            { icon = paused and "play" or "pause", cb = function()
-                if paused then app:resumeDownloads() else queue:pause() end
+            -- The true state: Pause only while something is downloading;
+            -- otherwise Play, and one press starts the waiting chapters.
+            { icon = running and "pause" or "play", cb = function()
+                if running then queue:pause() else app:resumeDownloads() end
                 self:refresh()
             end },
             { icon = "menu", cb = function() self:overflow() end },

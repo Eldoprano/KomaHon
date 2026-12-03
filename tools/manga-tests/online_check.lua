@@ -48,10 +48,12 @@ NetworkMgr.enableWifi = function(_, callback) asked[#asked + 1] = callback; retu
 require("ui/uimanager").forceRePaint = function() end
 app:online(work)
 check(ran == 1 and #confirmed == 0 and toasted[1] == "Wi-Fi is off. Connecting…", "Wi-Fi off: no question, says it connects")
+check(#asked == 0, "it returns at once: the connection starts in the background")
+H.pump()
 check(#asked == 1 and type(asked[1]) == "function", "turned on, with the work to run afterwards")
 wifi, connected = true, true
 asked[1]()
-check(ran == 2, "the work runs once connected")
+check(ran == 2 and toasted[#toasted] == "Wi-Fi connected", "the work runs once connected")
 
 -- A platform whose network state cannot be read is offline, not a crash.
 NetworkMgr.isWifiOn = function() error("no such interface") end

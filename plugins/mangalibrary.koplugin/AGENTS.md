@@ -314,9 +314,13 @@ need.
 
 **Offline-first.** Turn on Wi-Fi only when the user asked for something that
 needs it (`app:needNetwork(fn, opts)`; `app:online` is the same function).
-Offline it does not ask: it toasts "Wi-Fi is off. Connecting…" and connects at
-once. `opts.declined` runs only if connecting fails; use it to undo a "loading"
-state. Background
+Offline it does not ask and does not block: it toasts "Wi-Fi is off.
+Connecting…", returns, connects in the background (60 s limit, then "Could not
+connect to Wi-Fi" and all state is dropped) and runs `fn` after "Wi-Fi
+connected". Pass `opts.queue = true` for queue work (runs even if the screen
+is gone); other work is dropped when its screen closed meanwhile. `opts.declined`
+runs when `fn` will not run (failure, timeout, screen closed); use it to undo a
+"loading" state. Never show a modal message while connecting. Background
 checks (extension updates, auto sync, auto update, covers, tracker updates,
 preloads) check `app:isOnline()` and stay silent; reading a downloaded chapter
 needs no network. "Online" (`app:isOnline()`) means Wi-Fi

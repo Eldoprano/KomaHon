@@ -239,8 +239,10 @@ NetworkMgr.pending_connection, NetworkMgr.pending_connectivity_check = nil, nil
 NetworkMgr.isWifiOn = function() return false end
 require("ui/uimanager").forceRePaint = function() end
 app:openChapter(dex, dex.chapters[1])
+H.pump()
 check(#confirms == 0 and toasts[#toasts] == "Wi-Fi is off. Connecting…" and #enabled == 1,
     "offline: no question, says it connects")
+app:netFail(app.net)
 check(#app.queue:list() == queued and not app.pending_open, "nothing waits for a connection")
 online = true
 

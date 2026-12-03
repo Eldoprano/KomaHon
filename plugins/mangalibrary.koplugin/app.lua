@@ -173,8 +173,9 @@ end
 -- Downloads need Wi-Fi: ask for it only when the user queued something.
 -- Declined: the chapters stay queued and read "Waiting for Wi-Fi".
 function App:wantNetworkForQueue()
+    if self:queueLeft() == 0 then return end
     if self:isOnline() then return self.queue:start() end
-    self:needNetwork(function() self.queue:start() end)
+    self:needNetwork(function() self.queue:start() end, { queue = true })
 end
 
 -- Resume the download queue (the Download queue's play button). Failed
@@ -212,6 +213,13 @@ function App:queueLeft()
         if ACTIVE[item.status] and not item.preload and not item.temporary then n = n + 1 end
     end
     return n
+end
+
+-- Something is downloading right now (what the Download queue's button shows
+-- as "pause"); waiting, paused and offline queues are not running.
+function App:queueRunning()
+    local q = self.queue
+    return q ~= nil and not q:isPaused() and q:running() > 0
 end
 
 -- Downloads are running or about to (not paused). keepawake.lua waits for these.
@@ -310,10 +318,8 @@ function App:onDeviceResume()
 end
 
 function App:onNetworkConnected()
-    local fn = self.after_connect
-    self.after_connect = nil
     self:autoStartQueue("Wi-Fi connected")
-    if fn then pcall(fn) end
+    if self.net then self:netDone(self.net) end
 end
 
 -- A KomaHon screen is up or a chapter opened from it is being read.
@@ -2782,51 +2788,121 @@ end
 -- check App:isOnline() and stay silent instead; reading a downloaded
 -- chapter needs no network at all.
 --
--- Online: `fn` runs at once. Offline: it toasts "Wi-Fi is off. Connecting…",
--- turns Wi-Fi on without asking and `fn` runs once connected.
--- opts.declined runs when `fn` will not run (could not connect), to undo a
--- "loading" state.
---
--- KOReader's own way for plugins (NetworkMgr:runWhenConnected) connects
--- non-interactively: when the scan finds no network it can join by itself it
--- only says "Connection failed" and turns Wi-Fi off again, without the list
--- of networks. That is what readers saw after waking the Kobo. The user
--- asked for this, so it connects like KOReader's own Wi-Fi menu entry
--- (interactive): the network list comes up when no known network answers.
-App.WIFI_OFF_TEXT = "Wi-Fi is off. Turn it on in KOReader's top menu (Network) or leave the app."
+-- Online: `fn` runs at once. Offline: it returns at once after a toast
+-- "Wi-Fi is off. Connecting…"; Wi-Fi is turned on in the background, the
+-- reader goes on using the app, and "Wi-Fi connected" is toasted when `fn`
+-- runs. Nothing modal is shown and nothing waits longer than
+-- App.WIFI_TIMEOUT seconds: then "Could not connect to Wi-Fi" is toasted and
+-- every state is dropped, so the reader can try again.
+--  * opts.queue: queue-type work (starts the download queue); it runs even
+--    when the screen that asked is gone.
+--  * Other work belongs to the screen on top when it asked: when that screen
+--    was closed meanwhile `fn` does not run and opts.declined runs instead
+--    (to undo a "loading" state). opts.declined also runs when connecting
+--    failed.
+--  * A second call while connecting starts no second connection: it says
+--    "Still connecting…" and the latest `fn` replaces the earlier one of its
+--    kind.
+App.WIFI_TIMEOUT = 60
+
+local function call(fn, ...)
+    if not fn then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then logger.warn("mangalibrary: Wi-Fi action failed:", err) end
+end
+
 function App:needNetwork(fn, opts)
     opts = opts or {}
     if self:isOnline() then return fn() end
-    local function declined() if opts.declined then pcall(opts.declined) end end
-    local action = G_reader_settings and G_reader_settings:readSetting("wifi_enable_action")
+    local action = { fn = fn, declined = opts.declined, queue = opts.queue }
+    if not opts.queue then action.screen = self:top() end
+    local net = self.net
+    if net then
+        -- Already connecting: keep the latest work of each kind.
+        local slot = opts.queue and "queue" or "ui"
+        local old = net[slot]
+        net[slot] = action
+        if old and old.screen ~= action.screen then call(old.declined) end
+        return self:toast("Still connecting…")
+    end
+    self.net_seq = (self.net_seq or 0) + 1
+    net = { id = self.net_seq }
+    net[opts.queue and "queue" or "ui"] = action
+    self.net = net
+    local function timed_out() self:netFail(net) end
+    net.timer = timed_out
+    UIManager:scheduleIn(App.WIFI_TIMEOUT, timed_out)
+    local action_setting = G_reader_settings and G_reader_settings:readSetting("wifi_enable_action")
     local ok, toggle = pcall(function() return Device:hasWifiToggle() end)
     -- Platforms where KOReader does not run Wi-Fi itself (Android...), or
     -- "ignore": KOReader's own way.
-    if not (ok and toggle) or action == "ignore" or not NetworkMgr.enableWifi then
-        return NetworkMgr:runWhenConnected(fn)
+    if not (ok and toggle) or action_setting == "ignore" or not NetworkMgr.enableWifi then
+        self:toast("Wi-Fi is off. Connecting…")
+        local rok, err = pcall(NetworkMgr.runWhenConnected, NetworkMgr, function() self:netDone(net) end)
+        if not rok then logger.warn("mangalibrary: runWhenConnected:", err); self:netFail(net) end
+        return
     end
-    -- KOReader is already connecting (restore after wake-up): run when done.
+    -- KOReader is already connecting (restore after wake-up): wait for it.
     if NetworkMgr.pending_connection or NetworkMgr.pending_connectivity_check then
-        self.after_connect = fn
         return self:toast("Connecting to Wi-Fi…")
     end
-    -- The action asked for the network, so connect at once and say so.
     self:toast("Wi-Fi is off. Connecting…")
-    self:connectWifi(fn, declined)
+    -- After this tap has been handled and the toast drawn.
+    UIManager:nextTick(function()
+        if self.net == net then self:connectWifi(net) end
+    end)
 end
 -- The name most screens use.
 function App:online(fn, opts) return self:needNetwork(fn, opts) end
 
+--- Connected: say so, run the queue work and, if its screen is still there,
+-- the screen's work.
+function App:netDone(net)
+    if self.net ~= net then return end
+    self.net = nil
+    if net.timer then UIManager:unschedule(net.timer) end
+    self:toast("Wi-Fi connected")
+    if net.queue then call(net.queue.fn) end
+    local ui = net.ui
+    if ui then
+        if ui.screen and ui.screen.closed then call(ui.declined) else call(ui.fn) end
+    end
+end
+
+--- Could not connect (or took too long): all state is dropped, the waiting
+-- screens are told, the reader can try again.
+function App:netFail(net)
+    if self.net ~= net then return end
+    self.net = nil
+    if net.timer then UIManager:unschedule(net.timer) end
+    local list = self.wifi_list
+    self.wifi_list = nil
+    if list and not list.closed then pcall(UIManager.close, UIManager, list) end
+    self:toast("Could not connect to Wi-Fi")
+    for _, action in ipairs({ net.queue or false, net.ui or false }) do
+        if action then call(action.declined) end
+    end
+end
+
+--- The network list was closed without a connection.
+function App:netListClosed()
+    self.wifi_list = nil
+    if self.net then self:netFail(self.net) end
+end
+
 -- Known networks first, KomaHon's own network list after (wifi.lua). Only
 -- with KOReader's wpa_supplicant backend (Kobo and the like); elsewhere
--- KOReader's own way.
-function App:connectWifi(fn, failed)
-    local done = function()
-        if self.after_connect == fn then self.after_connect = nil end
-        fn()
-    end
+-- KOReader's own way. Runs in the background of the app: no modal message.
+function App:connectWifi(net)
+    local done = function() self:netDone(net) end
+    local failed = function() self:netFail(net) end
     local Wifi = self.wifi or dofile(HERE .. "wifi.lua")
     local ours = NetworkMgr.wpa_supplicant ~= nil
+    -- Choosing a network in the list takes as long as the reader needs; the
+    -- list closes on a tap outside or back and that ends the attempt.
+    local function listed()
+        if net.timer then UIManager:unschedule(net.timer); net.timer = nil end
+    end
     local ok, on = pcall(NetworkMgr.isWifiOn, NetworkMgr)
     if ok and on then
         -- On but without an address: look for a network now.
@@ -2834,32 +2910,26 @@ function App:connectWifi(fn, failed)
         local connected_cb = function() NetworkMgr:scheduleConnectivityCheck(done) end
         local rok, result = pcall(Wifi.reconnect, self, NetworkMgr, connected_cb, true)
         if not rok then logger.warn("mangalibrary: Wi-Fi:", result) end
-        if not rok or result == false then
-            self:message("Could not connect to Wi-Fi.")
-            if failed then pcall(failed) end
-        end
+        if not rok or result == false then return failed() end
+        if result == nil then listed() end
         return
     end
-    local info = InfoMessage:new{ text = "Turning on Wi-Fi…" }
-    UIManager:show(info)
-    UIManager:forceRePaint()
     -- KOReader turns Wi-Fi on and then asks reconnectOrShowNetworkMenu to
     -- find a network: KomaHon's way for this one call.
     local own = rawget(NetworkMgr, "reconnectOrShowNetworkMenu")
     if ours then
         NetworkMgr.reconnectOrShowNetworkMenu = function(nm, cb, interactive)
-            UIManager:close(info)
-            return Wifi.reconnect(self, nm, cb, interactive)
+            local result = Wifi.reconnect(self, nm, cb, interactive)
+            if result == nil then listed() end
+            return result
         end
     end
     local status_ok, status = pcall(NetworkMgr.enableWifi, NetworkMgr, done, true)
     if ours then NetworkMgr.reconnectOrShowNetworkMenu = own end
-    UIManager:close(info)
     if not status_ok then logger.warn("mangalibrary: turning on Wi-Fi failed:", status) end
     if not status_ok or status == false then
         logger.warn("mangalibrary: Wi-Fi did not come up")
-        self:message(App.WIFI_OFF_TEXT)
-        if failed then pcall(failed) end
+        failed()
     end
 end
 

@@ -60,5 +60,23 @@ return function(root, name)
         if not hit then error("'" .. text .. "' is not tappable") end
         return hit.tap()
     end
+    --- Runs what UIManager has scheduled and is due (the tick after a tap).
+    -- `action`: that scheduled function is made due first (a timer).
+    function H.pump(action)
+        local UIManager = require("ui/uimanager")
+        if action then
+            UIManager:unschedule(action)
+            UIManager:scheduleIn(0, action)
+        end
+        UIManager._now = require("ui/time").now()
+        UIManager:_checkTasks()
+    end
+    --- True while `action` is still scheduled.
+    function H.scheduled(action)
+        for _, task in ipairs(require("ui/uimanager")._task_queue) do
+            if task.action == action then return true end
+        end
+        return false
+    end
     return H
 end

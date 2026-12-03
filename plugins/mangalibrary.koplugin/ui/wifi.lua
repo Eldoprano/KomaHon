@@ -164,6 +164,7 @@ function WifiList:onCloseWidget()
     Kit.Screen.onCloseWidget(self)
     if self.done or self.aborted then return end
     self.aborted = true
+    if self.app.netListClosed then pcall(self.app.netListClosed, self.app) end
     -- Closed without connecting: this connection attempt is over and Wi-Fi
     -- goes off again (it would only drain the battery).
     local nm = self.nm

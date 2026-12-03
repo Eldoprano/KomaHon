@@ -229,7 +229,14 @@ local was_kobo = RealDevice.isKobo
 RealDevice.isKobo = function() return true end
 app.wifi = Wifi
 local ran = 0
-app:connectWifi(function() ran = ran + 1 end)
+app.isOnline = function() return false end
+app.toast = function() end
+require("device").hasWifiToggle = function() return true end
+G_reader_settings:delSetting("wifi_enable_action")
+NetworkMgr.pending_connection, NetworkMgr.pending_connectivity_check = nil, nil
+app:needNetwork(function() ran = ran + 1 end)
+check(ran == 0 and not used, "the connection starts after the tap, not inside it")
+H.pump()
 check(used and NetworkMgr.reconnectOrShowNetworkMenu == own, "KomaHon's way for that call only")
 RealDevice.isKobo = was_kobo
 check(ran == 1, "the work runs once connected")

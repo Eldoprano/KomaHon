@@ -1,5 +1,5 @@
 -- Asking for Wi-Fi (App:needNetwork) with Wi-Fi off. Run via run.py.
---  * Resume on the Download queue does not ask: it says "Wi-Fi is off.
+--  * Resume on the Download queue does not ask or block: it says "Wi-Fi is off.
 --    Connecting…", queues the failed downloads again (not the cancelled ones)
 --    and starts the queue once connected; Retry does the same for one entry;
 --  * the entries read "Waiting for Wi-Fi" until then; every action connects
@@ -64,8 +64,10 @@ offline()
 local text = H.strings(app:top())
 check(text:find("Waiting for Wi-Fi", 1, true), "offline: the queued entry reads Waiting for Wi-Fi")
 app:resumeDownloads()
-check(#confirms == 0 and #enabled == 1, "Resume offline connects at once, without a question")
+check(#confirms == 0 and #enabled == 0, "Resume offline returns at once, without a question")
 check(toasts[#toasts] == "Wi-Fi is off. Connecting…", "it says it is connecting")
+H.pump()
+check(#enabled == 1, "Wi-Fi is turned on in the background")
 check(not q:isPaused(), "the queue is resumed")
 check(status("1") == "queued" and status("2") == "cancelled" and status("3") == "queued",
     "failed entries are queued again, cancelled ones are not")
@@ -73,6 +75,7 @@ check(status("4") == "failed", "failed preloads are not queued again")
 check(not q.started, "nothing started before Wi-Fi is on")
 online(); enabled[1]()
 check(q.started == true, "once connected the queue starts")
+check(toasts[#toasts] == "Wi-Fi connected", "it says it is connected")
 app:pop()
 
 -- Retry on one entry.
@@ -80,24 +83,35 @@ items()
 offline()
 confirms, enabled, toasts = {}, {}, {}
 app:open("downloads")
-check(app:retryDownloads({ "1" }) == 1 and #confirms == 0 and #enabled == 1, "Retry offline connects at once")
+check(app:retryDownloads({ "1" }) == 1 and #confirms == 0, "Retry offline asks nothing")
+H.pump()
+check(#enabled == 1, "Retry offline connects")
 check(toasts[#toasts] == "Wi-Fi is off. Connecting…", "Retry says it is connecting")
 check(status("1") == "queued", "the entry is queued again")
 online(); enabled[1]()
 check(q.started == true, "Retry goes on after connecting")
 app:pop()
 
--- Every explicit action connects again: there is no remembered refusal.
+-- Every explicit action connects again: there is no remembered refusal (a second
+-- press while connecting waits for the first attempt).
 items()
 offline()
 confirms, enabled, toasts = {}, {}, {}
 app:open("downloads")
 app:resumeDownloads()
+H.pump()
 check(#enabled == 1 and not q.started, "Resume: Wi-Fi turned on, nothing started yet")
 check(status("1") == "queued", "the failed entry is queued, not lost")
 check(H.strings(app:top()):find("Waiting for Wi-Fi", 1, true), "entries read Waiting for Wi-Fi until connected")
 q:pause(); app:resumeDownloads()
-check(#confirms == 0 and #enabled == 2, "the same screen connects again, never asks")
+H.pump()
+check(#confirms == 0 and #enabled == 1 and toasts[#toasts] == "Still connecting…",
+    "pressing again while connecting starts no second connection")
+app:netFail(app.net)
+check(toasts[#toasts] == "Could not connect to Wi-Fi" and app.net == nil, "a failed attempt leaves nothing behind")
+q:pause(); app:resumeDownloads(); H.pump()
+check(#confirms == 0 and #enabled == 2, "afterwards the same screen connects again, never asks")
+app:netFail(app.net)
 app:pop()
 
 -- Background work: silent offline.
