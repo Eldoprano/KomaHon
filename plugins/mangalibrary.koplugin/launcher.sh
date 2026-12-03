@@ -2,6 +2,7 @@
 # NickelMenu launches KOReader into the KomaHon screen directly.
 # KOReader takes several seconds to start: say so, large, meanwhile.
 KO=/mnt/onboard/.adds/koreader
+date > /mnt/onboard/komahon-launcher-started.txt 2>/dev/null
 LOG=/tmp/komahon-launcher.log
 FB="$KO/fbink"
 # Title in the VEGGIE bitmap font, as large as the screen allows (7 letters of 8 px per scale step, 80% of the width).
