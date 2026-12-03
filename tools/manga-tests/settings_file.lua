@@ -312,10 +312,10 @@ check(strings(screen):find("Add 1 extension repo from the backup to your Suwayom
     and strings(screen):find("Repo A", 1, true), "asked by name")
 screen:addRepos()
 check(#server.added == 1 and server.added[1] == "https://a.example/ext/repo.json", "Add: that repository goes to the server")
-check(screen.ext_prompt and #screen.ext_prompt.install == 1 and screen.ext_prompt.install[1].name == "Gamma" and not screen.done,
+check(screen.ext_prompt and #screen.ext_prompt.items == 1 and screen.ext_prompt.items[1].name == "Gamma" and not screen.done,
     "then the extensions the backup uses that the server does not run")
-check(strings(screen):find("Your backup uses 1 extension that isn't installed yet. Install it now?", 1, true), "the same question as after a restore")
-screen:installExtensions()
+screen.ext_prompt:run()
+screen.ext_prompt:leave()
 check(screen.done and #server.installs == 1 and server.installs[1] == "ext.en.gamma" and app.sources["suwayomi:" .. GAMMA],
     "Install: on the server, and its source is there")
 check(all_with_login(), "every request carried the login of the settings file")

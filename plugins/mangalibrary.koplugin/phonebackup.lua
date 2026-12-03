@@ -264,6 +264,28 @@ function PB.decrypt(upload_path, key, code, out_path)
     return out_path
 end
 
+local function kb(n)
+    return n >= 1048576 and string.format("%.1f MB", n / 1048576) or (math.max(1, math.floor(n / 1024)) .. " KB")
+end
+
+--- How far PB.receive(..., out_path) is, read from the files it writes (the
+-- download runs in another process). total: the upload's size when known.
+-- Returns text, fraction (nil when unknown).
+function PB.progress(out_path, total)
+    local part, enc = file_size(out_path .. ".part"), file_size(out_path .. ".enc")
+    if enc then
+        local plain = file_size(out_path) or 0
+        return "Decrypting…", math.min(1, plain / math.max(1, enc - 16))
+    end
+    if part and total and total > 0 and part < total then
+        return "Downloading " .. kb(part) .. " of " .. kb(total), part / total
+    end
+    if part and not total then return "Downloading " .. kb(part), nil end
+    if part then return "Decrypting…", nil end
+    return "Starting…", nil
+end
+PB.kb = kb
+
 --- Downloads, decrypts and saves the upload as out_path, then asks the
 -- server to delete it. Returns out_path.
 function PB.receive(http, base, session, key, out_path)

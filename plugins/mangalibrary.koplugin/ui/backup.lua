@@ -1,5 +1,6 @@
 -- Backup / restore (Mihon .tachibk) and SyncYomi sync.
 local lfs = require("libs/libkoreader-lfs")
+local UIManager = require("ui/uimanager")
 local DataStorage = require("datastorage")
 local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
@@ -16,8 +17,7 @@ function BackupScreen:onShown()
     if self.mode == "create" and not self.done then self:create()
     elseif self.mode == "sync" and not self.done then self:sync()
     elseif self.mode == "import" and not self.done and not self.started then
-        self:importConfig(self.url and { url = self.url } or { path = self.path })
-    elseif self.mode == "export_config" and not self.done then self:exportConfig() end
+        self:importConfig({ path = self.path }) end
 end
 
 function BackupScreen:dirs()
@@ -51,30 +51,35 @@ end
 function BackupScreen:build()
     local app, m = self.app, self.m
     local titles = { create = "Create backup", restore = "Restore backup", sync = "Sync",
-        import = "Import settings", import_file = "Import settings", export_config = "Export settings" }
+        import = "Import settings" }
     local y = self:topBar{ title = titles[self.mode] or "Backup", subtitle = self.status, back = function() app:pop() end }
-    if self.mode == "import_file" and not self.started then return self:buildImportFiles(y) end
     if self.pending then return self:buildConfirm(y) end
     if self.repo_prompt then return self:buildRepoPrompt(y) end
-    if self.ext_prompt then return self:buildExtensionPrompt(y) end
     if self.mode == "restore" and not self.busy and not self.done then
         local files = self:files()
         local phone = self:phoneAvailable()
         if #files == 0 then
-            local bottom = phone and S(80) or 0
-            self:centerMessage("No .tachibk files found.\n\n" .. (phone and "Upload one from your phone, or copy" or "Copy") ..
-                " a Mihon backup over USB into the " .. app:downloadDir() .. "/backups folder (or the device root), then come back.",
+            local bottom = phone and S(140) or S(80)
+            self:centerMessage("No .tachibk files found.\n\nCopy a Mihon backup over USB into the " ..
+                app:downloadDir() .. "/backups folder, or restore it from a link" .. (phone and " or your phone" or "") .. ".",
                 y, m.h - y - bottom, { icon = "storage" })
+            local by = m.h - S(72)
+            self:button("Restore from a link", m.pad * 3, by, m.w - 6 * m.pad, S(50), function() self:fromLink() end,
+                phone and "outline" or "filled")
             if phone then
-                self:button("Upload from your phone", m.pad * 3, m.h - S(72), m.w - 6 * m.pad, S(50),
+                self:button("Upload from your phone", m.pad * 3, by - S(60), m.w - 6 * m.pad, S(50),
                     function() self:fromPhone() end, "filled")
             end
             return
         end
+        local bw = phone and math.floor((m.w - 3 * m.pad) / 2) or (m.w - 2 * m.pad)
+        local bx = m.pad
         if phone then
-            self:button("Upload from your phone", m.pad, y + S(10), m.w - 2 * m.pad, S(46), function() self:fromPhone() end)
-            y = y + S(62)
+            self:button("From your phone", bx, y + S(10), bw, S(46), function() self:fromPhone() end)
+            bx = bx + bw + m.pad
         end
+        self:button("From a link", bx, y + S(10), bw, S(46), function() self:fromLink() end)
+        y = y + S(62)
         self:text("Choose a backup", m.pad, y + S(8), m.w, { size = 13, bold = true, color = Kit.DARK })
         y = y + S(34)
         local row_h = S(60)
@@ -113,8 +118,10 @@ function BackupScreen:merge(restored)
         if sid and not app.sources[incoming.source] and incoming.favorite ~= false then
             self.restored_sources = self.restored_sources or {}
             local mihon = incoming.mihon or {}
-            self.restored_sources[sid] = self.restored_sources[sid]
-                or { id = sid, name = mihon.source_name, lang = mihon.lang or (incoming.manga or {}).lang }
+            local w = self.restored_sources[sid]
+                or { id = sid, name = mihon.source_name, lang = mihon.lang or (incoming.manga or {}).lang, count = 0 }
+            self.restored_sources[sid] = w
+            w.count = w.count + 1
         end
         local current = app.library[key]
         -- Only the manga in the backup are written again.
@@ -191,6 +198,89 @@ function BackupScreen:fromPhone()
     self.app:open("backup_phone", { on_file = function(path) self:restore(path) end })
 end
 
+-- Restore from a link: a direct link to a Mihon .tachibk on the reader's own
+-- site. The file is saved in the backups folder first (progress shown), then
+-- restored like any other.
+function BackupScreen:fromLink()
+    local app = self.app
+    local CI = dofile(app.HERE .. "configimport.lua")
+    app:input("Link to the backup", app.settings:readSetting("restore_url") or "https://", function(t)
+        t = t:match("^%s*(.-)%s*$")
+        local url = CI.urlValue(CI.rawUrl(t))
+        if not url then return app:message("Enter an http(s) link.") end
+        local local_host = CI.isLocalHost(url:match("^%a+://([^/:?#]+)"))
+        if url:match("^[Hh][Tt][Tt][Pp]://") and not local_host then
+            return app:message("Use an https:// link (plain http only on your home network).")
+        end
+        app.settings:saveSetting("restore_url", not url:find("[?#]") and url or nil)
+        app:saveSettings()
+        self:downloadBackup(url, local_host)
+    end, { description = "A direct link to a Mihon .tachibk file." })
+end
+
+function BackupScreen:downloadBackup(url, allow_http)
+    local app = self.app
+    local CI = dofile(app.HERE .. "configimport.lua")
+    local dir = app:downloadDir() .. "/backups"
+    local path = dir .. "/from_link_" .. os.date("%Y-%m-%d_%H-%M-%S") .. ".tachibk"
+    local PB = dofile(app.HERE .. "phonebackup.lua")
+    self.busy, self.log = true, {}
+    self:say("Downloading " .. CI.displayUrl(url))
+    self.status = "Starting…"
+    self:refresh()
+    local function fail(err)
+        self:unwatch()
+        os.remove(path .. ".part")
+        self:say("Download failed:\n" .. tostring(err))
+        self.busy, self.done, self.status = false, true, nil
+        if not self.closed then self:refresh() end
+    end
+    app:online(function()
+        self:watch(function()
+            local f = io.open(path .. ".part", "rb")
+            local n = f and f:seek("end")
+            if f then f:close() end
+            return n and ("Downloading " .. PB.kb(n)) or nil
+        end)
+        app:job(function(http)
+            if lfs.attributes(app:downloadDir(), "mode") ~= "directory" then lfs.mkdir(app:downloadDir()) end
+            if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
+            http:request{ url = url, method = "GET", path = path .. ".part", max_bytes = PB.MAX_PLAIN,
+                allow_http = allow_http, headers = { Accept = "application/octet-stream, */*" } }
+            local f = assert(io.open(path .. ".part", "rb"))
+            local magic = f:read(2)
+            f:close()
+            if magic ~= "\31\139" then
+                os.remove(path .. ".part")
+                error("The link is not a Mihon backup (expected a .tachibk file)", 0)
+            end
+            os.rename(path .. ".part", path)
+            return path
+        end, function(saved)
+            self:unwatch()
+            self.log, self.busy = {}, false
+            self:restore(saved)
+        end, fail, { timeout = 300 })
+    end)
+end
+
+-- The file being downloaded tells how far it is; shown in the top bar.
+function BackupScreen:watch(fn)
+    local mark = {}
+    self.watching = mark
+    local function tick()
+        if self.watching ~= mark or self.closed then return end
+        local text = fn()
+        if text and text ~= self.status then
+            self.status = text
+            if not self.hidden_by_push then self:refresh() end
+        end
+        UIManager:scheduleIn(2, tick)
+    end
+    UIManager:scheduleIn(1, tick)
+end
+function BackupScreen:unwatch() self.watching = nil end
+
 function BackupScreen:restore(path)
     local app = self.app
     self.busy = true
@@ -211,25 +301,44 @@ function BackupScreen:restore(path)
         local result = Backup.toLibrary(backup, { resolve_source = resolve, keep_unresolved = true,
             suwayomi_fallback = app:suwayomiConfig() ~= nil })
         result.extension_stores = stores
+        -- Logins the backup carries (only with "private settings" in Mihon).
+        local CI = dofile(app.HERE .. "configimport.lua")
+        local config, notes, info = CI.fromMihonPreferences(Backup.preferences(backup))
+        result.trackers, result.tracker_notes, result.private_prefs = config.trackers, notes, info.private
+        local linked = 0
+        for _, e in pairs(result.library or {}) do
+            if type(e.trackers) == "table" and next(e.trackers) then linked = linked + 1 end
+        end
+        result.tracked_manga = linked
+        local names = {}
+        for _, s in ipairs(backup.backupSources or {}) do names[tostring(s.sourceId)] = s.name end
+        result.source_names = names
         return result
     end, function(result)
         local added, updated = self:merge(result)
-        local unknown = result.unknown_sources or {}
+        app:rememberSourceNamesFrom(result.source_names)
         self:say(string.format("Added %d manga, merged %d existing.", added, updated))
-        local n = 0
-        for _ in pairs(unknown) do n = n + 1 end
-        if n > 0 then
-            local names = {}
-            for id, info in pairs(unknown) do
-                local name = tostring(type(info) == "table" and (info.name or info.id or id) or info)
+        self:applyTrackers(result)
+        local unknown = result.unknown_sources or {}
+        local names, merged = {}, false
+        for id, info in pairs(unknown) do
+            local sid = tostring(type(info) == "table" and info.id or id)
+            local nm = type(info) == "table" and info.name or nil
+            if app:isMergedSource("mihon:" .. sid, { source_name = nm }) then
+                merged = true
+            else
                 local count = type(info) == "table" and info.count
-                names[#names + 1] = "• " .. name .. (count and (" (" .. count .. " manga)") or "")
+                local shown = (nm and nm ~= "" and not nm:match("^%-?%d+$") and nm) or app:sourceName("mihon:" .. sid, true)
+                names[#names + 1] = "• " .. shown .. (count and (" (" .. count .. " manga)") or "")
             end
-            table.sort(names)
-            self:say("\n" .. n .. " source(s) are not on this device:\n" .. table.concat(names, "\n") ..
-                "\n\nTheir manga are in your library with what you had read, but cannot load new chapters" ..
-                " or pages yet. Install a matching source in Browse → Extensions (or connect Suwayomi)," ..
-                " or move them to another source in Browse → Migrate.")
+        end
+        table.sort(names)
+        if #names > 0 then
+            self:say("\n" .. #names .. (#names == 1 and " source is" or " sources are") .. " not installed:\n" ..
+                table.concat(names, "\n"))
+        end
+        if merged then
+            self:say("\n\"Merged source\" is Mihon's way to join several entries; it needs no extension.")
         end
         self:offerRepos(result.extension_stores or {})
     end, function(err)
@@ -249,6 +358,34 @@ local function repo_label(r)
     return "• " .. (r.name and (r.name .. " (" .. where .. ")") or where)
 end
 
+-- Tracker logins of the backup: set for the trackers not logged in yet (an
+-- existing login is never replaced). Without logins but with tracked manga,
+-- one line says where to log in.
+function BackupScreen:applyTrackers(result)
+    local app = self.app
+    local CI = dofile(app.HERE .. "configimport.lua")
+    local creds = app.settings:readSetting("trackers") or {}
+    local names, changed = {}, false
+    for _, id in ipairs(CI.TRACKER_ORDER) do
+        local login = (result.trackers or {})[id]
+        if login and not creds[id] then
+            creds[id] = login
+            names[#names + 1] = CI.TRACKER_NAMES[id]
+            changed = true
+        end
+    end
+    if changed then
+        app.settings:saveSetting("trackers", creds)
+        app:saveSettings()
+        self:say("Logged in: " .. table.concat(names, ", "))
+    end
+    if (result.tracked_manga or 0) > 0 and not changed then
+        local any = false
+        for _, v in pairs(creds) do if type(v) == "table" and v.token then any = true end end
+        if not any then self:say("Trackers: log in under Tracking.") end
+    end
+end
+
 function BackupScreen:finishRestore()
     self.repo_prompt, self.status = nil, nil
     -- A settings import with a backup goes on with its own last steps.
@@ -263,27 +400,30 @@ end
 
 -- Extensions the restored manga need ----------------------------------------
 -- The manga of a Mihon backup belong to Mihon extensions. Those the Suwayomi
--- server does not run yet are offered once, by name: Install puts them on the
--- server one after another (never several requests at once: the KomaHon
--- server limits how fast it is asked); "Not now" leaves it to the install on
--- demand when such a manga is opened (App:installSuwayomiSource). Only when
--- already online: a restore from a file never brings Wi-Fi up.
--- `next` runs when this step is over, whatever happened.
+-- server does not run yet are offered on a page (ui/ext_install.lua): a
+-- checkbox each, all checked, with the number of manga that need it; the
+-- extensions the server's repos lack are listed with their manga count.
+-- Installing puts the checked ones on the server one after another; what is
+-- left is installed on demand when such a manga is opened
+-- (App:installSuwayomiSource). Only when already online: a restore from a
+-- file never brings Wi-Fi up. `next` runs when this step is over.
 function BackupScreen:offerExtensions(next)
     local app = self.app
     local wanted = {}
     for sid, w in pairs(self.restored_sources or {}) do
         -- Without the source's name there is nothing to look for.
-        if not app.sources["suwayomi:" .. sid] and type(w.name) == "string" and w.name ~= "" then
+        if not app.sources["suwayomi:" .. sid] and type(w.name) == "string" and w.name ~= ""
+            and not app:isMergedSource("suwayomi:" .. sid, { source_name = w.name }) then
             wanted[#wanted + 1] = w
         end
     end
+    local counts = {}
+    for _, w in ipairs(wanted) do counts[w.id] = w.count or 0 end
     self.restored_sources = nil
     local cfg = app:suwayomiConfig()
     if #wanted == 0 or not (cfg and cfg.url) then return next() end
     if not app:isOnline() then
-        self:say("\nSome of these manga use extensions the Suwayomi server does not run yet. Each one is installed"
-            .. " when you open such a manga with Wi-Fi on.")
+        self:say("\nExtensions are installed when you open a manga that needs one, with Wi-Fi on.")
         return next()
     end
     self.status = "Checking extensions…"
@@ -293,16 +433,18 @@ function BackupScreen:offerExtensions(next)
         return Suwayomi.new(http, cfg):missingExtensions(wanted, http)
     end, function(r)
         self.status = nil
-        local unknown = r.unknown or {}
-        if #unknown > 0 then
-            local names = {}
-            for _, u in ipairs(unknown) do names[#names + 1] = "• " .. tostring(u.name or u.id) end
-            table.sort(names)
-            self:say("\nNo extension in the server's repos for:\n" .. table.concat(names, "\n"))
+        local items, missing = {}, {}
+        for _, e in ipairs(r.install or {}) do
+            local n = 0
+            for _, sid in ipairs(e.sources or {}) do n = n + (counts[sid] or 0) end
+            items[#items + 1] = { name = e.name, count = n, pkg = e.pkg }
         end
-        if not r.install or #r.install == 0 then return next() end
-        self.ext_prompt = { install = r.install, cfg = cfg, next = next }
-        if not self.closed then self:refresh() end
+        for _, u in ipairs(r.unknown or {}) do
+            missing[#missing + 1] = { name = tostring(u.name or u.id), count = counts[u.id] or 0 }
+        end
+        table.sort(missing, function(a, b) return a.count > b.count end)
+        if #items == 0 and #missing == 0 then return next() end
+        self:showExtensionPicker(items, missing, cfg, next)
     end, function(err)
         self.status = nil
         self:say("\nCould not check the extensions these manga need:\n" .. tostring(err))
@@ -310,42 +452,9 @@ function BackupScreen:offerExtensions(next)
     end, { timeout = 120 })
 end
 
-function BackupScreen.extensionQuestion(n)
-    if n == 1 then return "Your backup uses 1 extension that isn't installed yet. Install it now?" end
-    return "Your backup uses " .. n .. " extensions that aren't installed yet. Install them now?"
-end
-
-function BackupScreen:buildExtensionPrompt(y)
-    local m = self.m
-    local list = self.ext_prompt.install
-    local lines = {}
-    for _, e in ipairs(list) do lines[#lines + 1] = "• " .. tostring(e.name) end
-    local text = table.concat(self.log, "\n") .. "\n\n" .. BackupScreen.extensionQuestion(#list) .. "\n" .. table.concat(lines, "\n")
-    self:textbox(text, m.pad, y + m.pad, m.w - 2 * m.pad, m.h - y - 2 * m.pad - S(60), { size = 14 })
-    local bw = math.floor((m.w - 2 * m.edge - m.pad) / 2)
-    self:button("Not now", m.edge, m.h - S(64), bw, S(44), function() self:skipExtensions() end)
-    self:button("Install", m.w - m.edge - bw, m.h - S(64), bw, S(44), function() self:installExtensions() end, "filled")
-end
-
-function BackupScreen:skipExtensions()
-    local prompt = self.ext_prompt
-    if not prompt then return end
-    self.ext_prompt = nil
-    self:say("\nExtensions not installed. Each one is installed when you open a manga that needs it.")
-    prompt.next()
-end
-
-function BackupScreen:installExtensions()
+function BackupScreen:showExtensionPicker(items, missing, cfg, next)
     local app = self.app
-    local prompt = self.ext_prompt
-    if not prompt then return end
-    self.ext_prompt = nil
-    local list, cfg = prompt.install, prompt.cfg
-    local installed, failed = 0, {}
-    local function finish()
-        -- The fresh lists, once, at the end.
-        self.status = "Loading sources…"
-        if not self.closed then self:refresh() end
+    local function reload(cb)
         app:job(function(http)
             local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
             local client = Suwayomi.new(http, cfg)
@@ -356,59 +465,53 @@ function BackupScreen:installExtensions()
             app:saveSettings()
             app:loadSources()
             app.extensions:invalidate()
-            self.status = nil
-            self:say("\nInstalled " .. installed .. (installed == 1 and " extension." or " extensions."))
-            if #failed > 0 then self:say("Could not install:\n" .. table.concat(failed, "\n")) end
-            prompt.next()
-        end, function(err)
-            self.status = nil
-            self:say("\nInstalled " .. installed .. (installed == 1 and " extension" or " extensions")
-                .. ", but could not reload the sources:\n" .. tostring(err))
-            if #failed > 0 then self:say("Could not install:\n" .. table.concat(failed, "\n")) end
-            prompt.next()
-        end, { timeout = 120 })
+            cb()
+        end, function() cb() end, { timeout = 120 })
     end
-    -- One at a time: the next request starts when the last one is answered.
-    local function step(i)
-        local e = list[i]
-        if not e or self.closed then return finish() end
-        self.status = "Installing " .. i .. "/" .. #list .. ": " .. tostring(e.name)
-        if not self.closed then self:refresh() end
-        app:job(function(http)
-            local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
-            Suwayomi.new(http, cfg):installExtension(e.pkg, http)
-            return true
-        end, function()
-            installed = installed + 1
-            step(i + 1)
-        end, function(err)
-            failed[#failed + 1] = "• " .. tostring(e.name) .. ": " .. tostring(err)
-            step(i + 1)
-        end, { timeout = 300 })
+    if #items == 0 then
+        -- Nothing to pick: only what the server lacks is told.
+        self:say("\nNot on the server:")
+        for _, u in ipairs(missing) do self:say("• " .. u.name .. " (" .. u.count .. " manga)") end
+        return next()
     end
-    step(1)
+    self.ext_prompt = app:open("ext_install", {
+        title = "Install extensions",
+        items = items, missing = missing,
+        intro = "The backup's manga need these extensions.",
+        install = function(item, cb)
+            app:job(function(http)
+                local Suwayomi = dofile(app.HERE .. "suwayomi.lua")
+                Suwayomi.new(http, cfg):installExtension(item.pkg, http)
+                return true
+            end, function() cb(nil) end, function(err) cb(err) end, { timeout = 300 })
+        end,
+        finish = reload,
+        on_finish = function(installed, failed)
+            self.ext_prompt = nil
+            if installed == 0 and #failed == 0 then
+                self:say("\nExtensions not installed. Each one is installed when you open a manga that needs it.")
+            else
+                self:say("\nInstalled " .. installed .. (installed == 1 and " extension." or " extensions."))
+                if #failed > 0 then self:say("Could not install:\n• " .. table.concat(failed, "\n• ")) end
+            end
+            next()
+        end,
+    })
 end
 
 function BackupScreen:offerRepos(stores)
     local app = self.app
     local n = #stores
     if n == 0 then return self:finishRestore() end
-    local plural = n == 1 and " extension repo" or " extension repos"
     local cfg, shared = app:suwayomiConfig()
     if not (cfg and cfg.url) then
-        self:say("\nThe backup lists " .. n .. plural .. ". They are used through a Suwayomi server" ..
-            " (Settings → Suwayomi server); restore again after connecting one to add them.")
         return self:finishRestore()
     end
     if shared then
         -- The same server for everybody: nothing is added to it.
-        self:say("\nThe backup lists " .. n .. plural .. ". The KomaHon server picks its extension" ..
-            " repositories; with your own Suwayomi server (Settings → Suwayomi server) they can be added.")
         return self:finishRestore()
     end
     if not app:isOnline() then
-        self:say("\nThe backup lists " .. n .. plural .. ". Connect to Wi-Fi and restore it again to add the" ..
-            " ones your Suwayomi server is missing.")
         return self:finishRestore()
     end
     self.status = "Checking Suwayomi extension repos…"
@@ -521,31 +624,6 @@ function BackupScreen:create()
 end
 
 -- Settings import (configimport.lua) ------------------------------------------
-function BackupScreen:buildImportFiles(y)
-    local app, m = self.app, self.m
-    local CI = dofile(app.HERE .. "configimport.lua")
-    local files = CI.findFiles(self:dirs())
-    if #files == 0 then
-        return self:centerMessage("No settings file found.\n\nCopy mangalibrary-config.json (made with Export " ..
-            "settings), a text file with a link to it, or a Mihon backup to the top of the device or to " ..
-            app:downloadDir() .. "/backups, then come back.", y, m.h - y, { icon = "storage" })
-    end
-    self:text("Choose a file", m.pad, y + S(8), m.w, { size = 13, bold = true, color = Kit.DARK })
-    y = y + S(34)
-    local row_h = S(60)
-    local labels = { settings = "Settings", link = "Link", backup = "Mihon backup" }
-    for _, f in ipairs(files) do
-        if y + row_h > m.h then break end
-        self:text(f.name, m.pad, y + S(8), m.w - 2 * m.pad, { size = 15, bold = true })
-        self:text(labels[f.kind] .. " · " .. os.date("%Y-%m-%d %H:%M", f.time) .. " · " ..
-            math.max(1, math.floor(f.size / 1024)) .. " KB · " .. f.path:match("(.*)/"),
-            m.pad, y + S(33), m.w - 2 * m.pad, { size = 11, color = Kit.DARK })
-        self:rect(m.pad, y + row_h - 1, m.w - 2 * m.pad, 1, Kit.LIGHT)
-        self:hit(0, y, m.w, row_h, function() self:importConfig({ path = f.path }) end)
-        y = y + row_h
-    end
-end
-
 function BackupScreen:buildConfirm(y)
     local app, m = self.app, self.m
     local CI = dofile(app.HERE .. "configimport.lua")
@@ -571,7 +649,7 @@ function BackupScreen:importConfig(source)
     self.status = "Checking…"
     self.log = {}
     local CI = dofile(app.HERE .. "configimport.lua")
-    self:say(source.url and ("Downloading " .. CI.displayUrl(source.url) .. "…") or ("Reading " .. tostring(source.path)))
+    self:say("Reading " .. tostring(source.path))
     local function run()
         local resolve = app:mihonResolver()
         local suwayomi = app:suwayomiConfig() ~= nil
@@ -594,7 +672,7 @@ function BackupScreen:importConfig(source)
             if not self.closed then self:refresh() end
         end, { timeout = 300 })
     end
-    if source.url then app:online(run) else run() end
+    run()
 end
 
 function BackupScreen:applyImport()
@@ -658,28 +736,6 @@ function BackupScreen:applyImport()
     end
     self.done = true
     self.result = nil
-    if not self.closed then self:refresh() end
-end
-
-function BackupScreen:exportConfig()
-    local app = self.app
-    local CI = dofile(app.HERE .. "configimport.lua")
-    local dir = app:downloadDir() .. "/backups"
-    local path = dir .. "/mangalibrary-config_" .. os.date("%Y-%m-%d_%H-%M") .. ".json"
-    local ok, err = pcall(function()
-        if lfs.attributes(app:downloadDir(), "mode") ~= "directory" then lfs.mkdir(app:downloadDir()) end
-        if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
-        CI.writeExport(app, path)
-    end)
-    if ok then
-        self.path = path
-        self:say("Saved " .. path .. "\n\nIt contains your SyncYomi API key, tracker logins and server passwords. " ..
-            "Copy it to the other device (Import from a file on this device), or upload it somewhere private " ..
-            "and use Import settings from a link. Delete it afterwards.")
-    else
-        self:say("Export failed:\n" .. tostring(err))
-    end
-    self.done = true
     if not self.closed then self:refresh() end
 end
 
