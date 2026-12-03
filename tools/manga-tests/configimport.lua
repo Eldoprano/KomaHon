@@ -273,19 +273,14 @@ app.settings:saveSetting("sync_state", { device_id = "dev-1", etag = "old", curs
 app:open("options", { kind = "data" })
 local labels = {}
 for _, row in ipairs(app:top().rows or {}) do labels[#labels + 1] = row.title or row.header end
-check(contains(labels, "Import settings from a link") and contains(labels, "Import from a file")
-    and contains(labels, "Export settings"), "Data and storage rows")
+check(not contains(labels, "Import settings from a link") and not contains(labels, "Import from a file")
+    and not contains(labels, "Export settings") and contains(labels, "Restore backup"), "Data and storage rows")
 app:pop()
 
 -- File list finds the fixture and the default path.
 local files = CI.findFiles({ TMP })
 check(#files >= 2 and contains((function() local t = {} for i, f in ipairs(files) do t[i] = f.name end return t end)(),
     "app.mihon_test.tachibk"), "file scan")
-app:open("backup", { mode = "import_file" })
-local list_screen = app:top()
-UIManager:forceRePaint()
-app:pop()
-check(list_screen.mode == "import_file", "file picker builds")
 
 -- Import the Mihon backup from a file: confirmation first, nothing applied.
 local screen = app:open("backup", { mode = "import", path = fixture })
@@ -334,8 +329,9 @@ app:pop()
 progress("PASS Mihon backup import (confirm → apply)")
 
 -- Import our JSON through a link file over the (mock) network.
-app.http_direct = mock_http
-local screen2 = app:open("backup", { mode = "import", url = "https://my.site/link.txt" })
+local cfgfile = TMP .. "/settings-config.json"
+do local f = assert(io.open(cfgfile, "wb")); f:write(json.encode(config_doc)); f:close() end
+local screen2 = app:open("backup", { mode = "import", path = cfgfile })
 check(screen2.pending, "JSON link import pending: " .. table.concat(screen2.log, " | "))
 local s2 = CI.summaryText(screen2.pending.summary)
 no_secrets(s2, "JSON summary")
@@ -352,15 +348,12 @@ check(app.settings:readSetting("trackers").anilist.username == "reader", "tracke
 app:pop()
 
 -- Cancel leaves everything as it was.
-responses["https://my.site/other.json"] = json.encode({ mangalibrary_config = 1, prefs = { reader_mode = "webtoon" } })
-local screen3 = app:open("backup", { mode = "import", url = "https://my.site/other.json" })
+local otherfile = TMP .. "/other.json"
+do local f = assert(io.open(otherfile, "wb")); f:write(json.encode({ mangalibrary_config = 1, prefs = { reader_mode = "webtoon" } })); f:close() end
+local screen3 = app:open("backup", { mode = "import", path = otherfile })
 check(screen3.pending, "pending before cancel")
 screen3.pending = nil; screen3.done = true
 check(app:pref("reader_mode") == "rtl", "cancel changes nothing")
-app:pop()
--- Failed download reports without secrets.
-local screen4 = app:open("backup", { mode = "import", url = "https://my.site/nothing.json" })
-check(screen4.done and not screen4.pending and table.concat(screen4.log):find("404"), "download failure shown")
 app:pop()
 progress("PASS JSON import from a link")
 
@@ -372,12 +365,6 @@ check(back.kind == "config" and #back.warnings == 0, "export re-imports cleanly:
 check(back.config.syncyomi.api_key == API_KEY and back.config.trackers.mal.refresh_token == MAL_REFRESH
     and back.config.suwayomi.password == SUWA_PASS and back.config.prefs.reader_mode == "rtl",
     "export content")
-local ex = app:open("backup", { mode = "export_config" })
-check(ex.done and ex.path and io.open(ex.path, "rb"), "export file written")
-no_secrets(table.concat(ex.log, "\n"), "export message")
-check(CI.parse(CI.readFile(ex.path)).config.syncyomi.api_key == API_KEY, "exported file parses")
-os.remove(ex.path)
-app:pop()
 progress("PASS export")
 
 -- Template in tools/ is valid input (placeholders, so values may be rejected but the format is ours).

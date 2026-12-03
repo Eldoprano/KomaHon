@@ -345,8 +345,8 @@ function Browse:extensionRows()
         rows[#rows + 1] = { header = "Missing for your library (" .. #missing .. ")" }
         rows[#rows + 1] = { title = #missing == 1 and "1 extension" or (#missing .. " extensions"),
             subtitle = "Sources of manga in your library", icon = "extension",
-            button = { label = "Install all", style = "filled", cb = function() self:installMissing(#missing) end },
-            cb = function() self:installMissing(#missing) end }
+            button = { label = "Install all", style = "filled", cb = function() self:installMissing() end },
+            cb = function() self:installMissing() end }
     end
     if #updates > 0 then
         rows[#rows + 1] = { header = "Updates pending (" .. #updates .. ")" }
@@ -483,26 +483,31 @@ function Browse:install(ext)
         end)
     end)
 end
--- "Install all": the extensions library manga are missing, one after the
--- other on the server, with the progress in the top bar.
-function Browse:installMissing(count)
+-- "Install all": the extensions library manga are missing. A page lists them
+-- (name, how many manga) to pick from; the chosen ones are installed one
+-- after the other on the server, the progress shown per extension.
+function Browse:installMissing()
     local app = self.app
-    app:confirm("Install " .. count .. (count == 1 and " extension" or " extensions") ..
-        " on the server for the manga in your library?", "Install all", function()
-        app:online(function()
-            app:installMissingSources(function(i, total, name)
-                self.status = "Installing " .. i .. "/" .. total .. ": " .. tostring(name)
+    local list, counts = app:missingExtensions()
+    if #list == 0 then return end
+    local items = {}
+    for _, ext in ipairs(list) do items[#items + 1] = { name = ext.name, count = counts[ext.id], ext = ext } end
+    app:online(function()
+        app:open("ext_install", {
+            title = "Missing extensions", items = items, missing = app:unavailableSources(),
+            intro = "Manga in your library need these extensions.",
+            install = function(item, cb)
+                app:installMissingSources(function() end, function(err, installed, failed)
+                    if err then return cb(err) end
+                    if #failed > 0 then return cb((failed[1]:gsub("^.-: ", ""))) end
+                    cb(nil)
+                end, { item.ext })
+            end,
+            on_finish = function()
                 if not self.closed then self:refresh() end
-            end, function(err, installed, failed)
-                self.status = nil
-                if err then app:message("Could not install:\n" .. tostring(err))
-                elseif #failed > 0 then
-                    app:message(installed .. " installed.\n\nCould not install:\n" .. table.concat(failed, "\n"))
-                else app:toast(installed .. (installed == 1 and " extension installed" or " extensions installed")) end
-                if not self.closed then self:refresh() end
-            end)
-        end)
-    end)
+            end,
+        })
+    end, { asked = true })
 end
 -- "Remove" on an installed extension: really uninstalled on the reader's own
 -- server (with a login), else only hidden from this device's lists.

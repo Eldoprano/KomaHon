@@ -817,24 +817,7 @@ KINDS.data = function(self, app)
     return "Data and storage", {
         header("Backup (Mihon compatible .tachibk)"),
         action("Create backup", app:downloadDir() .. "/backups", function() app:open("backup", { mode = "create" }) end, "storage"),
-        action("Restore backup", "Pick a .tachibk file (e.g. from Mihon)", function() app:open("backup", { mode = "restore" }) end, "history"),
-        header("Move settings to this device"),
-        action("Import settings from a link…", "Settings file or Mihon backup on your own site; shows changes first", function()
-            app:input("Link to the settings file", app.settings:readSetting("config_import_url") or "https://", function(t)
-                t = t:match("^%s*(.-)%s*$")
-                if not t:match("^[Hh][Tt][Tt][Pp][Ss]?://[^%s]+$") then return app:message("Enter an http(s) link.") end
-                app.settings:saveSetting("config_import_url", t); app:saveSettings()
-                app:open("backup", { mode = "import", url = t })
-            end, { description = "A raw link to mangalibrary-config.json, a Mihon .tachibk, or a text file holding such a link." })
-        end, "download"),
-        action("Import from a file on this device", "mangalibrary-config.json or a Mihon backup", function()
-            app:open("backup", { mode = "import_file" })
-        end, "folder"),
-        action("Export settings", "Writes mangalibrary-config.json (contains secrets)", function()
-            app:confirm("The exported file contains your SyncYomi API key, tracker logins and server passwords. " ..
-                "Anyone who gets it can use them. Keep it private and delete it after moving it.",
-                "Export", function() app:open("backup", { mode = "export_config" }) end)
-        end, "storage"),
+        action("Restore backup", "From a Mihon .tachibk file, your phone or a link", function() app:open("backup", { mode = "restore" }) end, "history"),
         header("Storage"),
         page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
             "storage", "folder"),

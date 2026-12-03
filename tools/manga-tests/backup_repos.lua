@@ -248,16 +248,15 @@ bs = restore(write_backup(STORES))
 -- No own server: the KomaHon server is in use, and nothing is added to it.
 check(app:suwayomiShared(), "the KomaHon server is in use")
 check(#s.calls == 0, "KomaHon server: no requests")
-check(bs.done and not bs.repo_prompt
-    and table.concat(bs.log, "\n"):find("The KomaHon server picks its extension repositories", 1, true),
-    "KomaHon server: repos are not offered, one plain line instead")
+check(bs.done and not bs.repo_prompt and not table.concat(bs.log, "\n"):find("repositor", 1, true),
+    "KomaHon server: repos are not offered, no long text")
 app:pop()
 -- A build without a default server.
 ffi.C.setenv("MANGA_LIBRARY_SUWAYOMI_URL", "none", 1)
 check(app:suwayomiConfig() == nil, "no server at all")
 bs = restore(write_backup(STORES))
 check(#s.calls == 0, "no Suwayomi server: no requests")
-check(bs.done and table.concat(bs.log, "\n"):find("restore again after connecting one", 1, true), "no server: mentioned in the summary")
+check(bs.done and not table.concat(bs.log, "\n"):find("restore again", 1, true), "no server: no long text")
 app:pop()
 ffi.C.setenv("MANGA_LIBRARY_SUWAYOMI_URL", "https://komahon.example.org", 1)
 

@@ -56,8 +56,14 @@ function Phone:build()
         self:text(self:status(), m.pad, y, bw, { size = 14, align = "center" })
     elseif phase == "starting" or phase == "receiving" then
         self:centerMessage(phase == "starting" and "Getting a code…" or
-            ("Backup uploaded" .. (self.size and (" (" .. math.max(1, math.floor(self.size / 1024)) .. " KB)") or "") ..
-             ".\nDownloading and decrypting it…"), y, m.h - y - bottom_h)
+            ("Backup uploaded" .. (self.size and (" (" .. self.PB.kb(self.size) .. ")") or "") ..
+             ".\n" .. (self.progress_text or "Downloading and decrypting it…")), y, m.h - y - bottom_h - S(30))
+        if phase == "receiving" and self.progress_frac then
+            local bx, bw2, by = m.pad * 3, m.w - 6 * m.pad, m.h - bottom_h - S(40)
+            self:rect(bx, by, bw2, S(10), Kit.LIGHT)
+            self:rect(bx, by, math.floor(bw2 * math.max(0, math.min(1, self.progress_frac))), S(10), Kit.BLACK)
+            self:border(bx, by, bw2, S(10), 1, Kit.BLACK)
+        end
     elseif not self.base then
         self:centerMessage("Restoring from your phone is not available in this build.\n\n" ..
             "Copy the backup over USB into the " .. app:downloadDir() .. "/backups folder instead.",
@@ -91,6 +97,24 @@ function Phone:stop()
         pcall(UIManager.allowStandby, UIManager)
     end
     self.session, self.phase, self.opened, self.key, self.size = nil, nil, nil, nil, nil
+    self.progress_text, self.progress_frac, self.watch = nil, nil, nil
+end
+
+-- While the download and decryption run in another process, the files they
+-- write tell how far they are (PB.progress); shown every 2 s.
+function Phone:watchProgress(token, path)
+    local mark = {}
+    self.watch = mark
+    local function tick()
+        if self.watch ~= mark or token ~= self.token or self.closed then return end
+        local text, frac = self.PB.progress(path, self.size)
+        if text ~= self.progress_text or frac ~= self.progress_frac then
+            self.progress_text, self.progress_frac = text, frac
+            if not self.hidden_by_push then self:refresh() end
+        end
+        UIManager:scheduleIn(2, tick)
+    end
+    UIManager:scheduleIn(1, tick)
 end
 
 function Phone:failed(err)
@@ -154,13 +178,15 @@ function Phone:receive(token)
     local app, PB, base, s, key = self.app, self.PB, self.base, self.session, self.key
     local function current() return token == self.token and not self.closed end
     self.job = nil
-    self.phase = "receiving"; self:refresh()
+    self.phase = "receiving"; self.progress_text, self.progress_frac = "Starting…", nil
+    self:refresh()
     local root = app:downloadDir()
     local dir = root .. "/backups"
     local path = dir .. "/from_phone_" .. os.date("%Y-%m-%d_%H-%M-%S") .. ".tachibk"
+    if lfs.attributes(root, "mode") ~= "directory" then lfs.mkdir(root) end
+    if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
+    self:watchProgress(token, path)
     local job = app:job(function(http)
-        if lfs.attributes(root, "mode") ~= "directory" then lfs.mkdir(root) end
-        if lfs.attributes(dir, "mode") ~= "directory" then lfs.mkdir(dir) end
         return PB.receive(http, base, s, key, path)
     end, function(saved)
         if not current() then return end

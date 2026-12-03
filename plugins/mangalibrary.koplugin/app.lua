@@ -1285,20 +1285,59 @@ end
 -- ones "Install source" would install), without duplicates: a list of rows of
 -- app.extensions:list(). Empty without a server or a full extension list.
 function App:missingExtensions()
-    local list, seen, checked = {}, {}, {}
-    if not (self.extensions and self.extensions:hasFullList()) then return list end
+    local list, seen, checked, counts = {}, {}, {}, {}
+    if not (self.extensions and self.extensions:hasFullList()) then return list, counts end
     for _, entry in pairs(self.library) do
         local id = entry.favorite and entry.source
-        if type(id) == "string" and not self.sources[id] and not checked[id] then
-            checked[id] = true
-            local ok, fix = pcall(self.sourceFix, self, id, entry)
-            if ok and fix and fix.kind == "install" and fix.ext and not seen[fix.ext.id] then
-                seen[fix.ext.id] = true
-                list[#list + 1] = fix.ext
+        if type(id) == "string" and not self.sources[id] and not self:isMergedSource(id, entry) then
+            if checked[id] == nil then
+                local ok, fix = pcall(self.sourceFix, self, id, entry)
+                checked[id] = ok and fix and fix.kind == "install" and fix.ext or false
+                if checked[id] and not seen[fix.ext.id] then
+                    seen[fix.ext.id] = true
+                    list[#list + 1] = fix.ext
+                end
             end
+            local ext = checked[id]
+            if ext then counts[ext.id] = (counts[ext.id] or 0) + 1 end
         end
     end
     table.sort(list, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    return list, counts
+end
+
+--- Mihon's "merged source" (id 6969): a pseudo-source that joins several
+-- entries into one. It has no extension to install.
+function App:isMergedSource(id, entry)
+    local digits = type(id) == "string" and id:match("^%a+:(%-?%d+)$")
+    if digits == "6969" then return true end
+    local name = entry and (entry.source_name or (entry.mihon and entry.mihon.source_name))
+    return type(name) == "string" and name:lower():gsub("[%s_%-]", "") == "mergedsource"
+end
+
+--- Library manga whose source is missing and that no extension of the server
+-- brings back: { { name =, count = } }, most manga first. Without Mihon's
+-- merged source.
+function App:unavailableSources()
+    local by_id, list = {}, {}
+    if not (self.extensions and self.extensions:hasFullList()) then return list end
+    for _, entry in pairs(self.library) do
+        local id = entry.favorite and entry.source
+        if type(id) == "string" and not self.sources[id] and not self:isMergedSource(id, entry) then
+            local row = by_id[id]
+            if not row then
+                local ok, fix = pcall(self.sourceFix, self, id, entry)
+                row = { skip = ok and fix ~= nil, name = self:sourceName(id, true, entry), count = 0 }
+                by_id[id] = row
+                if not row.skip then list[#list + 1] = row end
+            end
+            row.count = row.count + 1
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return a.name:lower() < b.name:lower()
+    end)
     return list
 end
 
@@ -1306,9 +1345,9 @@ end
 -- the other. progress(done, total, name) before each; cb(err, installed,
 -- failed) at the end (failed: { "name: why" }). Manga of the sources work
 -- again as soon as the sources are loaded.
-function App:installMissingSources(progress, cb)
+function App:installMissingSources(progress, cb, only)
     if self.getting_source then return cb("An extension is being installed already") end
-    local todo = self:missingExtensions()
+    local todo = only or self:missingExtensions()
     if #todo == 0 then return cb(nil, 0, {}) end
     self.getting_source = true
     local failed, installed = {}, 0
@@ -1648,26 +1687,32 @@ function App:sourceName(id, plain, entry)
     local source = self.sources[id]
     if source then return source.name end
     local name
-    local removed = self:removedSources().get(id)
+    if self:isMergedSource(id, entry) then name = "Merged source (Mihon)" end
+    local removed = not name and self:removedSources().get(id)
     if removed then name = removed.name end
     local function stored(e)
         local n = e.source_name or (e.mihon and e.mihon.source_name)
-        return type(n) == "string" and n ~= "" and n or nil
+        if type(n) ~= "string" or n == "" or n:match("^%-?%d+$") then return nil end
+        return n
     end
     if not name and type(entry) == "table" and entry.source == id then name = stored(entry) end
     local digits = type(id) == "string" and id:match("^%a+:(%-?%d+)$")
     if not name and digits then
         -- The name a backup, a sync or adding the manga stored.
+        -- (The same source can be stored as "mihon:", "suwayomi:"...)
         for _, e in pairs(self.library) do
-            if e.source == id then
+            local other = type(e.source) == "string" and e.source:match("^%a+:(%-?%d+)$")
+            if other == digits then
                 name = stored(e)
                 if name then break end
             end
         end
-        -- Else the server's extension list knows it by the id.
+        -- Else a name remembered from a backup or the server's list.
         if not name then
             local known = self.settings:readSetting("source_names")
-            name = type(known) == "table" and known[id] or nil
+            if type(known) == "table" then
+                name = known[id] or known["suwayomi:" .. digits] or known["mihon:" .. digits]
+            end
         end
         local found = not name and self.extensions and self.extensions:nameForId(digits)
         if found then name = found.name end
@@ -1675,7 +1720,7 @@ function App:sourceName(id, plain, entry)
         name = name or ("Source " .. digits:sub(-4))
     end
     name = name or tostring(id)
-    if plain then return name end
+    if plain or self:isMergedSource(id, entry) then return name end
     return name .. (self:sourceGone(id) and " (not available)" or " (not installed)")
 end
 
@@ -1692,6 +1737,27 @@ function App:rememberSourceNames()
             local digits = id:match("^%a+:(%-?%d+)$")
             local found = digits and self.extensions:nameForId(digits)
             if found and found.name then known[id] = found.name; changed = true end
+        end
+    end
+    if changed then
+        self.settings:saveSetting("source_names", known)
+        self:saveSettings()
+    end
+end
+
+--- Remember source names a backup carries: names = { [mihon source id
+-- (digits)] = name }. Kept until the real source or a list knows better.
+function App:rememberSourceNamesFrom(names)
+    local known = self.settings:readSetting("source_names")
+    known = type(known) == "table" and known or {}
+    local changed = false
+    for digits, name in pairs(names or {}) do
+        digits = tostring(digits)
+        if digits:match("^%-?%d+$") and type(name) == "string" and name ~= "" and not name:match("^%-?%d+$")
+            and not self:isMergedSource("mihon:" .. digits, { source_name = name }) then
+            for _, prefix in ipairs({ "suwayomi:", "mihon:" }) do
+                if known[prefix .. digits] ~= name then known[prefix .. digits] = name; changed = true end
+            end
         end
     end
     if changed then
@@ -3880,9 +3946,17 @@ function App:working(text)
         if msg then UIManager:close(msg); msg = nil end
     end
 end
+-- The question is closed before ok_cb runs: what the answer starts (a
+-- progress popup, a screen) must not appear on top of it.
 function App:confirm(text, ok_text, ok_cb, cancel_cb)
-    UIManager:show(ConfirmBox:new{ text = text, ok_text = ok_text or "OK",
-        ok_callback = ok_cb, cancel_callback = cancel_cb })
+    local box
+    box = ConfirmBox:new{ text = text, ok_text = ok_text or "OK",
+        ok_callback = function()
+            UIManager:close(box)
+            if ok_cb then ok_cb() end
+        end, cancel_callback = cancel_cb }
+    UIManager:show(box)
+    return box
 end
 function App:input(title, value, cb, opts)
     opts = opts or {}

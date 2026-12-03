@@ -151,27 +151,29 @@ new_server("https://komahon.example.org")
 app.settings:saveSetting("suwayomi_sources", { { id = HAVE, name = "Have", display_name = "Have (EN)", lang = "en" } })
 app:loadSources()
 local bs = restore(write_backup(ALL))
-check(bs.ext_prompt and not bs.done, "restore waits for an answer")
+local pick = bs.ext_prompt
+check(pick and pick.name == "mangalibrary_ext_install" and app:top() == pick and not bs.done, "restore waits for an answer on the picker page")
 check(asked("fetchExtensions") == 1 and asked("sources{") == 1 and #server.patches == 0, "one look at the server, nothing installed yet")
 local names = {}
-for i, e in ipairs(bs.ext_prompt.install) do names[i] = e.name .. "/" .. e.pkg end
+for i, e in ipairs(pick.items) do names[i] = e.name .. "/" .. e.pkg end
 check(same(names, { "Alpha/ext.fr.alpha", "Beta/ext.all.beta", "Gamma/ext.en.gamma" }),
     "the extensions that are missing, each once, the right language of Alpha: " .. table.concat(names, ", "))
-local text = strings(bs)
-check(text:find("Your backup uses 3 extensions that aren't installed yet. Install them now?", 1, true), "the question: " .. text)
-check(text:find("• Alpha", 1, true) and text:find("• Beta", 1, true) and text:find("• Gamma", 1, true)
-    and not text:find("• Have", 1, true) and not text:find("Unrelated", 1, true), "the list names them")
-check(text:find("Install", 1, true) and text:find("Not now", 1, true), "Install and Not now")
-check(log_of(bs):find("No extension in the server's repos for:\n• Nowhere Scans", 1, true), "a source no repo has is named too")
-bs:refresh(); bs:refresh()
+local text = strings(pick)
+check(text:find("Alpha", 1, true) and text:find("Beta", 1, true) and text:find("Gamma", 1, true)
+    and not text:find("Have", 1, true) and not text:find("Unrelated", 1, true), "the list names them")
+check(text:find("Install (3)", 1, true) and text:find("Not now", 1, true), "Install (3) and Not now: " .. text)
+check(text:find("Nowhere Scans", 1, true) and text:find("1 manga missing", 1, true), "a source no repo has is listed with its manga: " .. text)
+check(pick.checked[1] and pick.checked[2] and pick.checked[3], "all checked by default")
+check(pick.items[1].count == 1 and pick.items[3].count == 2, "manga per extension (Gamma twice)")
+pick:refresh(); pick:refresh()
 check(asked("fetchExtensions") == 1, "redraws do not ask again")
 
 -- Install: one after another, then the sources once.
 local statuses = {}
-local real_refresh = bs.refresh
-bs.refresh = function(self, ...) statuses[#statuses + 1] = tostring(self.status); return real_refresh(self, ...) end
+local real_refresh = pick.refresh
+pick.refresh = function(self, ...) statuses[#statuses + 1] = tostring(self.status) .. "|" .. strings(self); return real_refresh(self, ...) end
 local before = #server.calls
-bs:installExtensions()
+pick:run()
 check(#server.patches == 3 and server.patches[1].id == "ext.fr.alpha" and server.patches[2].id == "ext.all.beta"
     and server.patches[3].id == "ext.en.gamma", "three installs, in order")
 for _, p in ipairs(server.patches) do
@@ -183,6 +185,9 @@ check(#server.calls - before == 5 and server.calls[#server.calls]:find("sources{
 local seen = table.concat(statuses, "|")
 check(seen:find("Installing 1/3: Alpha", 1, true) and seen:find("Installing 2/3: Beta", 1, true)
     and seen:find("Installing 3/3: Gamma", 1, true), "progress shown: " .. seen)
+check(pick.phase == "done" and not bs.done and pick.installed == 3, "all three installed, the page waits for Done")
+check(seen:find("Installing…", 1, true) and seen:find("Installed", 1, true), "progress per extension in the body")
+pick:leave()
 check(bs.done and not bs.ext_prompt and log_of(bs):find("Installed 3 extensions.", 1, true), "done, with the count")
 check(app.sources["suwayomi:" .. ALPHA_FR] and app.sources["suwayomi:" .. BETA] and app.sources["suwayomi:" .. GAMMA],
     "sources reloaded: the restored manga can be opened")
@@ -200,10 +205,9 @@ app:pop()
 forget()
 new_server("https://komahon.example.org")
 bs = restore(write_backup({ { BETA, "Beta" } }))
-check(bs.ext_prompt and strings(bs):find("Your backup uses 1 extension that isn't installed yet. Install it now?", 1, true),
-    "one extension: singular")
+check(bs.ext_prompt and #bs.ext_prompt.items == 1, "one extension")
 before = #server.calls
-bs:skipExtensions()
+bs.ext_prompt:leave()
 check(bs.done and #server.calls == before and #server.patches == 0, "Not now: nothing installed")
 check(log_of(bs):find("installed when you open a manga that needs it", 1, true), "says what happens instead")
 local kept
@@ -221,8 +225,21 @@ forget()
 new_server("https://komahon.example.org")
 server.refuse = "ext.all.beta"
 bs = restore(write_backup({ { ALPHA_EN, "Alpha" }, { BETA, "Beta" }, { GAMMA, "Gamma" } }))
-check(bs.ext_prompt.install[1].pkg == "ext.en.alpha", "the English Alpha for the English source id")
-bs:installExtensions()
+check(bs.ext_prompt.items[1].pkg == "ext.en.alpha", "the English Alpha for the English source id")
+-- Only the checked ones are installed.
+local pk = bs.ext_prompt
+pk.checked[3] = false
+pk:run()
+check(#server.patches == 2 and pk.phase == "done", "unchecked Gamma is not installed")
+pk:leave()
+check(bs.done, "done")
+bs.done = false
+pk = nil
+bs:showExtensionPicker({ { name = "Alpha", count = 1, pkg = "ext.en.alpha" }, { name = "Beta", count = 1, pkg = "ext.all.beta" },
+    { name = "Gamma", count = 1, pkg = "ext.en.gamma" } }, {}, app:suwayomiConfig(), function() bs.done = true end)
+server.patches = {}
+bs.ext_prompt:run()
+bs.ext_prompt:leave()
 check(#server.patches == 3 and bs.done, "all three tried")
 check(log_of(bs):find("Installed 2 extensions.", 1, true) and log_of(bs):find("Could not install:\n• Beta: ", 1, true)
     and log_of(bs):find("Too many requests, slow down", 1, true), "the failure is reported with the server's reason: " .. log_of(bs))
@@ -236,7 +253,7 @@ local real_online = app.isOnline
 app.isOnline = function() return false end
 bs = restore(write_backup({ { BETA, "Beta" } }))
 check(bs.done and not bs.ext_prompt and #server.calls == 0, "offline: no question, no request, Wi-Fi is not asked for")
-check(log_of(bs):find("installed when you open such a manga", 1, true), "offline: a line says so")
+check(log_of(bs):find("installed when you open a manga that needs one", 1, true), "offline: a line says so")
 app:pop()
 app.isOnline = real_online
 ffi.C.setenv("MANGA_LIBRARY_OFFLINE_OK", "1", 1)
@@ -254,9 +271,9 @@ local screen = app:open("backup", { mode = "import", path = write_backup({ { GAM
 check(screen.pending, "import asks before applying")
 check(#server.calls == 0, "nothing asked before the confirmation")
 screen:applyImport()
-check(screen.ext_prompt and not screen.done and screen.ext_prompt.install[1].name == "Gamma", "settings import asks as well")
-check(strings(screen):find("Your backup uses 1 extension", 1, true), "same question")
-screen:installExtensions()
+check(screen.ext_prompt and not screen.done and screen.ext_prompt.items[1].name == "Gamma", "settings import asks as well")
+screen.ext_prompt:run()
+screen.ext_prompt:leave()
 check(screen.done and #server.patches == 1 and app.sources["suwayomi:" .. GAMMA], "installed from the settings import")
 app:pop()
 
@@ -265,8 +282,9 @@ forget()
 app:setSuwayomiServer({ url = "http://suwayomi.test:4567", username = "me", password = "pw" })
 new_server("http://suwayomi.test:4567")
 bs = restore(write_backup({ { GAMMA, "Gamma" } }))
-check(bs.ext_prompt and #bs.ext_prompt.install == 1, "own server: asked the same way")
-bs:installExtensions()
+check(bs.ext_prompt and #bs.ext_prompt.items == 1, "own server: asked the same way")
+bs.ext_prompt:run()
+bs.ext_prompt:leave()
 check(bs.done and #server.patches == 1 and tostring(server.auth[#server.auth]):find("^Basic "), "installed there, with its login")
 app:pop()
 
