@@ -155,19 +155,21 @@ G_reader_settings:delSetting("wifi_enable_action")
 online()
 app:online(work)
 check(ran == 1 and #confirms == 0 and #enabled == 0, "online: runs at once")
+local toasted = {}
+app.toast = function(_, t) toasted[#toasted + 1] = t end
 offline()
 app:online(work)
-check(#confirms == 1 and #enabled == 0, "Wi-Fi off: asked first (KOReader's default 'prompt')")
-confirms[1].ok()
-check(#enabled == 1 and enabled[1].interactive == true, "Turn on: KOReader's interactive turn-on (network list on failure)")
+check(#confirms == 0 and #enabled == 1 and enabled[1].interactive == true,
+    "Wi-Fi off: no question, KOReader's interactive turn-on (network list on failure)")
+check(toasted[#toasted] == "Wi-Fi is off. Connecting…", "it says it is connecting")
 online(); enabled[1].cb()
 check(ran == 2, "the work runs once connected")
 offline()
 app:online(work, { asked = true })
-check(#confirms == 1 and #enabled == 2 and enabled[2].interactive == true, "already asked (Connect): no second question")
+check(#confirms == 0 and #enabled == 2 and enabled[2].interactive == true, "asked = true: the same, no question")
 G_reader_settings:saveSetting("wifi_enable_action", "turn_on")
 app:online(work)
-check(#confirms == 1 and #enabled == 3, "KOReader set to turn on: no question")
+check(#confirms == 0 and #enabled == 3, "KOReader set to turn on: no question")
 -- Turning on failed outright: the reader is told what to do.
 said = {}
 enabled.result = false

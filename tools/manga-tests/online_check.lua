@@ -36,18 +36,18 @@ app:pop()
 -- Wi-Fi on without an address yet (still connecting): not online.
 connected = false
 check(app:isOnline() == false, "no address: not online")
--- Wi-Fi off: asked once, then KOReader turns it on interactively (as its
--- Wi-Fi menu does) and the work runs when it is connected.
+-- Wi-Fi off: no question, a toast, and KOReader turns it on interactively (as
+-- its Wi-Fi menu does); the work runs when it is connected.
 wifi = false
 check(app:isOnline() == false, "Wi-Fi off: not online")
 require("device").hasWifiToggle = function() return true end
-local confirmed = {}
+local confirmed, toasted = {}, {}
 app.confirm = function(_, _, _, ok) confirmed[#confirmed + 1] = ok end
+app.toast = function(_, text) toasted[#toasted + 1] = text end
 NetworkMgr.enableWifi = function(_, callback) asked[#asked + 1] = callback; return true end
 require("ui/uimanager").forceRePaint = function() end
 app:online(work)
-check(ran == 1 and #confirmed == 1 and #asked == 0, "Wi-Fi off: asked first")
-confirmed[1]()
+check(ran == 1 and #confirmed == 0 and toasted[1] == "Wi-Fi is off. Connecting…", "Wi-Fi off: no question, says it connects")
 check(#asked == 1 and type(asked[1]) == "function", "turned on, with the work to run afterwards")
 wifi, connected = true, true
 asked[1]()

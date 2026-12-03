@@ -310,7 +310,6 @@ function App:onDeviceResume()
 end
 
 function App:onNetworkConnected()
-    self.net_declined = nil
     local fn = self.after_connect
     self.after_connect = nil
     self:autoStartQueue("Wi-Fi connected")
@@ -2783,14 +2782,10 @@ end
 -- check App:isOnline() and stay silent instead; reading a downloaded
 -- chapter needs no network at all.
 --
--- Online: `fn` runs at once. Offline: Wi-Fi is turned on after one short
--- question ("Wi-Fi is off. Connect?", unless KOReader is set to "turn on" or
--- opts.asked: the caller asked already) and `fn` runs once connected. A "No"
--- is remembered for the screen that is up (and for the app when none is):
--- later taps there do not ask again, they only say Wi-Fi is off.
--- opts.declined runs when `fn` will not run (declined, remembered, could not
--- connect), to undo a "loading" state. opts.text and opts.button change the
--- question; opts.quiet drops the "Wi-Fi is off" toast of a remembered No.
+-- Online: `fn` runs at once. Offline: it toasts "Wi-Fi is off. Connecting…",
+-- turns Wi-Fi on without asking and `fn` runs once connected.
+-- opts.declined runs when `fn` will not run (could not connect), to undo a
+-- "loading" state.
 --
 -- KOReader's own way for plugins (NetworkMgr:runWhenConnected) connects
 -- non-interactively: when the scan finds no network it can join by itself it
@@ -2815,19 +2810,9 @@ function App:needNetwork(fn, opts)
         self.after_connect = fn
         return self:toast("Connecting to Wi-Fi…")
     end
-    local top = self:top()
-    local scope = (top and not top.closed) and top or self
-    self.net_declined = self.net_declined or setmetatable({}, { __mode = "k" })
-    if self.net_declined[scope] then
-        if not opts.quiet then self:toast("Wi-Fi is off.") end
-        return declined()
-    end
-    local function connect() self:connectWifi(fn, declined) end
-    if action == "turn_on" or opts.asked then return connect() end
-    self:confirm(opts.text or "Wi-Fi is off. Connect?", opts.button or "Connect", connect, function()
-        self.net_declined[scope] = true
-        declined()
-    end)
+    -- The action asked for the network, so connect at once and say so.
+    self:toast("Wi-Fi is off. Connecting…")
+    self:connectWifi(fn, declined)
 end
 -- The name most screens use.
 function App:online(fn, opts) return self:needNetwork(fn, opts) end
@@ -3894,11 +3879,10 @@ function App:openChapter(entry, chapter)
         end
         return self:goneNotice(entry, reopen, nil, "This chapter is not downloaded.\n")
     end
-    -- Offline: nothing can be read online. Say so now, instead of a card
-    -- that waits for a connection.
+    -- Offline: nothing can be read online. Connect now (it says so), then
+    -- open the chapter, instead of a card that waits for a connection.
     if not self:isOnline() then
-        return self:needNetwork(function() self:openChapter(entry, chapter) end,
-            { text = "No internet.\nThis chapter is not downloaded.", button = "Connect" })
+        return self:needNetwork(function() self:openChapter(entry, chapter) end)
     end
     -- Read online: a temporary download that opens once its first pages are in.
     local start_page = self:resumePage(entry, chapter.id)

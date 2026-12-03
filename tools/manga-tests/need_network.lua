@@ -1,9 +1,9 @@
 -- Asking for Wi-Fi (App:needNetwork) with Wi-Fi off. Run via run.py.
---  * Resume on the Download queue asks once ("Wi-Fi is off. Connect?"), queues
---    the failed downloads again (not the cancelled ones) and starts the queue
---    once connected; Retry does the same for one entry;
---  * "No": the entries read "Waiting for Wi-Fi", and the same screen does not
---    ask again (it says Wi-Fi is off instead); a new screen may ask;
+--  * Resume on the Download queue does not ask: it says "Wi-Fi is off.
+--    Connecting…", queues the failed downloads again (not the cancelled ones)
+--    and starts the queue once connected; Retry does the same for one entry;
+--  * the entries read "Waiting for Wi-Fi" until then; every action connects
+--    again (nothing is remembered);
 --  * background work (auto start, auto update, auto sync, covers, tracker
 --    updates, preloading) never asks;
 --  * a downloaded chapter opens without any question.
@@ -56,7 +56,7 @@ local function status(id)
     for _, j in ipairs(q.items) do if j.id == id then return j.status end end
 end
 
--- Resume offline: one question, failed ones queued again, started after connecting.
+-- Resume offline: no question, a toast, failed ones queued again, started after connecting.
 items()
 q:pause()
 local screen = app:open("downloads")
@@ -64,14 +64,13 @@ offline()
 local text = H.strings(app:top())
 check(text:find("Waiting for Wi-Fi", 1, true), "offline: the queued entry reads Waiting for Wi-Fi")
 app:resumeDownloads()
-check(#confirms == 1 and confirms[1].text == "Wi-Fi is off. Connect?" and #enabled == 0, "Resume offline asks once")
+check(#confirms == 0 and #enabled == 1, "Resume offline connects at once, without a question")
+check(toasts[#toasts] == "Wi-Fi is off. Connecting…", "it says it is connecting")
 check(not q:isPaused(), "the queue is resumed")
 check(status("1") == "queued" and status("2") == "cancelled" and status("3") == "queued",
     "failed entries are queued again, cancelled ones are not")
 check(status("4") == "failed", "failed preloads are not queued again")
 check(not q.started, "nothing started before Wi-Fi is on")
-confirms[1].ok()
-check(#enabled == 1, "Connect turns Wi-Fi on")
 online(); enabled[1]()
 check(q.started == true, "once connected the queue starts")
 app:pop()
@@ -79,41 +78,30 @@ app:pop()
 -- Retry on one entry.
 items()
 offline()
-confirms, enabled = {}, {}
-app.net_declined = nil
+confirms, enabled, toasts = {}, {}, {}
 app:open("downloads")
-check(app:retryDownloads({ "1" }) == 1 and #confirms == 1, "Retry offline asks once")
+check(app:retryDownloads({ "1" }) == 1 and #confirms == 0 and #enabled == 1, "Retry offline connects at once")
+check(toasts[#toasts] == "Wi-Fi is off. Connecting…", "Retry says it is connecting")
 check(status("1") == "queued", "the entry is queued again")
-confirms[1].ok()
 online(); enabled[1]()
 check(q.started == true, "Retry goes on after connecting")
 app:pop()
 
--- Declined: entries wait, the same screen does not ask again.
+-- Every explicit action connects again: there is no remembered refusal.
 items()
 offline()
 confirms, enabled, toasts = {}, {}, {}
-app.net_declined = nil
-local s1 = app:open("downloads")
-app:resumeDownloads()
-check(#confirms == 1, "asked")
-confirms[1].cancel()
-check(#enabled == 0 and not q.started, "No: Wi-Fi stays off, nothing started")
-check(status("1") == "queued", "No: the failed entry is still queued, not lost")
-check(H.strings(app:top()):find("Waiting for Wi-Fi", 1, true), "No: entries read Waiting for Wi-Fi")
-q:pause(); app:resumeDownloads(); app:retryDownloads({ "3" })
-check(#confirms == 1, "the same screen does not ask again after No")
-check(toasts[#toasts] == "Wi-Fi is off.", "it says Wi-Fi is off instead")
-app:pop()
 app:open("downloads")
 app:resumeDownloads()
-check(#confirms == 2, "another visit may ask again")
-confirms[2].cancel()
+check(#enabled == 1 and not q.started, "Resume: Wi-Fi turned on, nothing started yet")
+check(status("1") == "queued", "the failed entry is queued, not lost")
+check(H.strings(app:top()):find("Waiting for Wi-Fi", 1, true), "entries read Waiting for Wi-Fi until connected")
+q:pause(); app:resumeDownloads()
+check(#confirms == 0 and #enabled == 2, "the same screen connects again, never asks")
 app:pop()
 
 -- Background work: silent offline.
 offline()
-app.net_declined = nil
 confirms, enabled, toasts, said = {}, {}, {}, {}
 items(); q.paused = false
 check(app:autoStartQueue("test") == false, "auto start offline does nothing")
@@ -150,7 +138,7 @@ entry.downloads = {}
 entry.chapters[2] = { id = "c2", number = 2 }
 app.sources[entry.source] = app.sources[entry.source] or { id = entry.source, chapters = function() end, pages = function() end }
 pcall(app.openChapter, app, entry, entry.chapters[2])
-check(#confirms <= 1 and #enabled == 0, "an online chapter asks at most once")
+check(#confirms == 0, "an online chapter never asks")
 
 print("need_network: " .. H.count .. " checks passed")
 os.exit(0)

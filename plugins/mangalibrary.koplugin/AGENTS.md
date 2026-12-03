@@ -312,10 +312,11 @@ extension that replaced it, `app:convertGone`) or Migrate. Do not drop such
 entries otherwise, and keep `removedsources.lua` in step with what backups
 need.
 
-**Offline-first.** Ask for Wi-Fi only when the user asked for something that
+**Offline-first.** Turn on Wi-Fi only when the user asked for something that
 needs it (`app:needNetwork(fn, opts)`; `app:online` is the same function).
-Offline it asks once, "Wi-Fi is off. Connect?"; a No is remembered for the
-screen that is up. Pass `opts.declined` to undo a "loading" state. Background
+Offline it does not ask: it toasts "Wi-Fi is off. Connecting…" and connects at
+once. `opts.declined` runs only if connecting fails; use it to undo a "loading"
+state. Background
 checks (extension updates, auto sync, auto update, covers, tracker updates,
 preloads) check `app:isOnline()` and stay silent; reading a downloaded chapter
 needs no network. "Online" (`app:isOnline()`) means Wi-Fi

@@ -227,13 +227,20 @@ confirms = {}
 app:downloadChapters(unknown, unknown.chapters)
 check(confirms[1] and confirms[1].ok == "Migrate" and #app.queue:list() == 0, "download of it: the same notice, nothing queued")
 
--- ===================================================== offline: no internet at once
+-- ===================================================== offline: connects at once
 online = false
 confirms = {}
 local queued = #app.queue:list()
+local NetworkMgr = require("ui/network/manager")
+local enabled = {}
+require("device").hasWifiToggle = function() return true end
+NetworkMgr.enableWifi = function(_, cb) enabled[#enabled + 1] = cb; return true end
+NetworkMgr.pending_connection, NetworkMgr.pending_connectivity_check = nil, nil
+NetworkMgr.isWifiOn = function() return false end
+require("ui/uimanager").forceRePaint = function() end
 app:openChapter(dex, dex.chapters[1])
-check(confirms[1] and confirms[1].text:find("No internet", 1, true) and confirms[1].ok == "Connect",
-    "offline: 'No internet' right away")
+check(#confirms == 0 and toasts[#toasts] == "Wi-Fi is off. Connecting…" and #enabled == 1,
+    "offline: no question, says it connects")
 check(#app.queue:list() == queued and not app.pending_open, "nothing waits for a connection")
 online = true
 
