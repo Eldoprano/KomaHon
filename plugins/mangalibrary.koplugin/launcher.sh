@@ -5,7 +5,8 @@ KO=/mnt/onboard/.adds/koreader
 LOG=/tmp/komahon-launcher.log
 FB="$KO/fbink"
 # Title in the VEGGIE bitmap font, as large as the screen allows (7 letters of 8 px per scale step, 80% of the width).
-W=$("$FB" -e 2>/dev/null | sed -n "s/.*screenWidth='\{0,1\}\([0-9]*\).*/\1/p" | head -n 1)
+W=$(tr "," "
+" </sys/class/graphics/fb0/virtual_size 2>/dev/null | sort -n | head -n 1)
 echo "W=$W" >"$LOG"
 S=$(( ${W:-758} * 80 / 100 / 56 ))
 [ "$S" -lt 3 ] && S=3
