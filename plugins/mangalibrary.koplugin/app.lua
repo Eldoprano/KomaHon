@@ -2906,7 +2906,13 @@ function App:connectWifi(net)
     local ok, on = pcall(NetworkMgr.isWifiOn, NetworkMgr)
     if ok and on then
         -- On but without an address: look for a network now.
-        if not ours then return NetworkMgr:promptWifi(done, false, true) end
+        if not ours then
+            -- KOReader's own search, without its prompt; what it shows
+            -- hides on a tap.
+            local rok, err = self:wifiGuard(NetworkMgr.reconnectOrShowNetworkMenu, NetworkMgr, done, true)
+            if not rok then logger.warn("mangalibrary: Wi-Fi:", err); failed() end
+            return
+        end
         local connected_cb = function() NetworkMgr:scheduleConnectivityCheck(done) end
         local rok, result = pcall(Wifi.reconnect, self, NetworkMgr, connected_cb, true)
         if not rok then logger.warn("mangalibrary: Wi-Fi:", result) end
@@ -2924,13 +2930,55 @@ function App:connectWifi(net)
             return result
         end
     end
-    local status_ok, status = pcall(NetworkMgr.enableWifi, NetworkMgr, done, true)
+    local status_ok, status = self:wifiGuard(NetworkMgr.enableWifi, NetworkMgr, done, true)
     if ours then NetworkMgr.reconnectOrShowNetworkMenu = own end
     if not status_ok then logger.warn("mangalibrary: turning on Wi-Fi failed:", status) end
     if not status_ok or status == false then
         logger.warn("mangalibrary: Wi-Fi did not come up")
         failed()
     end
+end
+
+--- The search that was running without blocking ended (wifi.lua): false =
+-- no network (Wi-Fi goes off again), nil = the network list is up.
+function App:wifiResumed(net, result)
+    if self.net ~= net or not net then return end
+    if result == false then
+        pcall(NetworkMgr._abortWifiConnection, NetworkMgr)
+        return self:netFail(net)
+    end
+    if result == nil and net.timer then
+        UIManager:unschedule(net.timer)
+        net.timer = nil
+    end
+end
+
+-- Longest a message of the Wi-Fi flow stays up.
+App.WIFI_MESSAGE_TIMEOUT = 60
+
+--- Runs `fn(...)` (a call into KOReader's NetworkMgr) and makes every
+-- message it puts on screen dismissable by a tap or back and
+-- self-closing within WIFI_MESSAGE_TIMEOUT seconds: "Turning on Wi-Fi…",
+-- "Scanning…", prompts. Hiding one does not touch the connection. Returns
+-- like pcall.
+function App:wifiGuard(fn, ...)
+    local real = UIManager.show
+    local limit = App.WIFI_MESSAGE_TIMEOUT
+    UIManager.show = function(um, widget, ...)
+        if type(widget) == "table" and (widget.text ~= nil) and not widget.toast and not widget.name then
+            widget.dismissable = true
+            if widget.timeout == nil or widget.timeout > limit then widget.timeout = limit end
+            -- Boxes without a timeout of their own.
+            if widget.ok_text or widget.choice1_text or widget.cancel_text then
+                widget.timeout = nil
+                UIManager:scheduleIn(limit, function() pcall(UIManager.close, UIManager, widget) end)
+            end
+        end
+        return real(um, widget, ...)
+    end
+    local res = table.pack(pcall(fn, ...))
+    UIManager.show = real
+    return table.unpack(res, 1, res.n)
 end
 
 -- Send logs -----------------------------------------------------------------------

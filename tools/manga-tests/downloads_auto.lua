@@ -182,10 +182,13 @@ app:online(work); H.pump()
 check(toasted[#toasted] == "Could not connect to Wi-Fi" and #said == 0 and app.net == nil,
     "failed: 'Could not connect to Wi-Fi' toast, no message box, state dropped")
 enabled.result = nil
--- Wi-Fi on without an address: KOReader's Connect / Turn off choice, interactive.
+-- Wi-Fi on without an address: KOReader's interactive search, no prompt.
 wifi, connected = true, false
+local searched = {}
+NetworkMgr.reconnectOrShowNetworkMenu = function(_, cb, interactive) searched[#searched + 1] = { cb = cb, interactive = interactive } end
 app:online(work); H.pump()
-check(#prompted == 1 and prompted[1].interactive == true and #enabled == 4, "on, not connected: KOReader's interactive prompt")
+check(#prompted == 0 and #searched == 1 and searched[1].interactive == true and #enabled == 4,
+    "on, not connected: KOReader's interactive search, no prompt")
 app:netFail(app.net)
 -- KOReader still connecting (after wake-up): the work waits for it.
 offline()
