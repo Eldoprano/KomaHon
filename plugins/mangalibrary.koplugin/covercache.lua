@@ -213,10 +213,8 @@ end
 -- Thumbnail of a chapter's first page (any CBZ: ours are stored, other
 -- apps' are deflated). Tiny first images are usually scanlator logos, so
 -- the first page of at least 20 KB wins. Runs in the worker child.
-function Cache.thumbFromCbz(cbz, out)
-    local Archiver = require("ffi/archiver")
-    local reader = Archiver.Reader:new()
-    assert(reader:open(cbz), "chapter archive did not open")
+-- The image files of a chapter archive, in reading order.
+local function cbz_pages(reader)
     local pages = {}
     for entry in reader:iterate() do
         if entry.mode == "file" and entry.path:lower():match("%.[a-z]+$")
@@ -226,6 +224,14 @@ function Cache.thumbFromCbz(cbz, out)
         end
     end
     table.sort(pages, function(a, b) return a.path < b.path end)
+    return pages
+end
+
+function Cache.thumbFromCbz(cbz, out)
+    local Archiver = require("ffi/archiver")
+    local reader = Archiver.Reader:new()
+    assert(reader:open(cbz), "chapter archive did not open")
+    local pages = cbz_pages(reader)
     local pick = pages[1]
     for i = 1, math.min(#pages, 4) do
         if pages[i].size >= 20 * 1024 then pick = pages[i]; break end
@@ -234,6 +240,19 @@ function Cache.thumbFromCbz(cbz, out)
     reader:close()
     assert(data and #data > 0, "no image in chapter")
     Cache.writeThumb(data, out, Cache.THUMB_W)
+end
+
+-- Page number `index` (1-based) of a chapter archive as the cover at `out`.
+function Cache.pageFromCbz(cbz, index, out)
+    local Archiver = require("ffi/archiver")
+    local reader = Archiver.Reader:new()
+    assert(reader:open(cbz), "chapter archive did not open")
+    local pages = cbz_pages(reader)
+    local pick = pages[math.max(1, math.min(index or 1, #pages))]
+    local data = pick and reader:extractToMemory(pick.path)
+    reader:close()
+    assert(data and #data > 0, "no image on that page")
+    Cache.writeThumb(data, out, Cache.KEEP_W)
 end
 
 -- Decode image bytes, scale to at most max_w wide and write a JPEG to out.
@@ -350,6 +369,35 @@ end
 
 function Cache:path(url, alt)
     return self:realPath(url) or self:altPath(alt)
+end
+
+-- A cover the reader picked (a page of a chapter) wins over the source's.
+-- id: the manga's stable id; kept in keep/ with the other library covers.
+function Cache:customPath(id)
+    if type(id) ~= "string" then return nil end
+    if not self.in_keep then self:rescan() end
+    return self.in_keep[key("custom:" .. id)]
+end
+
+function Cache:setCustom(id, cbz, index)
+    local out = self.keep_dir .. "/" .. key("custom:" .. id) .. ".jpg"
+    local ok, err = pcall(Cache.pageFromCbz, cbz, index, out)
+    if not ok then
+        os.remove(out .. ".part")
+        return false, err
+    end
+    self:rescan()
+    self.gen = (self.gen or 0) + 1
+    return true
+end
+
+function Cache:clearCustom(id)
+    local path = self:customPath(id)
+    if not path then return false end
+    os.remove(path)
+    self:rescan()
+    self.gen = (self.gen or 0) + 1
+    return true
 end
 
 -- Failures that count (file "fail-log.json" in the cache folder):

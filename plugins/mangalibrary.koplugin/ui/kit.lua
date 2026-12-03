@@ -692,6 +692,10 @@ function Kit.Screen:coverCard(item, x, y, g, opts)
         self:badge("In library", x + S(4), y + S(4), true)
     end
     local bx = x + S(4)
+    if item.chapter then
+        local bw = self:badge(item.chapter, bx, y + S(4), true)
+        bx = bx + bw + S(2)
+    end
     if item.unread and item.unread > 0 then
         local bw = self:badge(tostring(item.unread), bx, y + S(4), true)
         bx = bx + bw + S(2)

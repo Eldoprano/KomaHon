@@ -363,7 +363,23 @@ function Reading.showMenu(app, ui)
             app:save(entry)
             Reading.applyRotation(app, ui, entry)
         end,
-        on_more = function() ui.menu:onShowMenu() end,
+        on_more = function()
+            local page = reading.page or (ui.paging and ui.paging.current_page) or 1
+            local items = {
+                { text = "Use page " .. page .. " as cover", callback = function()
+                    local ok, err = app:setCoverFromPage(entry, reading.path or ui.document.file, page)
+                    app:toast(ok and "Cover changed" or ("Could not change the cover: " .. tostring(err)))
+                end },
+            }
+            if app:hasCustomCover(entry) then
+                items[#items + 1] = { text = "Back to the original cover", callback = function()
+                    app:clearCustomCover(entry)
+                    app:toast("Original cover restored")
+                end }
+            end
+            items[#items + 1] = { text = "Reader settings", callback = function() ui.menu:onShowMenu() end }
+            app:menu(entry.manga.title, items)
+        end,
     }
 end
 

@@ -36,7 +36,7 @@ local DEFAULT_PREFS = {
     library_display = "grid",       -- grid | list
     library_sort = "last_read", library_sort_desc = true, -- most recently read first
     library_filter = {},            -- downloaded/unread/started/bookmarked/completed = true|false
-    show_unread_badge = true, show_download_badge = true, show_lang_badge = false,
+    show_chapter_badge = false, show_unread_badge = false, show_download_badge = false, show_lang_badge = false,
     color_covers = false,           -- keep covers in colour (colour screens only)
     show_category_tabs = true, show_category_counts = true,
     chapter_sort = "number", chapter_sort_desc = true,
@@ -2016,7 +2016,26 @@ end
 
 function App:coverPath(entry)
     local key = self:entryKey(entry)
+    local custom = key and self.covers:customPath("entry:" .. key)
+    if custom then return custom end
     return self.covers:path(entry.manga and entry.manga.cover_url, key and ("entry:" .. key) or nil)
+end
+
+-- "Use this page as cover": page `page` of the downloaded chapter at `cbz`.
+function App:setCoverFromPage(entry, cbz, page)
+    local key = self:entryKey(entry)
+    if not key then return false, "This manga has no id yet." end
+    return self.covers:setCustom("entry:" .. key, cbz, page)
+end
+
+function App:clearCustomCover(entry)
+    local key = self:entryKey(entry)
+    return key and self.covers:clearCustom("entry:" .. key) or false
+end
+
+function App:hasCustomCover(entry)
+    local key = self:entryKey(entry)
+    return key and self.covers:customPath("entry:" .. key) and true or false
 end
 
 function App:applyColorCovers()
@@ -2207,6 +2226,7 @@ function App:pruneCovers()
         if entry.favorite and entry.manga then
             wanted[#wanted + 1] = entry.manga.cover_url
             wanted[#wanted + 1] = "entry:" .. key
+            wanted[#wanted + 1] = "custom:entry:" .. key
         end
     end
     -- Nothing in the library (not loaded, or a fresh start): touch nothing.

@@ -161,7 +161,7 @@ end
 CI.PREFS = {
     library_columns = int_range(0, 8), library_display = enum("grid", "list"),
     library_sort = ident, library_sort_desc = is_bool, library_filter = flags,
-    show_unread_badge = is_bool, show_download_badge = is_bool, show_lang_badge = is_bool,
+    show_chapter_badge = is_bool, show_unread_badge = is_bool, show_download_badge = is_bool, show_lang_badge = is_bool,
     show_category_tabs = is_bool, show_category_counts = is_bool,
     chapter_sort = ident, chapter_sort_desc = is_bool, chapter_filter = flags,
     downloaded_only = is_bool, incognito = is_bool, start_in_manga = is_bool,

@@ -116,7 +116,7 @@ KINDS.library_display = function(self, app)
         end
         return tostring(get_sort())
     end
-    local badges = { "show_unread_badge", "show_continue_button", "show_download_badge", "show_lang_badge" }
+    local badges = { "show_chapter_badge", "show_unread_badge", "show_continue_button", "show_download_badge", "show_lang_badge" }
     local n_badges = 0
     for _, k in ipairs(badges) do if app:pref(k) then n_badges = n_badges + 1 end end
     return "Library: filter, sort, display", {
@@ -144,9 +144,10 @@ end
 
 KINDS.library_badges = function(self, app)
     return "Badges and buttons", {
-        toggle(app, "show_unread_badge", "Unread badge"),
+        toggle(app, "show_chapter_badge", "Current chapter number", "The chapter you are on"),
+        toggle(app, "show_unread_badge", "Unread count"),
         toggle(app, "show_continue_button", "Continue reading button"),
-        toggle(app, "show_download_badge", "Downloaded badge"),
+        toggle(app, "show_download_badge", "Downloaded count"),
         toggle(app, "show_lang_badge", "Language badge"),
     }
 end

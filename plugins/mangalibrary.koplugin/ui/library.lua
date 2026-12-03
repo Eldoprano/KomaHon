@@ -175,10 +175,20 @@ function Library:build()
     self:bottomNav("library", function(id) app:showTab(id) end, { updates = app:updatesBadge() })
 end
 
+-- The number of the chapter the reader is on: the one in progress, else the
+-- next unread. Nothing when it has no number or everything is read.
+function Library:chapterText(entry)
+    local chapter = self.app:nextToRead(entry)
+    local n = chapter and tonumber(chapter.number)
+    if not n or n < 0 then return nil end
+    return string.format("%g", n)
+end
+
 function Library:itemFor(entry)
     local app = self.app
     local item = app:coverItem(entry, { title = entry.manga.title, entry = entry,
         cover_path = app:coverPath(entry),
+        chapter = app:pref("show_chapter_badge") and self:chapterText(entry) or nil,
         unread = app:pref("show_unread_badge") and app:unreadCount(entry) or nil,
         downloaded = app:pref("show_download_badge") and app:downloadedCount(entry) or nil,
         lang = app:pref("show_lang_badge") and app.sources[entry.source] and app.sources[entry.source].lang or nil,
@@ -239,6 +249,12 @@ function Library:buildList(entries, y, area_h)
         local sub = app:sourceName(entries[i].source)
         self:text(sub, tx, ry + S(38), m.w - tx - S(90), { size = 12, color = Kit.DARK })
         local bx = m.w - m.pad
+        if item.chapter then
+            local w = self:measure(item.chapter, 11, true) + S(8)
+            bx = bx - w
+            self:badge(item.chapter, bx, ry + S(24), true)
+            bx = bx - S(4)
+        end
         if item.downloaded and item.downloaded > 0 then
             local w = self:measure(tostring(item.downloaded), 11, true) + S(8)
             bx = bx - w
