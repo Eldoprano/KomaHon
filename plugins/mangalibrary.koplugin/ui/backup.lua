@@ -305,6 +305,7 @@ function BackupScreen:restore(path)
         local CI = dofile(app.HERE .. "configimport.lua")
         local config, notes, info = CI.fromMihonPreferences(Backup.preferences(backup))
         result.trackers, result.tracker_notes, result.private_prefs = config.trackers, notes, info.private
+        result.syncyomi = config.syncyomi
         local linked = 0
         for _, e in pairs(result.library or {}) do
             if type(e.trackers) == "table" and next(e.trackers) then linked = linked + 1 end
@@ -319,6 +320,7 @@ function BackupScreen:restore(path)
         app:rememberSourceNamesFrom(result.source_names)
         self:say(string.format("Added %d manga, merged %d existing.", added, updated))
         self:applyTrackers(result)
+        self:applySyncyomi(result)
         local unknown = result.unknown_sources or {}
         local names, merged = {}, false
         for id, info in pairs(unknown) do
@@ -384,6 +386,22 @@ function BackupScreen:applyTrackers(result)
         for _, v in pairs(creds) do if type(v) == "table" and v.token then any = true end end
         if not any then self:say("Trackers: log in under Tracking.") end
     end
+end
+
+-- The SyncYomi server of the backup (the phone's app settings carry its
+-- address and key): set only when this device has none, never replaced.
+function BackupScreen:applySyncyomi(result)
+    local sy = result.syncyomi
+    if type(sy) ~= "table" or not sy.url then return end
+    local app = self.app
+    local cur = app.settings:readSetting("syncyomi") or {}
+    if cur.url and cur.url ~= "" then return end
+    local cfg = {}
+    for k, v in pairs(cur) do cfg[k] = v end
+    cfg.url, cfg.api_key = sy.url, sy.api_key or cur.api_key
+    app.settings:saveSetting("syncyomi", cfg)
+    app:saveSettings()
+    self:say("SyncYomi server set from the backup" .. (cfg.api_key and " (with its API key)." or "."))
 end
 
 function BackupScreen:finishRestore()
