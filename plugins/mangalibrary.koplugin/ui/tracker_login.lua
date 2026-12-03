@@ -184,7 +184,7 @@ function Login:startPhone()
         end, { timeout = 60 })
         -- (Test runs finish the job inline, before this line.)
         if current() and self.phase == "starting" then self.phone_job = job end
-    end)
+    end, { declined = function() if current() then self:phoneFailed("Wi-Fi is off.") end end })
 end
 
 function Login:pollRound(token)

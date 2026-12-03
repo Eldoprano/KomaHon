@@ -171,9 +171,35 @@ function App:isOnline()
 end
 
 -- Downloads need Wi-Fi: ask for it only when the user queued something.
+-- Declined: the chapters stay queued and read "Waiting for Wi-Fi".
 function App:wantNetworkForQueue()
     if self:isOnline() then return self.queue:start() end
-    self:online(function() self.queue:start() end)
+    self:needNetwork(function() self.queue:start() end)
+end
+
+-- Resume the download queue (the Download queue's play button). Failed
+-- downloads the reader asked for are queued again, cancelled ones are not.
+-- Returns the number queued again.
+function App:resumeDownloads()
+    local q = self.queue
+    q:resume()
+    local again = 0
+    for _, item in ipairs(q.items) do
+        if item.status == "failed" and not item.preload and not item.temporary then
+            if q:retry(item.id) then again = again + 1 end
+        end
+    end
+    self:wantNetworkForQueue()
+    return again
+end
+
+-- Retry failed downloads (ids), asking for Wi-Fi when it is off.
+function App:retryDownloads(ids)
+    local q = self.queue
+    local n = 0
+    for _, id in ipairs(ids) do if q:retry(id) then n = n + 1 end end
+    if n > 0 then self:wantNetworkForQueue() end
+    return n
 end
 
 -- Queue work the reader asked for (preloads and chapters read online are a
@@ -284,6 +310,7 @@ function App:onDeviceResume()
 end
 
 function App:onNetworkConnected()
+    self.net_declined = nil
     local fn = self.after_connect
     self.after_connect = nil
     self:autoStartQueue("Wi-Fi connected")
@@ -1528,7 +1555,7 @@ function App:getSource(source_id, entry, cb)
                 finish(ext)
             end)
         end, { ask = true })
-    end)
+    end, { declined = function() cb("Wi-Fi is off.") end })
 end
 
 -- Library keys of manga moved to another source by "Install source": a manga
@@ -2748,9 +2775,22 @@ function App:job(fn, on_done, on_error, opts)
     return Async.run(function() return fn(http) end, on_done, on_error, opts)
 end
 
--- Run network work after making sure Wi-Fi is up: at once when it is,
--- otherwise Wi-Fi is turned on (asked first unless KOReader is set to "turn
--- on" or `opts.asked`: the caller asked already) and `fn` runs once connected.
+-- The one place that decides what happens when the network is needed.
+-- Call it only for something the reader asked for and that obviously needs
+-- the internet (queue resume/retry, search, browse, open a chapter that is
+-- not downloaded, install an extension, restore from a link...). Work that
+-- runs by itself (auto update, tracker and auto sync, covers, preloads) must
+-- check App:isOnline() and stay silent instead; reading a downloaded
+-- chapter needs no network at all.
+--
+-- Online: `fn` runs at once. Offline: Wi-Fi is turned on after one short
+-- question ("Wi-Fi is off. Connect?", unless KOReader is set to "turn on" or
+-- opts.asked: the caller asked already) and `fn` runs once connected. A "No"
+-- is remembered for the screen that is up (and for the app when none is):
+-- later taps there do not ask again, they only say Wi-Fi is off.
+-- opts.declined runs when `fn` will not run (declined, remembered, could not
+-- connect), to undo a "loading" state. opts.text and opts.button change the
+-- question; opts.quiet drops the "Wi-Fi is off" toast of a remembered No.
 --
 -- KOReader's own way for plugins (NetworkMgr:runWhenConnected) connects
 -- non-interactively: when the scan finds no network it can join by itself it
@@ -2759,8 +2799,10 @@ end
 -- asked for this, so it connects like KOReader's own Wi-Fi menu entry
 -- (interactive): the network list comes up when no known network answers.
 App.WIFI_OFF_TEXT = "Wi-Fi is off. Turn it on in KOReader's top menu (Network) or leave the app."
-function App:online(fn, opts)
+function App:needNetwork(fn, opts)
+    opts = opts or {}
     if self:isOnline() then return fn() end
+    local function declined() if opts.declined then pcall(opts.declined) end end
     local action = G_reader_settings and G_reader_settings:readSetting("wifi_enable_action")
     local ok, toggle = pcall(function() return Device:hasWifiToggle() end)
     -- Platforms where KOReader does not run Wi-Fi itself (Android...), or
@@ -2773,15 +2815,27 @@ function App:online(fn, opts)
         self.after_connect = fn
         return self:toast("Connecting to Wi-Fi…")
     end
-    local function connect() self:connectWifi(fn) end
-    if action == "turn_on" or (opts and opts.asked) then return connect() end
-    self:confirm("Do you want to turn on Wi-Fi?", "Turn on", connect)
+    local top = self:top()
+    local scope = (top and not top.closed) and top or self
+    self.net_declined = self.net_declined or setmetatable({}, { __mode = "k" })
+    if self.net_declined[scope] then
+        if not opts.quiet then self:toast("Wi-Fi is off.") end
+        return declined()
+    end
+    local function connect() self:connectWifi(fn, declined) end
+    if action == "turn_on" or opts.asked then return connect() end
+    self:confirm(opts.text or "Wi-Fi is off. Connect?", opts.button or "Connect", connect, function()
+        self.net_declined[scope] = true
+        declined()
+    end)
 end
+-- The name most screens use.
+function App:online(fn, opts) return self:needNetwork(fn, opts) end
 
 -- Known networks first, KomaHon's own network list after (wifi.lua). Only
 -- with KOReader's wpa_supplicant backend (Kobo and the like); elsewhere
 -- KOReader's own way.
-function App:connectWifi(fn)
+function App:connectWifi(fn, failed)
     local done = function()
         if self.after_connect == fn then self.after_connect = nil end
         fn()
@@ -2795,7 +2849,10 @@ function App:connectWifi(fn)
         local connected_cb = function() NetworkMgr:scheduleConnectivityCheck(done) end
         local rok, result = pcall(Wifi.reconnect, self, NetworkMgr, connected_cb, true)
         if not rok then logger.warn("mangalibrary: Wi-Fi:", result) end
-        if not rok or result == false then self:message("Could not connect to Wi-Fi.") end
+        if not rok or result == false then
+            self:message("Could not connect to Wi-Fi.")
+            if failed then pcall(failed) end
+        end
         return
     end
     local info = InfoMessage:new{ text = "Turning on Wi-Fi…" }
@@ -2817,6 +2874,7 @@ function App:connectWifi(fn)
     if not status_ok or status == false then
         logger.warn("mangalibrary: Wi-Fi did not come up")
         self:message(App.WIFI_OFF_TEXT)
+        if failed then pcall(failed) end
     end
 end
 
@@ -3169,7 +3227,7 @@ function App:syncNow(cb, opts)
         if self:isOnline() then return run() end
         return cb and cb("offline")
     end
-    self:online(run)
+    self:online(run, { declined = function() if cb then cb("Wi-Fi is off.") end end })
 end
 
 -- Background sync: when the app opens, after leaving a chapter, when Wi-Fi
@@ -3839,9 +3897,8 @@ function App:openChapter(entry, chapter)
     -- Offline: nothing can be read online. Say so now, instead of a card
     -- that waits for a connection.
     if not self:isOnline() then
-        return self:confirm("No internet.\nThis chapter is not downloaded.", "Connect", function()
-            self:online(function() self:openChapter(entry, chapter) end, { asked = true })
-        end)
+        return self:needNetwork(function() self:openChapter(entry, chapter) end,
+            { text = "No internet.\nThis chapter is not downloaded.", button = "Connect" })
     end
     -- Read online: a temporary download that opens once its first pages are in.
     local start_page = self:resumePage(entry, chapter.id)

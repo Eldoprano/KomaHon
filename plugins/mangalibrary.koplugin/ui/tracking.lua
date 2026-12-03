@@ -92,7 +92,10 @@ function Tracking:run(fn, done)
             app:message("Tracker error:\n" .. tostring(err))
             if not self.closed then self:refresh() end
         end, { timeout = 60 })
-    end)
+    end, { declined = function()
+        self.status = nil
+        if not self.closed then self:refresh() end
+    end })
 end
 
 function Tracking:save(t, state)

@@ -50,7 +50,7 @@ function MangaScreen:onShown()
     -- to show at all (a manga opened from Browse without a chapter list).
     local nothing = entry.chapters == nil and not (entry.downloads and next(entry.downloads))
     -- A source that is gone has nothing to fetch (see the Migrate banner).
-    if not self.loading and not self.app:sourceGone(entry)
+    if not self.loading and not self.net_off and not self.app:sourceGone(entry)
         and ((entry.chapters == nil or stale) and self.app:isOnline() or nothing) then
         self:fetch()
     end
@@ -95,7 +95,7 @@ function MangaScreen:fetch()
         return app:goneNotice(self.entry, function() if not self.closed then self:fetch() end end,
             function() if not self.closed then self:migrate() end end)
     end
-    self.loading, self.error = true, nil
+    self.loading, self.error, self.net_off = true, nil, nil
     self:refresh()
     app:online(function()
         self.job = app:refreshManga(self.entry, function(err, entry)
@@ -110,7 +110,12 @@ function MangaScreen:fetch()
                 if app.covers:wants(cover) then app.covers:start({ cover }) end
             end
         end)
-    end)
+    end, { declined = function()
+        -- Not asked again by the next rebuild: only the Retry button asks.
+        self.loading, self.net_off = false, true
+        self.error = "Wi-Fi is off."
+        if not self.closed then self:refresh() end
+    end })
 end
 
 function MangaScreen:onCloseWidget()
@@ -526,7 +531,7 @@ function MangaScreen:downloadIconTap(chapter, job, downloaded)
     elseif job and job.status == "failed" then
         app:menu("Download failed", {
             { text = tostring(job.error or job.message or "Unknown error"), enabled = false },
-            { text = "Retry", callback = function() app.queue:retry(job.id); self:refresh() end },
+            { text = "Retry", callback = function() app:retryDownloads({ job.id }); self:refresh() end },
         })
     else
         -- Start at once; the icon turns into the progress (queued, then %).

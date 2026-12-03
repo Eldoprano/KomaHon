@@ -30,7 +30,7 @@ function Downloads:build()
         back = function() app:pop() end,
         actions = {
             { icon = paused and "play" or "pause", cb = function()
-                if paused then queue:resume() else queue:pause() end
+                if paused then app:resumeDownloads() else queue:pause() end
                 self:refresh()
             end },
             { icon = "menu", cb = function() self:overflow() end },
@@ -83,7 +83,8 @@ function Downloads:jobRow(job, y, h)
         local bw = tw
         self:rect(x, y + h - S(12), bw, S(6), Kit.LIGHT)
         if total > 0 then self:rect(x, y + h - S(12), math.floor(bw * done / total), S(6), Kit.BLACK) end
-    elseif job.status == "queued" then status = job.message or "Waiting"
+    elseif job.status == "queued" then
+        status = self.app:isOnline() and (job.message or "Waiting") or "Waiting for Wi-Fi"
     elseif job.status == "failed" then status = "Failed: " .. tostring(job.error or job.message or "")
     elseif job.status == "cancelled" then status = "Cancelled"
     else status = job.message or "Downloaded" end
@@ -108,7 +109,7 @@ function Downloads:jobMenu(job, title)
         items[#items + 1] = { text = "Cancel", callback = function() queue:cancel(job.id); self:refresh() end }
     elseif job.status == "failed" or job.status == "cancelled" then
         if job.error then items[#items + 1] = { text = tostring(job.error), enabled = false } end
-        items[#items + 1] = { text = "Retry", callback = function() queue:retry(job.id); self:refresh() end }
+        items[#items + 1] = { text = "Retry", callback = function() app:retryDownloads({ job.id }); self:refresh() end }
         items[#items + 1] = { text = "Remove from list", callback = function() queue:remove(job.id); self:refresh() end }
     elseif job.status == "done" then
         items[#items + 1] = { text = "Open manga", callback = function()
@@ -130,9 +131,11 @@ function Downloads:overflow()
             end)
         end },
         { text = "Retry all failed", callback = function()
+            local ids = {}
             for _, job in ipairs(queue:list()) do
-                if job.status == "failed" then queue:retry(job.id) end
+                if job.status == "failed" then ids[#ids + 1] = job.id end
             end
+            app:retryDownloads(ids)
             self:refresh()
         end },
         { text = "Clear finished and cancelled", callback = function()

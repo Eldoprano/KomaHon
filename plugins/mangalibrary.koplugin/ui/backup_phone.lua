@@ -148,7 +148,7 @@ function Phone:start()
         end, { timeout = 60 })
         -- (Test runs finish the job inline, before this line.)
         if current() and self.phase == "starting" then self.job = job end
-    end)
+    end, { declined = function() if current() then self:failed("Wi-Fi is off.") end end })
 end
 
 function Phone:round(token)

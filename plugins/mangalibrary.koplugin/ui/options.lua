@@ -842,7 +842,7 @@ KINDS.cleanup = function(self, app)
     }
     if queue and queue.storage_full and queue:isPaused() then
         rows[#rows + 1] = action("Resume downloads", "Paused because the storage was full", function()
-            queue:resume()
+            app:resumeDownloads()
             app:toast("Downloads resumed")
         end, "play")
     end

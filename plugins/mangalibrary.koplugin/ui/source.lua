@@ -98,7 +98,10 @@ function SourceScreen:loadMore(advance)
             self.error = err
             if not self.closed then self:refresh() end
         end, { timeout = 90 })
-    end)
+    end, { declined = function()
+        self.loading, self.error = false, "Wi-Fi is off."
+        if not self.closed then self:refresh() end
+    end })
 end
 
 function SourceScreen:title()
@@ -191,7 +194,7 @@ function SourceScreen:goPage(p)
     self:refresh("partial")
     self.app.covers:start(self.visible or {})
     -- Prefetch the next remote page when reaching the last local page.
-    if p == self.total_pages and self.has_next and not self.loading then self:loadMore() end
+    if p == self.total_pages and self.has_next and not self.loading and not self.error then self:loadMore() end
 end
 
 function SourceScreen:reset()

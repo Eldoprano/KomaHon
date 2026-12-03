@@ -261,7 +261,7 @@ function BackupScreen:downloadBackup(url, allow_http)
             self.log, self.busy = {}, false
             self:restore(saved)
         end, fail, { timeout = 300 })
-    end)
+    end, { declined = function() fail("Wi-Fi is off.") end })
 end
 
 -- The file being downloaded tells how far it is; shown in the top bar.
