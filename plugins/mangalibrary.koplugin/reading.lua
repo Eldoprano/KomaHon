@@ -175,7 +175,7 @@ function Reading.applyMode(app, ui, entry)
             ui.zooming:onSetZoomMode(fit)
         else
             if ui.view and ui.view.page_scroll then ui:handleEvent(Event:new("SetScrollMode", false)) end
-            ui.zooming:onSetZoomMode(Reading.fit(app, entry) == "width" and "pagewidth" or "page")
+            ui.zooming:onSetZoomMode(Reading.zoomName(app, Reading.fit(app, entry) == "width" and "pagewidth" or "page"))
         end
         if ui.view then ui.view.inverse_reading_order = (mode == "rtl") end
     end)
@@ -192,10 +192,23 @@ function Reading.configure(app, ui, page)
     Reading.hook(app, ui)
 end
 
+-- "Crop white borders": fit the content, not the page. Paged modes only.
+function Reading.zoomName(app, name)
+    if not app:pref("crop_borders") then return name end
+    return name == "pagewidth" and "contentwidth" or name == "page" and "content" or name
+end
+
 function Reading.readerOpts(app, mode, ui, entry)
+    local scroll = mode == "webtoon" or mode == "vertical"
+    local fit = (mode == "webtoon" or Reading.fit(app, entry) == "width") and "pagewidth" or "page"
+    -- Every (re)configuration comes through here: set the border search.
+    if ui and ui.document then
+        dofile(HERE .. "autocrop.lua").install(ui.document, not scroll and app:pref("crop_borders") == true,
+            app:pref("crop_noise"))
+    end
     return { rtl = mode == "rtl", double_tap_zoom = app:pref("double_tap_zoom") ~= false,
-        scroll = mode == "webtoon" or mode == "vertical",
-        fit = (mode == "webtoon" or Reading.fit(app, entry) == "width") and "pagewidth" or "page",
+        scroll = scroll,
+        fit = scroll and fit or Reading.zoomName(app, fit),
         on_menu = ui and function() Reading.showMenu(app, ui) end or nil }
 end
 

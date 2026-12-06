@@ -311,6 +311,14 @@ KINDS.settings = function(self, app)
             { value = "transition", label = "Show next chapter page", sub = "Tap to continue" },
             { value = "always", label = "Open next chapter" } } }),
         toggle(app, "double_tap_zoom", "Double-tap to zoom"),
+        toggle(app, "crop_borders", "Crop white borders", "Fits the page content to the screen; starts with the next chapter you open"),
+        choice(self, app, { title = "Border noise tolerance", get = function() return app:pref("crop_noise") end,
+            set = function(v) app:setPref("crop_noise", v) end, options = {
+                { value = 0, label = "None", sub = "Any mark stops the crop" },
+                { value = 0.01, label = "1%" },
+                { value = 0.02, label = "2%", sub = "Default" },
+                { value = 0.05, label = "5%", sub = "Ignores specks and edge lines" },
+                { value = 0.10, label = "10%", sub = "Crops harder" } } }),
         choice(self, app, { title = "Sleep screen", get = function() return app:pref("sleep_screen") end,
             set = function(v) app:setPref("sleep_screen", v) end, options = {
                 { value = "page", label = "Current page", sub = "Reader page, manga cover, or logo; 18+ manga get the logo" },

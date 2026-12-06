@@ -58,6 +58,8 @@ local DEFAULT_PREFS = {
     browse_langs = { all = true, en = true },
     show_nsfw = false,
     open_next_at_end = "transition", -- transition (tap to continue) | always
+    crop_borders = false,           -- fit the content, not the page (autocrop.lua)
+    crop_noise = 0.02,              -- share of a row or column that may be non-white and still count as border
     sleep_screen = "page",          -- page | logo | name | text (sleepscreen.lua)
     finish_downloads_before_sleep = true, -- a cover close waits for the queue (keepawake.lua)
     parallel_downloads = 1,         -- chapters downloaded at once (1-3, Queue.MAX_PARALLEL)
