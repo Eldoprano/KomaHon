@@ -281,7 +281,10 @@ function Reading.PageBrowser()
             return res
         end
     end
-    B.onTap, B.onHold, B.onSwipe = no_ribbon("onTap"), no_ribbon("onHold"), no_ribbon("onSwipe")
+    B.onTap, B.onSwipe = no_ribbon("onTap"), no_ribbon("onSwipe")
+    -- A long press on a thumbnail would toggle a bookmark (KOReader's
+    -- page browser); nothing in KomaHon uses that, so it does nothing.
+    function B:onHold() return true end
     KomaPageBrowser = B
     return B
 end
