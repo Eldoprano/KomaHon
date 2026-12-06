@@ -44,6 +44,7 @@ function Manga:init()
     -- Compatibility for older callers/tests.
     self.sources, self.queue, self.library = self.app.sources, self.app.queue, self.app.library
     self:moveSleepMessage()
+    if self.app and self.app.settings then dofile(HERE .. "poweroff.lua").setDefault(self.app.settings) end
     Sleep.install(self.app)
     KeepAwake.install(self.app) -- again if KOReader set new cover handlers
     local is_reader = self.ui and self.ui.document ~= nil

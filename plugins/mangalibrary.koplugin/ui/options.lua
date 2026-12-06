@@ -5,6 +5,7 @@ local HERE = debug.getinfo(1, "S").source:sub(2):match("(.*/)")
 local Kit = dofile(HERE .. "kit.lua")
 local Storage = dofile(HERE .. "../storage.lua")
 local S = Kit.S
+local Power = dofile(HERE .. "../poweroff.lua")
 
 local Options = Kit.Screen:extend{ name = "mangalibrary_options", swipe_back = true }
 
@@ -317,6 +318,12 @@ KINDS.settings = function(self, app)
                 { value = "logo", label = "Logo" },
                 { value = "name", label = "Name only" },
                 { value = "text", label = "Text only", sub = "A white screen with the sleep message" } } }),
+        choice(self, app, { title = "Power off after sleep", get = function() return Power.get() end,
+            set = function(v) Power.set(v) end, options = {
+                { value = 15 * 60, label = "15 minutes" }, { value = 30 * 60, label = "30 minutes" },
+                { value = 45 * 60, label = "45 minutes", sub = "Default" }, { value = 60 * 60, label = "1 hour" },
+                { value = 2 * 3600, label = "2 hours" }, { value = 24 * 3600, label = "1 day" },
+                { value = 3 * 24 * 3600, label = "3 days", sub = "KOReader's default" } } }),
         header("Downloads"),
         page(app, "Downloads and storage", app:downloadDir() .. " · " .. Storage.freeText(Storage.space(app:downloadDir())),
             "storage", "download"),
